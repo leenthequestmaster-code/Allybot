@@ -242,7 +242,7 @@ export function createVideoPlugin(whatsapp?: WhatsAppPort, options: VideoPluginO
 
           try {
             const downloaded = await mediaPort.downloadMedia(cmdContext.message, videoTarget.source, {
-              maxBytes: 30 * 1024 * 1024,
+              maxBytes: 25 * 1024 * 1024,
               timeoutMs: 30_000,
             })
             const originalBytes = downloaded.data.length
@@ -298,7 +298,7 @@ export function createVideoPlugin(whatsapp?: WhatsAppPort, options: VideoPluginO
 
           try {
             const downloaded = await mediaPort.downloadMedia(cmdContext.message, videoTarget.source, {
-              maxBytes: 30 * 1024 * 1024,
+              maxBytes: 25 * 1024 * 1024,
               timeoutMs: 30_000,
             })
             const trimmedBuffer = await videoService.trimVideo(Buffer.from(downloaded.data), start, end)
@@ -348,7 +348,7 @@ export function createVideoPlugin(whatsapp?: WhatsAppPort, options: VideoPluginO
 
           try {
             const downloaded = await mediaPort.downloadMedia(cmdContext.message, videoTarget.source, {
-              maxBytes: 30 * 1024 * 1024,
+              maxBytes: 25 * 1024 * 1024,
               timeoutMs: 30_000,
             })
             const speedBuffer = await videoService.speedVideo(Buffer.from(downloaded.data), speedRaw)
@@ -395,7 +395,7 @@ export function createVideoPlugin(whatsapp?: WhatsAppPort, options: VideoPluginO
 
           try {
             const downloaded = await mediaPort.downloadMedia(cmdContext.message, videoTarget.source, {
-              maxBytes: 30 * 1024 * 1024,
+              maxBytes: 25 * 1024 * 1024,
               timeoutMs: 30_000,
             })
             const mutedBuffer = await videoService.muteVideo(Buffer.from(downloaded.data))
@@ -442,7 +442,7 @@ export function createVideoPlugin(whatsapp?: WhatsAppPort, options: VideoPluginO
 
           try {
             const downloaded = await mediaPort.downloadMedia(cmdContext.message, videoTarget.source, {
-              maxBytes: 30 * 1024 * 1024,
+              maxBytes: 25 * 1024 * 1024,
               timeoutMs: 30_000,
             })
             const vnBuffer = await videoService.extractVoiceNote(Buffer.from(downloaded.data))
