@@ -216,6 +216,8 @@ async function collectImageBuffers(commandContext: CommandContext): Promise<Buff
   const buffers: Buffer[] = []
   const seenIds = new Set<string>()
   const msg = commandContext.message
+  const rawArgs = commandContext.args.join(' ').toLowerCase()
+  const wantsMulti = /(?:gabung|combine|merge|blend|kolase|collage|dua foto|2 foto|3 foto|4 foto|semua foto|kedua foto)/i.test(rawArgs)
 
   if (msg.media?.kind === 'image') {
     const dl = await download(msg, 'direct', { maxBytes: 15 * 1024 * 1024, timeoutMs: 30_000 })
@@ -234,14 +236,18 @@ async function collectImageBuffers(commandContext: CommandContext): Promise<Buff
   const staged = (recentImagesByActor.get(actor) ?? []).filter((e) => now - e.at <= RECENT_IMAGE_TTL_MS)
   recentImagesByActor.delete(actor)
 
-  for (const entry of staged) {
-    if (buffers.length >= MAX_MULTI_IMAGE_INPUTS) break
-    if (seenIds.has(entry.message.id)) continue
-    try {
-      const dl = await download(entry.message, 'direct', { maxBytes: 15 * 1024 * 1024, timeoutMs: 30_000 })
-      buffers.push(Buffer.from(dl.data))
-      seenIds.add(entry.message.id)
-    } catch {}
+  // If user already attached or quoted a specific image and didn't ask for multi-image blending, don't pull stale staged photos
+  if (buffers.length === 0 || wantsMulti) {
+    const candidates = wantsMulti ? staged : staged.slice(-1)
+    for (const entry of candidates) {
+      if (buffers.length >= MAX_MULTI_IMAGE_INPUTS) break
+      if (seenIds.has(entry.message.id)) continue
+      try {
+        const dl = await download(entry.message, 'direct', { maxBytes: 15 * 1024 * 1024, timeoutMs: 30_000 })
+        buffers.push(Buffer.from(dl.data))
+        seenIds.add(entry.message.id)
+      } catch {}
+    }
   }
 
   return buffers.slice(0, MAX_MULTI_IMAGE_INPUTS)

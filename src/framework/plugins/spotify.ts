@@ -145,11 +145,16 @@ export const spotifyPlugin: Plugin = {
           const result = await withTyping(
             ctx,
             () =>
-              runOnce(
-                `music:${query.toLowerCase()}`,
-                () => searchAndDownload(query, tier, config),
-                config,
-              ),
+              Promise.race([
+                runOnce(
+                  `music:${query.toLowerCase()}`,
+                  () => searchAndDownload(query, tier, config),
+                  config,
+                ),
+                new Promise<never>((_, reject) =>
+                  setTimeout(() => reject(new MusicError('DOWNLOAD_FAILED', 'Waktu unduh lagu habis (timeout 45 detik).')), 45_000),
+                ),
+              ]),
             { type: 'recording' },
           )
 
@@ -161,8 +166,11 @@ export const spotifyPlugin: Plugin = {
           tmpPath = resolve(tmpDir, `${randomUUID()}.mp3`)
           copyFileSync(result.filePath, tmpPath)
 
-          // Kirim audio
+          // Kirim audio (validasi ukuran & header agar tidak memicu CouldNotDetermineFileTypeError)
           const audioData = readFileSync(tmpPath)
+          if (audioData.length < 1024 || audioData.subarray(0, 15).toString('utf8').trimStart().startsWith('<')) {
+            throw new MusicError('DOWNLOAD_FAILED', 'File audio tidak valid atau korup.')
+          }
           if (!ctx.whatsapp.sendMedia) {
             throw new Error('sendMedia not available on this WhatsApp adapter')
           }
