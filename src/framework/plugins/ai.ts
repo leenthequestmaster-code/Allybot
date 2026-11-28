@@ -210,8 +210,8 @@ function recordRecentImage(message: CoreMessage): void {
 }
 
 async function collectImageBuffers(commandContext: CommandContext): Promise<Buffer[]> {
-  const download = commandContext.whatsapp.downloadMedia
-  if (!download) return []
+  if (!commandContext.whatsapp.downloadMedia) return []
+  const download = commandContext.whatsapp.downloadMedia.bind(commandContext.whatsapp)
 
   const buffers: Buffer[] = []
   const seenIds = new Set<string>()

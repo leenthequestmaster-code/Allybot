@@ -453,6 +453,22 @@ export function registerMediaToolCommands(context: PluginContext, transformer?: 
                 return
               }
             }
+            const uguuForm = new FormData()
+            uguuForm.append('files[]', new Blob([downloaded.data], { type: downloaded.mimeType }), `upload.${ext}`)
+            const uguuRes = await fetch('https://uguu.se/upload', {
+              method: 'POST',
+              body: uguuForm,
+              signal: AbortSignal.timeout(20_000),
+            })
+            if (uguuRes.ok) {
+              const json = (await uguuRes.json()) as { success?: boolean; files?: Array<{ url?: string }> }
+              const url = json?.files?.[0]?.url?.trim()
+              if (url && url.startsWith('http')) {
+                await commandContext.reply(`🔗 *Tautan Media Berhasil Dibuat:*
+${url}`)
+                return
+              }
+            }
             throw new Error(`Upload error: ${res.status}`)
           } catch (error) {
             commandContext.logger.warn({ errorName: error instanceof Error ? error.name : 'UnknownError' }, 'tourl upload failed')
