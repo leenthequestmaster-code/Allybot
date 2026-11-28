@@ -26,6 +26,9 @@ export interface ToxicClassificationResult {
 
 const MAX_TEXT_LENGTH = 8_000
 const NGRAM_CHAR_CAP = 1_000
+const SLIDING_WINDOW_WORDS = 6
+const SLIDING_WINDOW_STRIDE = 3
+const SLIDING_WINDOW_MAX_CHUNKS = 16
 const ONLINE_LEARNING_RATE = 0.22
 const ONLINE_L2 = 1e-4
 
@@ -175,7 +178,7 @@ function defaultModelPath(): string {
 
 export class ToxicDiscourseEngine {
   private bias = 0
-  private thresholds = { normal: 0.65, strict: 0.45 }
+  private thresholds = { normal: 0.80, strict: 0.65 }
   private readonly weights = new Map<string, number>()
   private db: Database.Database | null = null
   private loaded = false
@@ -192,8 +195,8 @@ export class ToxicDiscourseEngine {
       this.bias = Number(raw.bias ?? 0)
       if (raw.thresholds) {
         this.thresholds = {
-          normal: Number(raw.thresholds.normal ?? 0.65),
-          strict: Number(raw.thresholds.strict ?? 0.45),
+          normal: Number(raw.thresholds.normal ?? 0.80),
+          strict: Number(raw.thresholds.strict ?? 0.65),
         }
       }
       this.weights.clear()
@@ -235,15 +238,40 @@ export class ToxicDiscourseEngine {
     }
   }
 
-  score(text: string): number {
-    if (!this.loaded) this.initialize()
-    const feats = extractToxicFeatures(text.slice(0, MAX_TEXT_LENGTH))
+  private scoreSingle(text: string): number {
+    const feats = extractToxicFeatures(text)
     let z = this.bias
     for (const [k, v] of feats) {
       const w = this.weights.get(k)
       if (w !== undefined) z += w * v
     }
     return sigmoid(z)
+  }
+
+  /**
+   * Scores full text AND uses 6-word sliding-window max-pooling on longer sentences (>8 words)
+   * so obfuscated profanity hidden inside long paragraphs is never diluted by L2 normalization.
+   */
+  score(text: string): number {
+    if (!this.loaded) this.initialize()
+    const bounded = text.slice(0, MAX_TEXT_LENGTH).trim()
+    if (!bounded) return 0
+
+    let maxP = this.scoreSingle(bounded)
+    if (maxP >= 0.95) return maxP
+
+    const words = bounded.split(/\s+/).filter(Boolean)
+    if (words.length <= 8) return maxP
+
+    let chunks = 0
+    for (let i = 0; i < words.length && chunks < SLIDING_WINDOW_MAX_CHUNKS; i += SLIDING_WINDOW_STRIDE) {
+      const slice = words.slice(i, i + SLIDING_WINDOW_WORDS).join(' ')
+      const p = this.scoreSingle(slice)
+      if (p > maxP) maxP = p
+      if (maxP >= 0.95) break
+      chunks += 1
+    }
+    return maxP
   }
 
   classify(text: string, mode: ToxicMode = 'normal'): ToxicClassificationResult {
