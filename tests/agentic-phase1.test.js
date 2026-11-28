@@ -164,3 +164,10 @@ test('Flow Studio skill markdown exists in knowledge vault and is searchable', a
   const hits = await vault.searchKnowledgeVault('Flow Studio', 5)
   assert.ok(hits.length >= 1 && hits.some((h) => /flow-studio|Flow Studio/i.test(JSON.stringify(h))), 'flow-studio-skill.md must be indexed in knowledge vault')
 })
+
+
+test('Agent Bot Master Skill (Spider AI) exists in knowledge vault and is searchable', async () => {
+  const vault = new AllybotMemoryService()
+  const hits = await vault.searchKnowledgeVault('Agent Bot Skill', 5)
+  assert.ok(hits.length >= 1 && hits.some((h) => /agent-bot-skill|Spider AI/i.test(JSON.stringify(h))), 'agent-bot-skill.md must be indexed in knowledge vault')
+})
