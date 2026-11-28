@@ -370,7 +370,7 @@ test('Automod Hardened: Antitoxic Unicode evasion, homoglyphs, delimiters, leets
     id: 'msg-mixed-toxic',
     remoteJid: groupJid,
     senderJid: memberJid,
-    text: 'anjing laut tapi kamu goblok',
+    text: 'anjing laut tapi lu goblok',
     timestamp: Date.now(),
     fromMe: false,
   })

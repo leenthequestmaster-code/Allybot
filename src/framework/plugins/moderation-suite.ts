@@ -13,32 +13,9 @@ import { isGroupJid } from '../validation.js'
 import { GroupModerationSuiteService, type BanStcMode } from '../../services/group-moderation-suite-service.js'
 import { GroupConfigurationService } from '../../services/group-configuration-service.js'
 
-import { normalizeForToxicDetection } from '../../utils/text-normalizer.js'
+import { dirname, join } from 'node:path'
+import { getSharedToxicDiscourseEngine } from '../../services/toxic-discourse-engine.js'
 import { evaluateMessageLinks } from '../../utils/link-matcher.js'
-
-const TOXIC_PATTERN = /\b(?:kontol|memek|jembut|anjing|bangsat|babi|pantek|itil|ngentot|bajingan|pepek|tolol|goblok|fuck|bitch|asshole|pussy)\b/i
-
-const SAFE_PHRASES: readonly RegExp[] = [
-  /\banjing\s+laut\b/gi,
-  /\bbabi\s+hutan\b/gi,
-  /\bbabi\s+panggang\b/gi,
-  /\bbabi\s+guling\b/gi,
-  /\bpussycat\b/gi,
-  /\bbitchin\b/gi,
-]
-
-function isToxic(text: string): boolean {
-  if (!text) return false
-  const normalized = normalizeForToxicDetection(text)
-  if (!normalized) return false
-
-  let filtered = normalized
-  for (const safe of SAFE_PHRASES) {
-    filtered = filtered.replace(safe, ' ')
-  }
-
-  return TOXIC_PATTERN.test(filtered)
-}
 
 function isSafetyDryRun(services: ServiceRegistryLike, groupJid: string): boolean {
   try {
@@ -143,6 +120,12 @@ export function createModerationSuitePlugin(whatsapp: WhatsAppPort): Plugin {
     name: 'moderation-suite',
     version: '0.1.0',
     load(context) {
+      const dbPath = context.config.databasePath
+      const feedbackDbPath = process.env.NODE_ENV === 'test' || !dbPath
+        ? undefined
+        : join(dirname(dbPath), 'toxic-discourse.sqlite')
+      const toxicEngine = getSharedToxicDiscourseEngine(undefined, feedbackDbPath)
+
       // 1. /kick @user
       context.commands.register({
         name: 'kick',
@@ -740,6 +723,29 @@ export function createModerationSuitePlugin(whatsapp: WhatsAppPort): Plugin {
         },
       })
 
+      const registerToxicFeedbackCommand = (name: 'marktoxic' | 'marksafe', label: 0 | 1) => {
+        context.commands.register({
+          name,
+          description: label === 1 ? 'Latih sampel pesan sebagai toxic' : 'Latih sampel pesan sebagai aman (false positive)',
+          category: 'moderation',
+          scope: 'group',
+          permission: permissionNames.groupAdminOrBotOwner,
+          handler: async (commandContext) => {
+            const sample = commandContext.message.quotedText?.trim() || commandContext.args.join(' ').trim()
+            if (!sample) {
+              await commandContext.reply(`Format: reply pesan target atau ketik ${commandContext.prefix}${name} <teks>`)
+              return
+            }
+            const { before, after } = toxicEngine.recordFeedback(sample, label, commandContext.message.senderJid)
+            await commandContext.reply(
+              `🧠 [TOXIC ENGINE] Sampel dilatih sebagai *${label === 1 ? 'TOXIC' : 'AMAN'}*.\nSkor: *${before.toFixed(3)} → ${after.toFixed(3)}*`,
+            )
+          },
+        })
+      }
+      registerToxicFeedbackCommand('marktoxic', 1)
+      registerToxicFeedbackCommand('marksafe', 0)
+
       // 16. /banstc on/strict/off
       context.commands.register({
         name: 'banstc',
@@ -1273,15 +1279,32 @@ export function createModerationSuitePlugin(whatsapp: WhatsAppPort): Plugin {
         }
 
         const isLinkForbidden = Boolean(linkEval?.hasForbiddenLinks)
-        const isToxicContent = automod.antitoxic && text ? isToxic(text) : false
+        const toxicEval = automod.antitoxic && text ? toxicEngine.classify(text, 'normal') : undefined
+        const isToxicContent = toxicEval?.decision === 'toxic'
 
         if (!isSpam && !isLinkForbidden && !isToxicContent) return
 
-        // Jika ada potensi pelanggaran, baru periksa apakah sender adalah admin
+        // Jika ada potensi pelanggaran, baru periksa apakah sender adalah admin / owner / bot (alias-aware LID/PN)
+        const senderAliases = new Set<string>([sender, normalizePhone(sender)])
+        if (context.services.has('gatekeeper')) {
+          try {
+            const gk = context.services.get<{ readonly name: string; getIdentityAliases?: (j?: string) => string[] }>('gatekeeper')
+            for (const a of gk.getIdentityAliases?.(sender) ?? []) {
+              senderAliases.add(a)
+              senderAliases.add(normalizePhone(a))
+            }
+          } catch {}
+        }
+        if (whatsapp.userJid && senderAliases.has(normalizePhone(whatsapp.userJid))) return
+        if (whatsapp.userLid && senderAliases.has(normalizePhone(whatsapp.userLid))) return
+        if (context.config.botOwnerJid && senderAliases.has(normalizePhone(context.config.botOwnerJid))) return
+
         let senderIsAdmin = false
         try {
           const metadata = await whatsapp.getGroupMetadata(group)
-          senderIsAdmin = isAdmin(metadata, sender)
+          senderIsAdmin = metadata.participants.some(
+            (p) => senderAliases.has(normalizePhone(p.jid)) && (p.role === 'admin' || p.role === 'superadmin'),
+          )
           context.logger.info(
             {
               groupJid: group,
@@ -1354,16 +1377,48 @@ export function createModerationSuitePlugin(whatsapp: WhatsAppPort): Plugin {
           return
         }
 
-        // Cek Antitoxic
+        // Cek Antitoxic (Toxic Discourse Engine v1 -> Hapus + Warn Otomatis)
         if (isToxicContent) {
-          context.logger.info({ groupJid: group, senderJid: sender }, 'toxic message deleted silently by automod')
-          try {
-            if (whatsapp.deleteMessage) {
+          context.logger.info(
+            { groupJid: group, senderJid: sender, probability: toxicEval?.probability },
+            'toxic message detected by discourse engine',
+          )
+          if (whatsapp.deleteMessage) {
+            try {
               await whatsapp.deleteMessage(group, message.rawKey ?? { id: message.id, remoteJid: group, participant: sender })
+            } catch (err) {
+              context.logger.warn({ err, groupJid: group }, 'failed to delete toxic message')
+            }
+          }
+          const phone = normalizePhone(sender)
+          try {
+            if (context.services.has('group-safety')) {
+              const safety = context.services.get<any>('group-safety')
+              if (typeof safety?.issueWarning === 'function') {
+                safety.issueWarning(
+                  group,
+                  sender,
+                  whatsapp.userJid ?? 'system',
+                  `[Anti-Toxic] Pesan mengandung bahasa toxic (skor ${(toxicEval?.probability ?? 1).toFixed(2)})`,
+                )
+                const activeCount = typeof safety.countActiveWarnings === 'function' ? safety.countActiveWarnings(group, sender) : 1
+                const limit = suite.getWarnLimit ? suite.getWarnLimit(group) : 3
+                await whatsapp.sendText(
+                  group,
+                  `⚠️ @${phone} Pesanmu dihapus karena terdeteksi bahasa toxic (Warn ${activeCount}/${limit}).`,
+                  { mentions: [sender] },
+                )
+                return
+              }
             }
           } catch (err) {
-            context.logger.warn({ err, groupJid: group }, 'failed to delete toxic message')
+            context.logger.warn({ err, groupJid: group }, 'failed to issue antitoxic warning')
           }
+          await whatsapp.sendText(
+            group,
+            `⚠️ @${phone} Pesanmu dihapus karena terdeteksi bahasa toxic.`,
+            { mentions: [sender] },
+          )
           return
         }
       })

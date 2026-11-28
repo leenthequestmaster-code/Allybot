@@ -291,16 +291,17 @@ export class GroupSafetyService implements Service {
     validateGroupJid(groupJid)
     validateJid(targetJid, 'warning target')
     validateJid(issuedBy, 'warning issuer')
+    const canonicalTarget = this.resolveCanonicalTarget(targetJid)
     const normalizedReason = normalizeReason(reason, this.maxReasonLength)
     const id = randomUUID()
     const expiresAt = now + this.warningTtlMs
-    this.audit('group.safety.warning.requested', issuedBy, targetJid, 'allowed', { reasonLength: normalizedReason.length })
+    this.audit('group.safety.warning.requested', issuedBy, canonicalTarget, 'allowed', { reasonLength: normalizedReason.length })
     const record = this.transaction(() => {
       this.database().prepare(`
         INSERT INTO group_safety_warnings
           (id, group_jid, target_jid, issued_by, reason, created_at, expires_at, status, revision)
         VALUES (@id, @group_jid, @target_jid, @issued_by, @reason, @created_at, @expires_at, 'active', 0)
-      `).run({ id, group_jid: groupJid, target_jid: targetJid, issued_by: issuedBy, reason: normalizedReason, created_at: now, expires_at: expiresAt })
+      `).run({ id, group_jid: groupJid, target_jid: canonicalTarget, issued_by: issuedBy, reason: normalizedReason, created_at: now, expires_at: expiresAt })
       return this.getWarning(id, now) as WarningRecord
     })
     this.auditBestEffort('group.safety.warning.issued', issuedBy, targetJid, 'changed', { warningId: id })
@@ -365,7 +366,30 @@ export class GroupSafetyService implements Service {
   countActiveWarnings(groupJid: string, targetJid: string, now = this.clock()): number {
     validateGroupJid(groupJid)
     validateJid(targetJid, 'warning target')
-    return (this.database().prepare(`SELECT COUNT(*) AS count FROM group_safety_warnings WHERE group_jid = ? AND target_jid = ? AND status = 'active' AND expires_at > ?`).get(groupJid, targetJid, now) as { count: number }).count
+    const aliases = this.resolveAliases(targetJid)
+    const placeholders = aliases.map(() => "?").join(", ")
+    return (this.database().prepare(`SELECT COUNT(*) AS count FROM group_safety_warnings WHERE group_jid = ? AND target_jid IN (${placeholders}) AND status = 'active' AND expires_at > ?`).get(groupJid, ...aliases, now) as { count: number }).count
+  }
+
+  private resolveAliases(jid: string): string[] {
+    const out = new Set<string>([jid, jid.split(":")[0] ?? jid])
+    const bare = bareSafetyJid(jid)
+    if (bare) out.add(bare)
+    if (this.services && typeof this.services.has === "function" && this.services.has("gatekeeper")) {
+      try {
+        const gk = this.services.get<{ readonly name: string; getIdentityAliases?: (j?: string) => string[] }>("gatekeeper")
+        for (const alias of gk.getIdentityAliases?.(jid) ?? []) {
+          if (alias) out.add(alias)
+        }
+      } catch {}
+    }
+    return [...out]
+  }
+
+  private resolveCanonicalTarget(jid: string): string {
+    const aliases = this.resolveAliases(jid)
+    const pn = aliases.find((a) => a.endsWith("@s.whatsapp.net") && !a.includes(":"))
+    return pn ?? jid
   }
 
   private resolveWarnLimit(groupJid: string): number {
@@ -433,17 +457,18 @@ export class GroupSafetyService implements Service {
   }
 
   private async isTargetImmune(groupJid: string, targetJid: string, whatsapp?: WhatsAppPort): Promise<boolean> {
-    const targetBare = bareSafetyJid(targetJid)
-    if (!targetBare) return true
-    if (whatsapp?.userJid && bareSafetyJid(whatsapp.userJid) === targetBare) return true
-    if (whatsapp?.userLid && bareSafetyJid(whatsapp.userLid) === targetBare) return true
-    if (this.botOwnerJid && bareSafetyJid(this.botOwnerJid) === targetBare) return true
+    const aliases = this.resolveAliases(targetJid)
+    const bareSet = new Set(aliases.map((a) => bareSafetyJid(a)).filter(Boolean))
+    if (bareSet.size === 0) return true
+    if (whatsapp?.userJid && bareSet.has(bareSafetyJid(whatsapp.userJid))) return true
+    if (whatsapp?.userLid && bareSet.has(bareSafetyJid(whatsapp.userLid))) return true
+    if (this.botOwnerJid && bareSet.has(bareSafetyJid(this.botOwnerJid))) return true
     if (!whatsapp?.getGroupMetadata) return false
     try {
       const meta = await whatsapp.getGroupMetadata(groupJid)
-      if (meta.ownerJid && bareSafetyJid(meta.ownerJid) === targetBare) return true
+      if (meta.ownerJid && bareSet.has(bareSafetyJid(meta.ownerJid))) return true
       return meta.participants.some(
-        (p) => bareSafetyJid(p.jid) === targetBare && (p.role === 'admin' || p.role === 'superadmin'),
+        (p) => bareSet.has(bareSafetyJid(p.jid)) && (p.role === 'admin' || p.role === 'superadmin'),
       )
     } catch {
       // Fail-closed: if metadata lookup fails during automated kick threshold, do not kick!

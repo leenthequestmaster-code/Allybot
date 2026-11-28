@@ -127,34 +127,46 @@ export function createGroupSafetyPlugin(whatsapp: WhatsAppPort): Plugin {
             return
           }
 
+          const getAliases = (jid: string): string[] => {
+            const out = new Set<string>([jid, jid.split(':')[0] ?? jid])
+            if (commandContext.services.has('gatekeeper')) {
+              try {
+                const gk = commandContext.services.get<{ readonly name: string; getIdentityAliases?: (j?: string) => string[] }>('gatekeeper')
+                for (const a of gk.getIdentityAliases?.(jid) ?? []) out.add(a)
+              } catch {}
+            }
+            return [...out]
+          }
+          const bareSet = (jid: string) => new Set(getAliases(jid).map((a) => a.split('@')[0].split(':')[0]).filter(Boolean))
+          const targetBares = bareSet(target)
+          const actorBares = bareSet(actor)
+
           const botJid = commandContext.whatsapp.userJid
+          const botLid = commandContext.whatsapp.userLid
           const botOwnerJid = commandContext.config.botOwnerJid
-          if (botJid && isSameJid(target, botJid)) {
+          if ((botJid && targetBares.has(botJid.split('@')[0].split(':')[0])) || (botLid && targetBares.has(botLid.split('@')[0].split(':')[0]))) {
             await commandContext.reply('Bot tidak dapat diberi peringatan! 🤖')
             return
           }
-          if (botOwnerJid && isSameJid(target, botOwnerJid)) {
+          if (botOwnerJid && getAliases(botOwnerJid).some((a) => targetBares.has(a.split('@')[0].split(':')[0]))) {
             await commandContext.reply('Bot Owner tidak dapat diberi peringatan! 👑🛡️')
             return
           }
 
           try {
             const metadata = await commandContext.whatsapp.getGroupMetadata(group)
-            const targetBare = target.split('@')[0].split(':')[0]
-            const isTargetOwner = metadata.ownerJid?.split('@')[0].split(':')[0] === targetBare ||
-              metadata.participants.find((p) => p.jid.split('@')[0].split(':')[0] === targetBare)?.role === 'superadmin'
+            const ownerBare = metadata.ownerJid?.split('@')[0].split(':')[0]
+            const targetParticipant = metadata.participants.find((p) => targetBares.has(p.jid.split('@')[0].split(':')[0]))
+            const isTargetOwner = (ownerBare && targetBares.has(ownerBare)) || targetParticipant?.role === 'superadmin'
 
             if (isTargetOwner) {
               await commandContext.reply('Owner grup tidak dapat diberi peringatan! 👑')
               return
             }
 
-            const targetParticipant = metadata.participants.find((p) => p.jid.split('@')[0].split(':')[0] === targetBare)
-            const isTargetAdmin = targetParticipant?.role === 'admin' || targetParticipant?.role === 'superadmin'
-
-            const actorBare = actor.split('@')[0].split(':')[0]
-            const isActorOwner = metadata.ownerJid?.split('@')[0].split(':')[0] === actorBare ||
-              (botOwnerJid && isSameJid(actor, botOwnerJid))
+            const isTargetAdmin = targetParticipant?.role === 'admin'
+            const isActorOwner = (ownerBare && actorBares.has(ownerBare)) ||
+              (botOwnerJid ? getAliases(botOwnerJid).some((a) => actorBares.has(a.split('@')[0].split(':')[0])) : false)
 
             if (isTargetAdmin && !isActorOwner) {
               await commandContext.reply('Sesama admin grup tidak dapat saling memberi peringatan via bot! 🛡️')
