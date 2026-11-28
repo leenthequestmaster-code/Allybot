@@ -647,6 +647,7 @@ export function createToolsSearchPlugin(deps: ToolsSearchDependencies = {}): Plu
         }
         try {
           const res = await fetch(`https://commons.wikimedia.org/w/api.php?action=query&generator=search&gsrsearch=${encodeURIComponent(query)}&gsrnamespace=6&prop=imageinfo&iiprop=url&format=json`, {
+            headers: { 'User-Agent': 'Allybot/1.0 (https://allyssea.id)' },
             signal: AbortSignal.timeout(10_000),
           })
           const data = (await res.json()) as any

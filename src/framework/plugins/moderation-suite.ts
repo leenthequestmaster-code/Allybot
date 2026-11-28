@@ -1279,7 +1279,8 @@ export function createModerationSuitePlugin(whatsapp: WhatsAppPort): Plugin {
         }
 
         const isLinkForbidden = Boolean(linkEval?.hasForbiddenLinks)
-        const toxicEval = automod.antitoxic && text ? toxicEngine.classify(text, 'normal') : undefined
+        const isPrefixedCommand = Boolean(text && /^[!./][a-zA-Z0-9_-]+/.test(text))
+        const toxicEval = automod.antitoxic && text && !isPrefixedCommand ? toxicEngine.classify(text, 'normal') : undefined
         const isToxicContent = toxicEval?.decision === 'toxic'
 
         if (!isSpam && !isLinkForbidden && !isToxicContent) return
