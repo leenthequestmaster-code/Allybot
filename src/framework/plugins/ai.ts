@@ -1204,9 +1204,14 @@ export function createAiPlugin(options: AiPluginOptions = {}): Plugin {
                 await commandContext.react('✅')
               }
             } catch (error) {
-              commandContext.logger.warn({ err: error }, 'img i2i failed')
+              const errMsg = error instanceof Error ? error.message : String(error)
+              commandContext.logger.warn({ err: error, errorMessage: errMsg.slice(0, 240) }, 'img i2i failed')
               await commandContext.react('❌')
-              await commandContext.reply('Status: Gagal\nGagal memproses gambar. Silakan coba beberapa saat lagi.')
+              if (errMsg.includes('NO_IMAGE') || errMsg.includes('no longer available') || errMsg.includes('Media source')) {
+                await commandContext.reply('Status: Gagal\nGambar referensi tidak ditemukan atau sudah kedaluwarsa. Kirim ulang fotonya lalu balas dengan `!img <instruksi>` ya~')
+              } else {
+                await commandContext.reply('Status: Gagal\nGagal memproses gambar. Silakan coba beberapa saat lagi.')
+              }
             }
             return
           }
