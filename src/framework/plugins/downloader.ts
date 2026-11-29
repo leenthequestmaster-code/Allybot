@@ -245,7 +245,12 @@ export const downloaderPlugin: Plugin = {
           await ctx.react('✅')
         } catch (err) {
           logger.warn({ err, rawUrl }, 'bypass: failed')
-          await ctx.reply('❌ Gagal mem-bypass link. Link mungkin kedaluwarsa atau server menolak request.')
+          const msg = err instanceof Error ? err.message : ''
+          if (msg.includes('ANTI_BOT_CHALLENGE')) {
+            await ctx.reply('🛡️ Link dilindungi proteksi anti-bot Cloudflare/CAPTCHA sehingga tidak bisa di-bypass otomatis.')
+          } else {
+            await ctx.reply('❌ Gagal mem-bypass link. Link mungkin kedaluwarsa atau server menolak request.')
+          }
           await ctx.react('❌')
         }
       },

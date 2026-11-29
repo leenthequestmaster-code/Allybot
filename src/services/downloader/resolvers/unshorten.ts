@@ -39,8 +39,9 @@ export async function resolveUnshorten(url: string, autoResolveFiles = true): Pr
     if (visited.has(currentUrl)) break
     visited.add(currentUrl)
 
+    let res: Response
     try {
-      const res = await fetch(currentUrl, {
+      res = await fetch(currentUrl, {
         method: "GET",
         headers: {
           "User-Agent": DEFAULT_UA,
@@ -51,30 +52,48 @@ export async function resolveUnshorten(url: string, autoResolveFiles = true): Pr
         redirect: "manual",
         signal: AbortSignal.timeout(10_000),
       })
-
-      const loc = res.headers.get("location")
-      if (loc) {
-        const nextUrl = new URL(loc, currentUrl).href
-        currentUrl = nextUrl
-        hops.push(currentUrl)
-        continue
-      }
-
-      const html = await res.text()
-      const metaRefresh = html.match(
-        /<meta[^>]+http-equiv=["']refresh["'][^>]+content=["'][^"']*url=([^"']+)["']/i
-      )
-      if (metaRefresh && metaRefresh[1]) {
-        const nextUrl = new URL(metaRefresh[1].trim(), currentUrl).href
-        currentUrl = nextUrl
-        hops.push(currentUrl)
-        continue
-      }
-
-      break
     } catch {
       break
     }
+
+    const loc = res.headers.get("location")
+    if (loc) {
+      const nextUrl = new URL(loc, currentUrl).href
+      currentUrl = nextUrl
+      hops.push(currentUrl)
+      continue
+    }
+
+    const html = await res.text()
+    if (
+      res.status === 403 &&
+      (res.headers.get("cf-mitigated") === "challenge" || /Just a moment|cf_chl_opt|Performing security verification/i.test(html))
+    ) {
+      throw new Error("ANTI_BOT_CHALLENGE: Link dilindungi proteksi anti-bot Cloudflare/CAPTCHA dan tidak bisa di-bypass otomatis.")
+    }
+
+    const metaRefresh = html.match(
+      /<meta[^>]+http-equiv=["']refresh["'][^>]+content=["'][^"']*url=([^"']+)["']/i
+    )
+    if (metaRefresh && metaRefresh[1]) {
+      const nextUrl = new URL(metaRefresh[1].trim(), currentUrl).href
+      currentUrl = nextUrl
+      hops.push(currentUrl)
+      continue
+    }
+
+    const jsRedirect = html.match(
+      /(?:window\.)?location(?:\.href)?\s*=\s*["'](https?:\/\/[^"']+)["']|(?:window\.)?location\.replace\(\s*["'](https?:\/\/[^"']+)["']\s*\)/i
+    )
+    const jsTarget = jsRedirect?.[1] || jsRedirect?.[2]
+    if (jsTarget) {
+      const nextUrl = new URL(jsTarget.trim(), currentUrl).href
+      currentUrl = nextUrl
+      hops.push(currentUrl)
+      continue
+    }
+
+    break
   }
 
   await assertPublicHttpUrl(currentUrl)
