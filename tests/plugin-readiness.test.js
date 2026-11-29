@@ -20,6 +20,7 @@ import { createGroupModerationPlugin } from '../dist/framework/plugins/group-mod
 import { createModerationSuitePlugin } from '../dist/framework/plugins/moderation-suite.js'
 import { createGroupSetupMissionPlugin } from '../dist/framework/plugins/group-setup-mission.js'
 import { utilityPlugin } from '../dist/framework/plugins/utility.js'
+import { userToolsPlugin } from '../dist/framework/plugins/user-tools.js'
 import { mediaPlugin } from '../dist/framework/plugins/media.js'
 import { toolsSearchPlugin } from '../dist/framework/plugins/tools-search.js'
 import { createAfkPlugin } from '../dist/framework/plugins/afk.js'
@@ -88,6 +89,7 @@ const SERVICE_NAMES = [
   'minigames',
   'arcade',
   'reminder',
+  'note',
   'aegis-queue',
   'menfess',
   'video',
@@ -187,6 +189,7 @@ test('every active production plugin reaches ready without network or production
   framework.registerPlugin(createModerationSuitePlugin(whatsapp))
   framework.registerPlugin(createGroupSetupMissionPlugin(whatsapp))
   framework.registerPlugin(utilityPlugin)
+  framework.registerPlugin(userToolsPlugin)
   framework.registerPlugin(reminderPlugin)
   framework.registerPlugin(certificatePlugin)
   framework.registerPlugin(createAfkPlugin(whatsapp))
