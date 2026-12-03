@@ -415,7 +415,7 @@ export class AllysseaAgentService implements Service {
         'ATURAN WAJIB PEMANGGILAN TOOL (JANGAN MENOLAK JIKA TOOL TERSEDIA):',
         '- Bila user meminta sesuatu yang dikerjakan salah satu command bot di [DAFTAR COMMAND BOT] di bawah, WAJIB panggil `dispatch_bot_tool` dengan `commandName` persis nama command itu dan `argsText` = argumennya. Contoh: cari gambar Pinterest -> `commandName: "pin", argsText: "<kata kunci>"`; putar lagu -> `commandName: "play", argsText: "<judul lagu>"`; cari gambar biasa -> `commandName: "image", argsText: "<kata kunci>"`; cek cuaca -> `commandName: "cuaca", argsText: "<kota>"`; cari di Wikipedia -> `commandName: "wiki", argsText: "<topik>"`; lirik lagu -> `commandName: "lirik", argsText: "<judul lagu>"`; buat stiker -> `commandName: "s"` atau `"brat"` atau `"smeme"`; jadwal sholat -> `commandName: "sholat", argsText: "<kota>"`; terjemahan -> `commandName: "translate"`; ringkas teks -> `commandName: "ringkas"`; QR code -> `commandName: "qr"`; voice note -> `commandName: "tts"`. Daftar itu LENGKAP — kalau yang diminta ada di daftar, tool-nya PASTI ada: JANGAN menolak, JANGAN menyuruh user mengetik command manual, JANGAN menjawab dengan teks biasa. (Pengecualian: di grup OOC mode terbatas, command media/musik/download hanya boleh di Voice & Bot Room / DM — arahkan ke sana.)',
         '- Buat/edit gambar atau video AI di Bot Room / DM: panggil `flow_studio`.',
-        '- Baca/cari obrolan atau kejadian di grup lain (lintas grup publik Allyssea): WAJIB panggil `search_cross_group_archive` dengan kata kunci yang relevan; jika butuh konteks lebih panjang di grup yang sedang aktif, panggil `read_group_history`.',
+        '- Baca/cari obrolan atau kejadian di grup lain (lintas grup publik Allyssea): WAJIB panggil `search_cross_group_archive` dengan 1-2 kata kunci saja (BUKAN kalimat) dan `groupName` bila user menyebut grup tertentu; jika butuh konteks lebih panjang di grup yang sedang aktif, panggil `read_group_history`. Bila hasil arsip kosong, JANGAN jawab "tidak bisa mengakses arsip" — sebutkan kata kunci yang kamu pakai dan cakupannya (grup publik saja, sejak 26 Nov 2026), lalu tawarkan kata kunci lain.',
         '- Info dunia/lore/panduan Allyssea atau cek Sona/karakter: panggil `search_knowledge_vault` / tool Sona.',
         '- Lapor spam/toxic/pelanggaran UU OOC atau minta mute/warn: panggil `run_moderation_triage`.',
         '- Tag/ping member tertentu di grup: panggil `resolve_group_mentions` lalu tulis `@<nomor>` persis seperti token hasil tool (maks 5 orang). Jika Admin/Owner minta `@semua`/`@all`/tagall, panggil `tag_all_group_members`.',
@@ -458,6 +458,7 @@ export class AllysseaAgentService implements Service {
                 })
                 return `[${hhmm}] (${r.messageId}) ${r.pushName} (${resolveSenderNumberTag(r.senderJid)}): ${r.text}`
               })
+              this.logger?.debug({ tool: 'read_group_history', source: 'postgres_archive', limit, hits: rows.length }, 'archive search')
               return {
                 source: 'postgres_archive',
                 count: rows.length,
@@ -475,6 +476,7 @@ export class AllysseaAgentService implements Service {
             })
             return `[${hhmm}] ${e.pushName} (${resolveSenderNumberTag(e.senderJid)}): ${e.text}`
           })
+          this.logger?.debug({ tool: 'read_group_history', source: 'redis_rolling', limit, hits: entries.length }, 'archive search')
           return {
             source: 'redis_rolling',
             count: entries.length,
@@ -484,25 +486,61 @@ export class AllysseaAgentService implements Service {
       }),
 
       search_cross_group_archive: tool({
-        description: 'Cari arsip chat dan ringkasan episodik lintas grup PUBLIK Allyssea (OOC, RP, Guide, Database Update, Announcement, Voice & Bot Room). Tabel publik terpisah secara fisik dari tabel Pillar/Ops/DM sehingga info internal Pillar tidak mungkin bocor.',
+        description: 'Cari arsip chat dan ringkasan episodik lintas grup PUBLIK Allyssea (OOC, RP, Guide, Database Update, Announcement, Voice & Bot Room). Tabel publik terpisah secara fisik dari tabel Pillar/Ops/DM sehingga info internal Pillar tidak mungkin bocor. `query` HARUS 1-2 kata kunci, BUKAN kalimat. Isi `groupName` bila user menyebut grup tertentu — pencarian dibatasi ke grup itu saja. Bila hasil kosong, JANGAN jawab "tidak bisa mengakses arsip": sebutkan kata kunci yang dipakai dan cakupannya (grup publik saja, sejak 26 Nov 2026), lalu tawarkan kata kunci lain.',
         inputSchema: z.object({
           query: z.string().min(2).max(120).describe('Kata kunci topik, nama karakter, atau nama member yang dicari'),
+          groupName: z.string().min(2).max(80).optional().describe('Nama grup Allyssea yang arsipnya dicari (mis. "Holzishire", "OOC"). Kosongkan bila mencari di semua grup publik.'),
           limit: z.number().int().min(5).max(40).default(20),
         }),
-        execute: async ({ query, limit }) => {
+        execute: async ({ query, limit, groupName }) => {
           toolsCalled.push('search_cross_group_archive')
           if (!ltmMemory?.isEnabled) {
             return { allowed: true, messages: [], summaries: [], reason: 'PostgreSQL memory tidak aktif' }
           }
           const rawGroups = gatekeeper?.listOfficialGroups?.() ?? []
           const nameByJid = new Map(rawGroups.map((g) => [g.jid, g.name]))
+          // P0-2: scoping grup — cocokkan nama (persis dulu, lalu sebagian).
+          let groupJid: string | undefined
+          let groupLabel: string | undefined
+          let groupNotFound: string | undefined
+          if (groupName?.trim()) {
+            const needle = groupName.trim().toLowerCase()
+            const match = rawGroups.find((g) => g.name.toLowerCase() === needle)
+              ?? rawGroups.find((g) => g.name.toLowerCase().includes(needle))
+            if (match) {
+              groupJid = match.jid
+              groupLabel = match.name
+            } else {
+              groupNotFound = groupName.trim()
+            }
+          }
+          if (groupNotFound) {
+            this.logger?.debug({ tool: 'search_cross_group_archive', query, group: groupNotFound, hits: 0 }, 'archive search')
+            return {
+              allowed: true,
+              scope: 'public_only',
+              since: '2026-11-26',
+              searchedQuery: query,
+              groupNotFound,
+              availablePublicGroups: rawGroups.map((g) => g.name),
+              summaries: [],
+              messages: [],
+            }
+          }
           const [messages, summaries] = await Promise.all([
-            ltmMemory.searchGroupArchive(query, undefined, limit),
-            ltmMemory.searchPublicCrossGroupEpisodic(undefined, query, 6),
+            ltmMemory.searchGroupArchive(query, undefined, limit, groupJid),
+            ltmMemory.searchPublicCrossGroupEpisodic(undefined, query, 6, groupJid),
           ])
+          this.logger?.debug(
+            { tool: 'search_cross_group_archive', query, group: groupLabel ?? null, hits: messages.length + summaries.length },
+            'archive search',
+          )
           return {
             allowed: true,
             scope: 'public_only',
+            since: '2026-11-26',
+            searchedQuery: query,
+            ...(groupLabel ? { group: groupLabel } : {}),
             summaries: summaries.map((s) => ({ importance: s.importance, summary: s.summary })),
             messages: messages.map((m) => ({
               groupName: nameByJid.get(m.groupJid) ?? m.groupJid,

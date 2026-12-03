@@ -108,6 +108,34 @@ export function hashMemoryKey(value: string): string {
   return createHash('sha256').update(canonicalJid(value)).digest('hex')
 }
 
+/**
+ * Stopword Bahasa Indonesia + kata meta untuk normalisasi query arsip.
+ * Model lite sering mengirim kalimat natural utuh sebagai `query`
+ * ("apa yang dibicarakan kemarin") — kata-kata itu digabung AND oleh
+ * websearch_to_tsquery sehingga hasilnya hampir selalu kosong.
+ * Normalisasi ini deterministik di server: pecah jadi token, buang
+ * stopword, lalu token digabung OR di SQL + ranking ts_rank_cd.
+ */
+const ARCHIVE_STOPWORDS_ID = new Set([
+  'apa', 'yang', 'di', 'ke', 'dari', 'dan', 'itu', 'ini', 'adalah', 'ada',
+  'aku', 'kamu', 'dia', 'mereka', 'kita', 'kami', 'saya', 'dengan', 'untuk',
+  'pada', 'dalam', 'atau', 'juga', 'tidak', 'nggak', 'gak', 'ga', 'sih',
+  'kok', 'deh', 'nih', 'dong', 'ya', 'kan', 'lagi', 'sudah', 'udah', 'belum',
+  'kalau', 'kalo', 'bisa', 'mau', 'minta', 'tolong', 'cari', 'carikan',
+  'lihat', 'liat', 'tentang', 'soal', 'bahas', 'dibicarakan', 'dibahas',
+  'kemarin', 'hari', 'tadi', 'dulu', 'sekarang', 'siapa', 'kapan', 'dimana',
+  'gimana', 'kenapa', 'berapa', 'chat', 'grup', 'group', 'arsip', 'obrolan',
+  'pesan', 'bilang', 'kayak', 'seperti', 'saat', 'ketika', 'pernah', 'akan',
+  'sedang', 'masih', 'aja', 'saja',
+])
+
+export function normalizeArchiveTokens(query: string): string[] {
+  return query
+    .toLowerCase()
+    .split(/[^a-z0-9\u00c0-\u024f]+/u)
+    .filter((t) => t.length >= 2 && !ARCHIVE_STOPWORDS_ID.has(t))
+}
+
 export class AllybotMemoryService implements Service {
   readonly name = 'allybot-memory'
   private sql: Sql | null = null
@@ -752,24 +780,36 @@ export class AllybotMemoryService implements Service {
     query: string,
     _allowedGroupJids?: readonly string[],
     limit = 25,
+    groupJid?: string,
   ): Promise<readonly ArchiveChatRow[]> {
     if (!this.sql) return []
     const q = query.trim().slice(0, 120)
     if (!q) return []
     const capped = Math.min(Math.max(limit, 1), 60)
+    const tokens = normalizeArchiveTokens(q)
+    // tsquery OR: null bila tidak ada token tersisa (query hanya berisi
+    // stopword) — to_tsquery(NULL) aman dan menghasilkan NULL sehingga
+    // klausa FTS tidak cocok; ILIKE kalimat utuh tetap jadi fallback.
+    const tsQuery = tokens.length > 0 ? tokens.join(' | ') : null
+    const tokenPatterns = tokens.map((t) => `%${t}%`)
 
     const rows = await this.sql`
-      SELECT group_jid, message_id, sender_jid, push_name, text, quoted_message_id, timestamp_ms
+      SELECT group_jid, message_id, sender_jid, push_name, text, quoted_message_id, timestamp_ms,
+             ts_rank_cd(fts_vector, to_tsquery('simple', ${tsQuery})) AS rank
       FROM allybot_memory.public_group_chat_archive
       WHERE (
-        fts_vector @@ websearch_to_tsquery('simple', ${q})
+        fts_vector @@ to_tsquery('simple', ${tsQuery})
+        OR text ILIKE ANY (${tokenPatterns})
+        OR push_name ILIKE ANY (${tokenPatterns})
         OR text ILIKE ${`%${q}%`}
         OR push_name ILIKE ${`%${q}%`}
       )
-      ORDER BY timestamp_ms DESC
+      AND (${groupJid ?? null}::text IS NULL OR group_jid = ${groupJid ?? null})
+      ORDER BY rank DESC, timestamp_ms DESC
       LIMIT ${capped}
     `
-    return rows.reverse().map((r) => ({
+    // Urutan sudah relevansi-terbaik-dulu (rank), jangan dibalik lagi.
+    return rows.map((r) => ({
       groupJid: String(r.group_jid),
       messageId: String(r.message_id),
       senderJid: String(r.sender_jid),
@@ -784,23 +824,34 @@ export class AllybotMemoryService implements Service {
     _allowedGroupJids: readonly string[] | undefined,
     query: string,
     limit = 8,
+    groupJid?: string,
   ): Promise<readonly EpisodicMemoryItem[]> {
     if (!this.sql) return []
     const q = query.trim().slice(0, 120)
     const capped = Math.min(Math.max(limit, 1), 20)
+    const tokens = normalizeArchiveTokens(q)
+    const tsQuery = tokens.length > 0 ? tokens.join(' | ') : null
+    const tokenPatterns = tokens.map((t) => `%${t}%`)
+    const scopeKey = groupJid ? hashMemoryKey(groupJid) : null
 
     const rows = q
       ? await this.sql`
-          SELECT id, scope_type, summary, importance, created_at
+          SELECT id, scope_type, summary, importance, created_at,
+                 ts_rank_cd(fts_vector, to_tsquery('simple', ${tsQuery})) AS rank
           FROM allybot_memory.public_episodic_memories
-          WHERE fts_vector @@ websearch_to_tsquery('simple', ${q})
-             OR summary ILIKE ${`%${q}%`}
-          ORDER BY last_reinforced_at DESC, importance DESC
+          WHERE (
+            fts_vector @@ to_tsquery('simple', ${tsQuery})
+            OR summary ILIKE ANY (${tokenPatterns})
+            OR summary ILIKE ${`%${q}%`}
+          )
+          AND (${scopeKey}::text IS NULL OR scope_key = ${scopeKey})
+          ORDER BY rank DESC, last_reinforced_at DESC, importance DESC
           LIMIT ${capped}
         `
       : await this.sql`
           SELECT id, scope_type, summary, importance, created_at
           FROM allybot_memory.public_episodic_memories
+          WHERE (${scopeKey}::text IS NULL OR scope_key = ${scopeKey})
           ORDER BY last_reinforced_at DESC, importance DESC
           LIMIT ${capped}
         `
