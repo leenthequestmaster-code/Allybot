@@ -18,8 +18,51 @@ const FETCH_HEADERS = {
   'User-Agent':
     'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36',
   'Accept': 'application/json, text/javascript, */*, q=0.01',
+  'Accept-Language': 'en-US,en;q=0.9,id;q=0.8',
   'X-Requested-With': 'XMLHttpRequest',
+  'X-Pinterest-AppState': 'active',
   'X-Pinterest-PWS-Handler': 'www/[username]/search/pins.js',
+  'Sec-Fetch-Dest': 'empty',
+  'Sec-Fetch-Mode': 'cors',
+  'Sec-Fetch-Site': 'same-origin',
+}
+// --- Pinterest: cookie csrftoken + header browser (anti-403) ---
+// Resource API menolak request tanpa cookie csrftoken + header browser lengkap
+// (HTTP 403 dari IP VPS — terverifikasi 2026-12-03; dengan cookie + header lengkap
+// endpoint mengembalikan HTTP 200 + data). Cookie diambil dari homepage lalu
+// di-cache di memori 30 menit; bila 403, refresh sekali lalu retry sekali.
+let cachedPinterestCookie = ''
+let cachedPinterestCookieExpiresAt = 0
+const PINTEREST_COOKIE_TTL_MS = 30 * 60 * 1000
+
+function parsePinterestCsrfToken(cookieHeader: string): string {
+  const match = /(?:^|;\s*)csrftoken=([^;]+)/.exec(cookieHeader)
+  return match?.[1] ?? ''
+}
+
+function invalidatePinterestCookie(): void {
+  cachedPinterestCookie = ''
+  cachedPinterestCookieExpiresAt = 0
+}
+
+async function getPinterestCookieHeader(): Promise<string> {
+  const now = Date.now()
+  if (cachedPinterestCookie && now < cachedPinterestCookieExpiresAt) return cachedPinterestCookie
+  const res = await fetch('https://www.pinterest.com/', {
+    headers: {
+      'User-Agent': FETCH_HEADERS['User-Agent'],
+      Accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
+      'Accept-Language': 'en-US,en;q=0.9',
+    },
+    signal: AbortSignal.timeout(10_000),
+  })
+  const getSetCookie = (res.headers as unknown as { getSetCookie?: () => string[] }).getSetCookie
+  const rawCookies = typeof getSetCookie === 'function' ? getSetCookie.call(res.headers) : []
+  const parts = rawCookies.map((c) => c.split(';')[0]?.trim()).filter(Boolean)
+  if (parts.length === 0) return ''
+  cachedPinterestCookie = parts.join('; ')
+  cachedPinterestCookieExpiresAt = now + PINTEREST_COOKIE_TTL_MS
+  return cachedPinterestCookie
 }
 
 export interface PinterestSearchOptions {
@@ -101,10 +144,28 @@ export async function searchPinterestPage(
 
   const url = `${RESOURCE_URL}?${params.toString()}`
 
-  const res = await fetch(url, {
-    headers: FETCH_HEADERS,
-    signal: AbortSignal.timeout(15_000),
-  })
+  const cookieHeader = await getPinterestCookieHeader().catch(() => '')
+  const doPinterestFetch = (cookie: string) =>
+    fetch(url, {
+      headers: {
+        ...FETCH_HEADERS,
+        Referer: `https://www.pinterest.com/search/pins/?q=${encodeURIComponent(query)}`,
+        ...(cookie
+          ? { Cookie: cookie, 'X-CSRFToken': parsePinterestCsrfToken(cookie) }
+          : {}),
+      },
+      signal: AbortSignal.timeout(15_000),
+    })
+
+  let res = await doPinterestFetch(cookieHeader)
+  if (res.status === 403) {
+    // Token mungkin basi: refresh cookie sekali lalu coba lagi.
+    invalidatePinterestCookie()
+    const freshCookie = await getPinterestCookieHeader().catch(() => '')
+    if (freshCookie && freshCookie !== cookieHeader) {
+      res = await doPinterestFetch(freshCookie)
+    }
+  }
 
   if (!res.ok) {
     throw new Error(`Pinterest search failed (HTTP ${res.status})`)
