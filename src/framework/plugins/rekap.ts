@@ -93,6 +93,26 @@ export function createRekapPlugin(whatsapp: any, options: RekapPluginOptions = {
 
           const chatHistoryService = getChatHistory()
           let messages = await chatHistoryService.getRecentMessages(commandContext.message.remoteJid, count)
+          // F4: bila Redis <5 pesan (mis. rapat >24 jam lalu), fallback ke
+          // arsip PG grup ini (tier-aware: tabel Pillar untuk room staff).
+          if (messages.length < 5) {
+            try {
+              if (context.services.has('allybot-memory')) {
+                const ltm = context.services.get('allybot-memory') as unknown as {
+                  isEnabled?: boolean
+                  getArchiveMessages?: (jid: string, limit: number) => Promise<readonly { senderJid: string; pushName: string; text: string; timestampMs: number }[]>
+                }
+                if (ltm?.isEnabled && ltm.getArchiveMessages) {
+                  const archived = await ltm.getArchiveMessages(commandContext.message.remoteJid, count)
+                  if (archived.length > messages.length) {
+                    messages = archived.map((r) => ({ senderJid: r.senderJid, pushName: r.pushName, text: r.text, timestamp: r.timestampMs }))
+                  }
+                }
+              }
+            } catch {
+              // Tetap pakai hasil Redis bila arsip PG tidak tersedia.
+            }
+          }
           // P3.7: jangan gagal di grup aktif — potong transkrip tertua
           // sampai muat di batas input AI (25.000 karakter), bukan ditolak.
           const transcriptChars = (msgs: readonly { pushName: string; text: string }[]): number =>

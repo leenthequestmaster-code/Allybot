@@ -927,11 +927,17 @@ export class AllybotMemoryService implements Service {
     // klausa FTS tidak cocok; ILIKE kalimat utuh tetap jadi fallback.
     const tsQuery = tokens.length > 0 ? tokens.join(' | ') : null
     const tokenPatterns = tokens.map((t) => `%${t}%`)
+    // F1: bila groupJid diberikan, cari di tabel tier grup itu (publik ->
+    // tabel publik; staff -> tabel pillar/ops). groupJid hanya pernah
+    // berisi JID grup staff bila peminta berada di dalam grup itu sendiri
+    // (dijaga tool search_cross_group_archive) — pencarian dari luar
+    // tetap tidak pernah menyentuh tabel staff.
+    const tbl = groupJid ? this.archiveTableFor(groupJid) : 'allybot_memory.public_group_chat_archive'
 
     const rows = await this.sql`
       SELECT group_jid, message_id, sender_jid, push_name, text, quoted_message_id, timestamp_ms,
              ts_rank_cd(fts_vector, to_tsquery('simple', ${tsQuery})) AS rank
-      FROM allybot_memory.public_group_chat_archive
+      FROM ${this.sql(tbl)}
       WHERE (
         fts_vector @@ to_tsquery('simple', ${tsQuery})
         OR text ILIKE ANY (${tokenPatterns})
@@ -968,12 +974,17 @@ export class AllybotMemoryService implements Service {
     const tsQuery = tokens.length > 0 ? tokens.join(' | ') : null
     const tokenPatterns = tokens.map((t) => `%${t}%`)
     const scopeKey = groupJid ? hashMemoryKey(groupJid) : null
+    // F1: bila groupJid diberikan, baca ringkasan episodik dari tabel tier
+    // grup itu (publik -> publik; staff -> pillar/ops). Sama seperti
+    // searchGroupArchive: JID staff hanya sampai ke sini bila peminta
+    // berada di dalam grup itu sendiri.
+    const tbl = groupJid ? this.episodicTableFor('group', groupJid) : 'allybot_memory.public_episodic_memories'
 
     const rows = q
       ? await this.sql`
           SELECT id, scope_type, summary, importance, created_at,
                  ts_rank_cd(fts_vector, to_tsquery('simple', ${tsQuery})) AS rank
-          FROM allybot_memory.public_episodic_memories
+          FROM ${this.sql(tbl)}
           WHERE (
             fts_vector @@ to_tsquery('simple', ${tsQuery})
             OR summary ILIKE ANY (${tokenPatterns})
@@ -985,7 +996,7 @@ export class AllybotMemoryService implements Service {
         `
       : await this.sql`
           SELECT id, scope_type, summary, importance, created_at
-          FROM allybot_memory.public_episodic_memories
+          FROM ${this.sql(tbl)}
           WHERE (${scopeKey}::text IS NULL OR scope_key = ${scopeKey})
           ORDER BY last_reinforced_at DESC, importance DESC
           LIMIT ${capped}

@@ -240,7 +240,11 @@ export class CommandRegistry implements CommandRegistryLike {
         // When Gatekeeper is active on private DMs, 12h Guest Trial + funnel is managed by GatekeeperService
         const skipDmForGatekeeperTrial = !isGroup && hasActiveGatekeeper
 
-        if (!isOfficialGroup && !skipDmForGatekeeperTrial) {
+        // F5: room bot (staff + Voice & Bot Room) tidak perlu keanggotaan OOC — member staff memakai command di room-nya sendiri.
+        const isBotRoom = isGroup && this.services.has('gatekeeper') &&
+          (this.services.get('gatekeeper') as { getGroupKind?: (jid: string) => string }).getGroupKind?.(message.remoteJid) === 'bot_room'
+
+        if (!isOfficialGroup && !skipDmForGatekeeperTrial && !isBotRoom) {
           const actorJid = message.senderJid ?? message.remoteJid
           const isMember = await this.isOocMember(oocJid, actorJid)
           if (!isMember) {
