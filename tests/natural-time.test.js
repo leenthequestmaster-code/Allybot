@@ -3,6 +3,7 @@ import test from 'node:test'
 import {
   translateIndonesianTimeText,
   parseNaturalTimeIndonesian,
+  parseRecapDateRange,
   formatWibDateTime,
 } from '../dist/services/natural-time.js'
 
@@ -49,4 +50,42 @@ test('3. formatWibDateTime produces Indonesian weekday and month formatted strin
   assert.ok(str.includes('Oktober') || str.includes('oktober'))
   assert.ok(str.includes('2026'))
   assert.ok(str.includes('WIB'))
+})
+
+test('4. parseRecapDateRange resolves Indonesian relative dates to WIB day ranges', () => {
+  // Fixed reference date: 2026-12-04 09:00:00 WIB (02:00:00 UTC)
+  const refDate = new Date('2026-12-04T02:00:00.000Z')
+  const day30 = Date.UTC(2026, 10, 30) - 7 * 60 * 60 * 1000 // 00:00 WIB 30 Nov 2026
+
+  // "tanggal 30" tanpa bulan = kemunculan terakhir yang sudah lewat
+  for (const input of ['tanggal 30', '30-11', '30 Nov', '30 November 2026', '2026-11-30', '30/11/2026']) {
+    const r = parseRecapDateRange(input, refDate)
+    assert.ok(r, input)
+    assert.equal(r.startMs, day30, input)
+    assert.equal(r.endMs, day30 + 24 * 60 * 60 * 1000, input)
+    assert.equal(r.label, '30 Nov 2026', input)
+  }
+
+  // Relatif
+  const yesterday = parseRecapDateRange('kemarin', refDate)
+  assert.ok(yesterday)
+  assert.equal(yesterday.startMs, Date.UTC(2026, 11, 3) - 7 * 60 * 60 * 1000)
+  assert.equal(yesterday.label, '3 Des 2026')
+
+  const today = parseRecapDateRange('hari ini', refDate)
+  assert.ok(today)
+  assert.equal(today.startMs, Date.UTC(2026, 11, 4) - 7 * 60 * 60 * 1000)
+
+  const twoDaysAgo = parseRecapDateRange('2 hari lalu', refDate)
+  assert.ok(twoDaysAgo)
+  assert.equal(twoDaysAgo.startMs, Date.UTC(2026, 11, 2) - 7 * 60 * 60 * 1000)
+
+  // Angka saja: "5" pada 4 Des = 5 Nov (kemunculan terakhir yang lewat)
+  const fifth = parseRecapDateRange('5', refDate)
+  assert.ok(fifth)
+  assert.equal(fifth.startMs, Date.UTC(2026, 10, 5) - 7 * 60 * 60 * 1000)
+
+  // Tidak dapat dipahami
+  assert.equal(parseRecapDateRange('ngawur', refDate), null)
+  assert.equal(parseRecapDateRange('', refDate), null)
 })

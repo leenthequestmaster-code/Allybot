@@ -8,6 +8,7 @@ import {
 import type { ChatHistoryService } from '../../services/chat-history-service.js'
 import { classifyAiError, formatRateLimitWait } from '../../services/rate-limit-gate.js'
 import { sanitizeAiOutput } from '../../services/output-sanitizer.js'
+import { parseRecapDateRange } from '../../services/natural-time.js'
 
 const REKAP_COMMAND_COOLDOWN_MS = 20_000
 
@@ -78,7 +79,7 @@ export function createRekapPlugin(whatsapp: any, options: RekapPluginOptions = {
       context.commands.register({
         name: 'rekap',
         aliases: ['summary', 'rangkum', 'tldr'],
-        description: 'Rangkum obrolan terkini di grup dengan AI',
+        description: 'Rangkum obrolan grup dengan AI (bisa tanggal tertentu: !rekap 50 30-11)',
         category: 'tools',
         menuOrder: 2,
         cooldownMs: REKAP_COMMAND_COOLDOWN_MS,
@@ -88,14 +89,59 @@ export function createRekapPlugin(whatsapp: any, options: RekapPluginOptions = {
             return
           }
 
-          const argNum = parseInt(commandContext.args[0] ?? '30', 10)
-          const count = Number.isInteger(argNum) ? Math.min(Math.max(argNum, 10), 100) : 30
+          // D3: `!rekap [n] [tanggal]` — angka pertama (10-100) adalah jumlah,
+          // sisanya adalah tanggal (mis. `!rekap 50 30-11`, `!rekap tanggal 30`).
+          const args = commandContext.args
+          let count = 30
+          let dateStart = 0
+          const firstNum = args.length > 0 ? parseInt(args[0]!, 10) : NaN
+          if (args.length > 0 && /^\d+$/.test(args[0]!) && Number.isInteger(firstNum)) {
+            count = Math.min(Math.max(firstNum, 10), 100)
+            dateStart = 1
+          }
+          const dateArg = args.slice(dateStart).join(' ').trim() || undefined
+          const dateRange = dateArg ? parseRecapDateRange(dateArg) : undefined
+          if (dateArg && !dateRange) {
+            await commandContext.reply(
+              `Tanggal "${dateArg}" tidak dapat dipahami, coba format seperti 30-11, 30 Nov, atau kemarin ya.`,
+            )
+            return
+          }
 
           const chatHistoryService = getChatHistory()
-          let messages = await chatHistoryService.getRecentMessages(commandContext.message.remoteJid, count)
-          // F4: bila Redis <5 pesan (mis. rapat >24 jam lalu), fallback ke
-          // arsip PG grup ini (tier-aware: tabel Pillar untuk room staff).
-          if (messages.length < 5) {
+          // D3: bila tanggal diminta, JANGAN ambil pesan terbaru dari Redis —
+          // langsung ambil pesan DALAM tanggal itu dari arsip PG.
+          let messages = dateRange
+            ? []
+            : await chatHistoryService.getRecentMessages(commandContext.message.remoteJid, count)
+          if (dateRange) {
+            try {
+              if (context.services.has('allybot-memory')) {
+                const ltm = context.services.get('allybot-memory') as unknown as {
+                  isEnabled?: boolean
+                  getArchiveMessages?: (jid: string, limit: number, beforeTimestampMs?: number) => Promise<readonly { senderJid: string; pushName: string; text: string; timestampMs: number }[]>
+                }
+                if (ltm?.isEnabled && ltm.getArchiveMessages) {
+                  const archived = await ltm.getArchiveMessages(commandContext.message.remoteJid, count, dateRange.endMs)
+                  messages = archived
+                    .filter((r) => r.timestampMs >= dateRange.startMs)
+                    .map((r) => ({ senderJid: r.senderJid, pushName: r.pushName, text: r.text, timestamp: r.timestampMs }))
+                }
+              }
+            } catch {
+              // Di bawah: balasan jujur bila arsip tidak dapat diakses.
+            }
+            if (messages.length < 5) {
+              await commandContext.reply(
+                messages.length === 0
+                  ? `Tidak ada pesan pada ${dateRange.label} di grup ini (arsip tersedia sejak 26 Nov 2026).`
+                  : `Hanya ada ${messages.length} pesan pada ${dateRange.label} di grup ini, minimal butuh 5 pesan untuk dirangkum.`,
+              )
+              return
+            }
+          } else if (messages.length < 5) {
+            // F4: bila Redis <5 pesan (mis. rapat >24 jam lalu), fallback ke
+            // arsip PG grup ini (tier-aware: tabel Pillar untuk room staff).
             try {
               if (context.services.has('allybot-memory')) {
                 const ltm = context.services.get('allybot-memory') as unknown as {
@@ -115,8 +161,21 @@ export function createRekapPlugin(whatsapp: any, options: RekapPluginOptions = {
           }
           // P3.7: jangan gagal di grup aktif — potong transkrip tertua
           // sampai muat di batas input AI (25.000 karakter), bukan ditolak.
-          const transcriptChars = (msgs: readonly { pushName: string; text: string }[]): number =>
-            msgs.map((m) => m.pushName + ': ' + m.text).join('\n').length
+          // D3: tiap baris transkrip membawa tanggal penuh WIB.
+          const fmtDateTime = (ts: number): string => {
+            const d = new Date(ts)
+            const date = d.toLocaleDateString('id-ID', { day: 'numeric', month: 'short', year: 'numeric', timeZone: 'Asia/Jakarta' })
+            const time = d.toLocaleTimeString('id-ID', { timeZone: 'Asia/Jakarta', hour: '2-digit', minute: '2-digit' })
+            return `${date}, ${time}`
+          }
+          const fmtLineDate = (ts: number): string => {
+            const d = new Date(ts)
+            const date = d.toLocaleDateString('id-ID', { day: 'numeric', month: 'short', timeZone: 'Asia/Jakarta' })
+            const time = d.toLocaleTimeString('id-ID', { timeZone: 'Asia/Jakarta', hour: '2-digit', minute: '2-digit' })
+            return `[${date} ${time}]`
+          }
+          const transcriptChars = (msgs: readonly { pushName: string; text: string; timestamp: number }[]): number =>
+            msgs.map((m) => `${fmtLineDate(m.timestamp)} ${m.pushName}: ${m.text}`).join('\n').length
           while (messages.length > 5 && transcriptChars(messages) > 24_000) messages = messages.slice(1)
 
           if (messages.length < 5) {
@@ -129,24 +188,15 @@ export function createRekapPlugin(whatsapp: any, options: RekapPluginOptions = {
           const firstMsg = messages[0]!
           const lastMsg = messages[messages.length - 1]!
 
-          const firstTime = new Date(firstMsg.timestamp).toLocaleTimeString('id-ID', {
-            hour: '2-digit',
-            minute: '2-digit',
-            timeZone: 'Asia/Jakarta',
-          })
-          const lastTime = new Date(lastMsg.timestamp).toLocaleTimeString('id-ID', {
-            hour: '2-digit',
-            minute: '2-digit',
-            timeZone: 'Asia/Jakarta',
-          })
 
           const participants = [...new Set(messages.map((m) => m.pushName))]
 
           const transcript = messages
-            .map((m) => `${m.pushName}: ${m.text}`)
+            .map((m) => `${fmtLineDate(m.timestamp)} ${m.pushName}: ${m.text}`)
             .join('\n')
 
-          const prompt = `Berikut adalah transkrip ${messages.length} pesan obrolan grup WhatsApp:\n\n${transcript}\n\nBuat ringkasan sesuai panduan sistem.`
+          const promptDateLabel = dateRange ? ` dari tanggal ${dateRange.label}` : ''
+          const prompt = `Berikut adalah transkrip ${messages.length} pesan obrolan grup WhatsApp${promptDateLabel}:\n\n${transcript}\n\nBuat ringkasan sesuai panduan sistem.`
 
           try {
             const summary = await aiHandler(prompt)
@@ -161,7 +211,7 @@ export function createRekapPlugin(whatsapp: any, options: RekapPluginOptions = {
             const formatted = [
               '*Allybot Rekap*',
               '────────────────────────',
-              `• Periode    : ${messages.length} pesan (${firstTime} - ${lastTime} WIB)`,
+              `• Periode    : ${messages.length} pesan (${fmtDateTime(firstMsg.timestamp)} - ${fmtDateTime(lastMsg.timestamp)} WIB)`,
               `• Partisipan : ${participants.length} anggota (${participants.slice(0, 4).join(', ')}${participants.length > 4 ? '...' : ''})`,
               '────────────────────────',
               sanitizedSummary.text.trim(),

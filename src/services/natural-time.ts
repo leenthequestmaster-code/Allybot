@@ -138,3 +138,158 @@ export function formatWibDateTime(date: Date): string {
     hour12: false,
   }).format(date) + ' WIB'
 }
+
+/**
+ * Rentang satu hari kalender (WIB) untuk keperluan rekap tanggal (D1).
+ * Normalisasi tanggal relatif Indonesia ("kemarin", "tanggal 30", "30 Nov",
+ * "30-11") ke batas hari WIB. Tanggal tanpa tahun/bulan berarti kemunculan
+ * TERAKHIR yang sudah lewat — "tanggal 30" pada 4 Des 2026 = 30 Nov 2026,
+ * bukan 30 Des yang akan datang.
+ */
+export interface RecapDateRange {
+  readonly startMs: number // 00:00 WIB hari yang diminta
+  readonly endMs: number // 00:00 WIB hari berikutnya
+  readonly label: string // mis. "30 Nov 2026"
+}
+
+const WIB_OFFSET_MS = 7 * 60 * 60 * 1000
+
+const ID_MONTHS: Record<string, number> = {
+  januari: 0, jan: 0, februari: 1, feb: 1, maret: 2, mar: 2, april: 3, apr: 3,
+  mei: 4, juni: 5, jun: 5, juli: 6, jul: 6, agustus: 7, agu: 7, ags: 7,
+  september: 8, sep: 8, oktober: 9, okt: 9, november: 10, nov: 10,
+  desember: 11, des: 11,
+}
+const EN_MONTHS: Record<string, number> = {
+  january: 0, jan: 0, february: 1, feb: 1, march: 2, mar: 2, april: 3, apr: 3,
+  may: 4, june: 5, jun: 5, july: 6, jul: 6, august: 7, aug: 7,
+  september: 8, sep: 8, october: 9, oct: 9, november: 10, nov: 10,
+  december: 11, dec: 11,
+}
+
+function wibDayParts(ms: number): { year: number; month: number; day: number } {
+  const d = new Date(ms + WIB_OFFSET_MS)
+  return { year: d.getUTCFullYear(), month: d.getUTCMonth(), day: d.getUTCDate() }
+}
+
+function wibDayStartMs(year: number, month: number, day: number): number {
+  return Date.UTC(year, month, day) - WIB_OFFSET_MS
+}
+
+function clampDay(year: number, month: number, day: number): number {
+  const last = new Date(Date.UTC(year, month + 1, 0)).getUTCDate()
+  return Math.min(day, last)
+}
+
+function mostRecentPastDay(day: number, ref: Date): { year: number; month: number; day: number } {
+  const now = wibDayParts(ref.getTime())
+  let year = now.year
+  let month = now.month
+  if (clampDay(year, month, day) > now.day) {
+    month -= 1
+    if (month < 0) {
+      month = 11
+      year -= 1
+    }
+  }
+  return { year, month, day: clampDay(year, month, day) }
+}
+
+function mostRecentPastMonthDay(month: number, day: number, ref: Date): { year: number; month: number; day: number } {
+  const now = wibDayParts(ref.getTime())
+  let year = now.year
+  if (month > now.month || (month === now.month && clampDay(year, month, day) > now.day)) year -= 1
+  return { year, month, day: clampDay(year, month, day) }
+}
+
+function toRecapRange(year: number, month: number, day: number): RecapDateRange {
+  const startMs = wibDayStartMs(year, month, day)
+  const label = new Date(startMs).toLocaleDateString('id-ID', {
+    day: 'numeric',
+    month: 'short',
+    year: 'numeric',
+    timeZone: 'Asia/Jakarta',
+  })
+  return { startMs, endMs: startMs + 24 * 60 * 60 * 1000, label }
+}
+
+export function parseRecapDateRange(raw: string, referenceDate = new Date()): RecapDateRange | null {
+  let s = raw.toLowerCase().trim()
+  s = s.replace(/^(?:pada\s+)?(?:tanggal|tgl\.?)\s+/, '')
+  s = s.replace(/\s+/g, ' ')
+  if (!s) return null
+  const now = wibDayParts(referenceDate.getTime())
+
+  // Relatif
+  if (s === 'hari ini') return toRecapRange(now.year, now.month, now.day)
+  if (s === 'kemarin' || s === 'kemaren') {
+    const d = new Date(Date.UTC(now.year, now.month, now.day) - 24 * 60 * 60 * 1000)
+    return toRecapRange(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate())
+  }
+  if (s === 'kemarin dulu') {
+    const d = new Date(Date.UTC(now.year, now.month, now.day) - 2 * 24 * 60 * 60 * 1000)
+    return toRecapRange(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate())
+  }
+  if (s === 'besok') {
+    const d = new Date(Date.UTC(now.year, now.month, now.day) + 24 * 60 * 60 * 1000)
+    return toRecapRange(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate())
+  }
+  if (s === 'lusa') {
+    const d = new Date(Date.UTC(now.year, now.month, now.day) + 2 * 24 * 60 * 60 * 1000)
+    return toRecapRange(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate())
+  }
+  const daysAgo = s.match(/^(\d+)\s*hari\s+(?:lalu|yang\s+lalu)$/)
+  if (daysAgo) {
+    const n = parseInt(daysAgo[1]!, 10)
+    const d = new Date(Date.UTC(now.year, now.month, now.day) - n * 24 * 60 * 60 * 1000)
+    return toRecapRange(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate())
+  }
+
+  // ISO: 2026-11-30
+  const iso = s.match(/^(\d{4})-(\d{1,2})-(\d{1,2})$/)
+  if (iso) return toRecapRange(parseInt(iso[1]!, 10), parseInt(iso[2]!, 10) - 1, parseInt(iso[3]!, 10))
+
+  // DD-MM-YYYY / DD/MM/YYYY
+  const dmy = s.match(/^(\d{1,2})[-/](\d{1,2})[-/](\d{4})$/)
+  if (dmy) return toRecapRange(parseInt(dmy[3]!, 10), parseInt(dmy[2]!, 10) - 1, parseInt(dmy[1]!, 10))
+
+  // DD-MM / DD/MM (tahun: kemunculan terakhir yang sudah lewat)
+  const dm = s.match(/^(\d{1,2})[-/](\d{1,2})$/)
+  if (dm) {
+    const day = parseInt(dm[1]!, 10)
+    const month = parseInt(dm[2]!, 10) - 1
+    if (month < 0 || month > 11 || day < 1 || day > 31) return null
+    const r = mostRecentPastMonthDay(month, day, referenceDate)
+    return toRecapRange(r.year, r.month, r.day)
+  }
+
+  // DD Month [YYYY] — "30 nov", "30 november 2026"
+  const dMon = s.match(/^(\d{1,2})\s+([a-z]+)(?:\s+(\d{4}))?$/)
+  if (dMon) {
+    const day = parseInt(dMon[1]!, 10)
+    const month = ID_MONTHS[dMon[2]!] ?? EN_MONTHS[dMon[2]!]
+    if (month === undefined || day < 1 || day > 31) return null
+    if (dMon[3]) return toRecapRange(parseInt(dMon[3]!, 10), month, day)
+    const r = mostRecentPastMonthDay(month, day, referenceDate)
+    return toRecapRange(r.year, r.month, r.day)
+  }
+
+  // Angka saja: "30" (setelah prefix tanggal dihapus) — kemunculan terakhir
+  const bare = s.match(/^(\d{1,2})$/)
+  if (bare) {
+    const r = mostRecentPastDay(parseInt(bare[1]!, 10), referenceDate)
+    return toRecapRange(r.year, r.month, r.day)
+  }
+
+  // Fallback: parser natural-time (chrono) — hanya terima bila harinya sudah
+  // lewat (rekap tidak bisa meminta masa depan).
+  const parsed = parseNaturalTimeIndonesian(s, referenceDate)
+  if (parsed.date) {
+    const p = wibDayParts(parsed.date.getTime())
+    const todayStart = wibDayStartMs(now.year, now.month, now.day)
+    if (wibDayStartMs(p.year, p.month, p.day) <= todayStart) {
+      return toRecapRange(p.year, p.month, p.day)
+    }
+  }
+  return null
+}

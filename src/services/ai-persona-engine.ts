@@ -63,7 +63,7 @@ export const DEFAULT_CHLONA_PERSONA: PersonaProfile = {
   fewShotExamples: [
     {
       user: 'Halo Chlona, hari ini hari apa?',
-      ally: 'Halo! Hari ini hari Rabu, 21 Oktober 2026 nih. Lagi sibuk apa sore-sore gini?',
+      ally: 'Halo! Lagi sibuk apa sore-sore gini?',
     },
     {
       user: 'P',
