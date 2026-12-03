@@ -305,8 +305,12 @@ export function registerUtilityFunCommands(context: PluginContext): void {
         const whatsapp = commandContext.whatsapp
         if (whatsapp) {
           try {
-            await whatsapp.sendText(normalizeJid(senderJid), `✊ Kamu menantang @${normalizeJid(target).split('@')[0]} untuk Suit PvP!\n\nKetik pilihanmu di sini: \`!rps batu\`, \`!rps gunting\`, atau \`!rps kertas\`\n\n⏰ Berlaku ${RPS_CHALLENGE_TTL_MS / 60000} menit.`)
-            await whatsapp.sendText(normalizeJid(target), `✊ @${normalizeJid(senderJid).split('@')[0]} menantangmu untuk Suit PvP!\n\nKetik pilihanmu di sini: \`!rps batu\`, \`!rps gunting\`, atau \`!rps kertas\`\n\nAtau ketik \`!rps accept\` untuk menerima.\n\n⏰ Berlaku ${RPS_CHALLENGE_TTL_MS / 60000} menit.`)
+            await whatsapp.sendText(normalizeJid(senderJid), `✊ Kamu menantang @${normalizeJid(target).split('@')[0]} untuk Suit PvP!\n\nKetik pilihanmu di sini: \`!rps batu\`, \`!rps gunting\`, atau \`!rps kertas\`\n\n⏰ Berlaku ${RPS_CHALLENGE_TTL_MS / 60000} menit.`, {
+              mentions: [normalizeJid(target)],
+            })
+            await whatsapp.sendText(normalizeJid(target), `✊ @${normalizeJid(senderJid).split('@')[0]} menantangmu untuk Suit PvP!\n\nKetik pilihanmu di sini: \`!rps batu\`, \`!rps gunting\`, atau \`!rps kertas\`\n\nAtau ketik \`!rps accept\` untuk menerima.\n\n⏰ Berlaku ${RPS_CHALLENGE_TTL_MS / 60000} menit.`, {
+              mentions: [normalizeJid(senderJid)],
+            })
           } catch {}
         }
         return

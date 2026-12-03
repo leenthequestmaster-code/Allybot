@@ -664,18 +664,15 @@ export function registerMediaCardCommands(context: PluginContext): void {
             })
 
             const caption = [
-              '𓏼 *`𝐓𝐈𝐊𝐓𝐎𝐊 𝐏𝐑𝐎𝐅𝐈𝐋𝐄`*',
-              '─꯭──꯭──    .  .  .    ▭▬▭▬▭',
-              `⡇╌ *Nama* : ${userInfo.nickname || username}`,
-              `⡇╌ *Username* : @${userInfo.uniqueId || username} ${userInfo.verified ? '✓' : ''}`,
-              `⡇╌ *Followers* : ${formatNum(stats?.followerCount)}`,
-              `⡇╌ *Following* : ${formatNum(stats?.followingCount)}`,
-              `⡇╌ *Total Suka* : ${formatNum(stats?.heartCount ?? stats?.heart)}`,
-              `⡇╌ *Video* : ${formatNum(stats?.videoCount)}`,
-              '─͜──͜──͜─  · • ·  ─͜──͜──͜─',
-              userInfo.signature ? `📝 *Bio:*\n${userInfo.signature}\n─͜──͜──͜─  · • ·  ─͜──͜──͜─` : '',
+              '*TIKTOK PROFILE*',
+              `• *Nama* : ${userInfo.nickname || username}`,
+              `• *Username* : @${userInfo.uniqueId || username} ${userInfo.verified ? '✓' : ''}`,
+              `• *Followers* : ${formatNum(stats?.followerCount)}`,
+              `• *Following* : ${formatNum(stats?.followingCount)}`,
+              `• *Total Suka* : ${formatNum(stats?.heartCount ?? stats?.heart)}`,
+              `• *Video* : ${formatNum(stats?.videoCount)}`,
+              userInfo.signature ? `📝 *Bio:*\n${userInfo.signature}` : '',
               `🔗 https://tiktok.com/@${userInfo.uniqueId || username}`,
-              '━━━━━━━━━━━━━━━━━━━━',
               '*© Allyssea Stalker Suite*',
             ].filter(Boolean).join('\n')
 
@@ -825,17 +822,14 @@ export function registerMediaCardCommands(context: PluginContext): void {
             })
 
             const caption = [
-              '𓏼 *`𝐈𝐍𝐒𝐓𝐀𝐆𝐑𝐀𝐌 𝐏𝐑𝐎𝐅𝐈𝐋𝐄`*',
-              '─꯭──꯭──    .  .  .    ▭▬▭▬▭',
-              `⡇╌ *Nama* : ${profileData.fullName}`,
-              `⡇╌ *Username* : @${profileData.username} ${profileData.verified ? '✓' : ''}`,
-              `⡇╌ *Followers* : ${profileData.followers}`,
-              `⡇╌ *Following* : ${profileData.following}`,
-              `⡇╌ *Postingan* : ${profileData.posts}`,
-              '─͜──͜──͜─  · • ·  ─͜──͜──͜─',
-              profileData.bio ? `📝 *Bio:*\n${profileData.bio}\n─͜──͜──͜─  · • ·  ─͜──͜──͜─` : '',
+              '*INSTAGRAM PROFILE*',
+              `• *Nama* : ${profileData.fullName}`,
+              `• *Username* : @${profileData.username} ${profileData.verified ? '✓' : ''}`,
+              `• *Followers* : ${profileData.followers}`,
+              `• *Following* : ${profileData.following}`,
+              `• *Postingan* : ${profileData.posts}`,
+              profileData.bio ? `📝 *Bio:*\n${profileData.bio}` : '',
               `🔗 https://instagram.com/${profileData.username}`,
-              '━━━━━━━━━━━━━━━━━━━━',
               '*© Allyssea Stalker Suite*',
             ].filter(Boolean).join('\n')
 

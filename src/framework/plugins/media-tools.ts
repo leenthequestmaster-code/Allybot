@@ -1,4 +1,5 @@
-import type { CommandContext, PluginContext } from '../contracts.js'
+import { isSameJid } from '../../permissions.js'
+import type { CoreMessage, PluginContext, Service, WhatsAppPort } from '../contracts.js'
 import {
   MEDIA_INPUT_MAX_BYTES,
   MEDIA_COMMAND_COOLDOWN_MS,
@@ -20,7 +21,11 @@ import {
 } from '../../services/spack-session.js'
 import { FfmpegMediaTransformer, type MediaTransformer } from '../../media.js'
 
-export function registerMediaToolCommands(context: PluginContext, transformer?: MediaTransformer): void {
+export function registerMediaToolCommands(
+  context: PluginContext,
+  transformer?: MediaTransformer,
+  whatsappPort?: WhatsAppPort,
+): void {
   const mediaTransformer = transformer ?? new FfmpegMediaTransformer()
 
       context.commands.register({
@@ -112,33 +117,40 @@ export function registerMediaToolCommands(context: PluginContext, transformer?: 
               return
             }
 
-            if (!commandContext.whatsapp.sendMedia) {
+            if (!commandContext.whatsapp.sendStickerPack && !commandContext.whatsapp.sendMedia) {
               await commandContext.reply('Fitur media tidak tersedia.')
               return
             }
 
-            // 1. Send .wastickers document for import to Sticker Maker / WAStickerApps
-            const safeFileName = `${result.packName.replace(/[^a-zA-Z0-9_-]/g, '_')}.wastickers`
-            await commandContext.whatsapp.sendMedia(remoteJid, {
-              kind: 'document',
-              data: new Uint8Array(result.wastickersBuffer),
-              mimeType: 'application/zip',
-              fileName: safeFileName,
-              caption: `📦 *${result.packName}* (${result.count} stiker)\nFile pack ini berformat *.wastickers*. Bisa kamu buka langsung di app *Sticker Maker* (Viko & Co) atau *WAStickerApps* untuk import ke WhatsApp!\n\nStikernya juga kukirimkan satu per satu di bawah ini ya~ ✨`,
-            })
+            const author = commandContext.message.pushName || 'Allybot'
+            const taggedStickers = result.stickerBuffers.map((buf) =>
+              Buffer.from(setStickerExif(buf, result.packName, author)),
+            )
 
-            // 2. Also send the stickers directly to the chat
-            const author = commandContext.message.pushName || 'Cyrus'
-            for (let i = 0; i < result.stickerBuffers.length; i++) {
-              const stickerData = setStickerExif(result.stickerBuffers[i], result.packName, author)
-              await commandContext.whatsapp.sendMedia(remoteJid, {
-                kind: 'sticker',
-                data: new Uint8Array(stickerData),
-                mimeType: 'image/webp',
-              })
-              if (i < result.stickerBuffers.length - 1) {
-                await new Promise((r) => setTimeout(r, 120))
+            if (commandContext.whatsapp.sendStickerPack) {
+              try {
+                await commandContext.whatsapp.sendStickerPack(remoteJid, {
+                  packName: result.packName,
+                  publisher: author,
+                  caption: `📦 *${result.packName}* (${result.count} stiker) — ketuk untuk langsung simpan ke WhatsApp!`,
+                  stickerBuffers: taggedStickers,
+                  stickerAnimatedFlags: result.stickerAnimatedFlags,
+                })
+                return
+              } catch {
+                // Fallback to .wastickers if native pack upload fails
               }
+            }
+
+            if (commandContext.whatsapp.sendMedia) {
+              const safeFileName = `${result.packName.replace(/[^a-zA-Z0-9_-]/g, '_')}.wastickers`
+              await commandContext.whatsapp.sendMedia(remoteJid, {
+                kind: 'document',
+                data: new Uint8Array(result.wastickersBuffer),
+                mimeType: 'application/zip',
+                fileName: safeFileName,
+                caption: `📦 *${result.packName}* (${result.count} stiker)`,
+              })
             }
             return
           }
@@ -170,8 +182,8 @@ export function registerMediaToolCommands(context: PluginContext, transformer?: 
               return
             }
             const selected = sourceFor(commandContext)
-            if (!selected || selected.descriptor.kind !== 'image') {
-              await commandContext.reply(`Balas gambar atau kirim gambar dengan caption *${commandContext.prefix}spack add* ya~ 🖼️`)
+            if (!selected || (selected.descriptor.kind !== 'image' && selected.descriptor.kind !== 'sticker' && selected.descriptor.kind !== 'video')) {
+              await commandContext.reply(`Balas gambar/stiker/video atau kirim media dengan caption *${commandContext.prefix}spack add* ya~ 🖼️`)
               return
             }
             if (!commandContext.whatsapp.downloadMedia) {
@@ -183,7 +195,11 @@ export function registerMediaToolCommands(context: PluginContext, transformer?: 
                 maxBytes: MEDIA_INPUT_MAX_BYTES,
                 timeoutMs: MEDIA_DOWNLOAD_TIMEOUT_MS,
               })
-              const addRes = await addImageToSpack(remoteJid, Buffer.from(downloaded.data))
+              const addRes = await addImageToSpack(
+                remoteJid,
+                Buffer.from(downloaded.data),
+                selected.descriptor.kind as 'image' | 'sticker' | 'video',
+              )
               if ('error' in addRes) {
                 if (addRes.error === 'full') {
                   await commandContext.reply('Koleksi sudah penuh (maksimal 30 stiker). Ketik *!spack done* untuk memproses!')
@@ -192,7 +208,7 @@ export function registerMediaToolCommands(context: PluginContext, transformer?: 
                 }
                 return
               }
-              await commandContext.reply(`✅ Gambar ke-${addRes.count}/${addRes.max} berhasil disimpan! Balas gambar berikutnya dengan *${commandContext.prefix}spack add*, atau ketik *${commandContext.prefix}spack done* kalau sudah cukup.`)
+              await commandContext.reply(`✅ Gambar ke-${addRes.count}/${addRes.max} berhasil disimpan! Kirim gambar/stiker berikutnya langsung aja (atau pakai *${commandContext.prefix}spack add*), lalu ketik *${commandContext.prefix}spack done* kalau sudah cukup.`)
             } catch {
               await commandContext.reply('Gagal mengunduh gambar nih, coba lagi ya~ 🙏')
             }
@@ -205,7 +221,7 @@ export function registerMediaToolCommands(context: PluginContext, transformer?: 
             await commandContext.reply(
               `Format pembuatan Sticker Pack:\n` +
               `• *${commandContext.prefix}spack <nama pack>* : Buka sesi baru\n` +
-              `• Balas gambar + *${commandContext.prefix}spack add* : Tambah ke pack (min 3, maks 30)\n` +
+              `• Lalu langsung kirim/forward banyak *gambar atau stiker* sekaligus (otomatis masuk tanpa perlu ketik !spack add!)\n` +
               `• *${commandContext.prefix}spack status* : Cek jumlah stiker\n` +
               `• *${commandContext.prefix}spack done* : Selesai & kirim pack\n` +
               `• *${commandContext.prefix}spack cancel* : Batalkan sesi`
@@ -216,11 +232,57 @@ export function registerMediaToolCommands(context: PluginContext, transformer?: 
           startSpackSession(remoteJid, commandContext.message.senderJid || '', packName)
           await commandContext.reply(
             `📦 Sesi pembuatan pack *${packName}* dibuka!\n\n` +
-            `Silakan reply gambar satu per satu dengan *${commandContext.prefix}spack add*.\n` +
+            `Langsung kirim atau forward banyak *gambar / stiker* sekaligus ke sini (nggak perlu ketik *${commandContext.prefix}spack add* satu per satu — otomatis kutampung, kubalas react ✅ tiap yang masuk).\n` +
             `Minimal 3 stiker, maksimal 30 stiker.\n` +
-            `Ketik *${commandContext.prefix}spack done* jika sudah selesai!`
+            `Kalau sudah, tinggal ketik *${commandContext.prefix}spack done*!`
           )
         },
+      })
+
+      const spackWhatsapp = whatsappPort ?? (
+        context.services.has('whatsapp')
+          ? context.services.get<Service & WhatsAppPort>('whatsapp')
+          : undefined
+      )
+      spackWhatsapp?.onMessage(async (msg: CoreMessage) => {
+        if (msg.fromMe) return
+        const text = msg.text?.trim() ?? ''
+        if (/^[!/.#]/.test(text)) return
+        const active = getSpackSession(msg.remoteJid)
+        if (!active) return
+        const sender = msg.senderJid ?? msg.remoteJid
+        if (active.actorJid && !isSameJid(active.actorJid, sender)) return
+        const media = msg.media
+        if (!media || (media.kind !== 'image' && media.kind !== 'sticker' && media.kind !== 'video')) return
+        if (!spackWhatsapp.downloadMedia) return
+
+        try {
+          const downloaded = await spackWhatsapp.downloadMedia(msg, 'direct', {
+            maxBytes: MEDIA_INPUT_MAX_BYTES,
+            timeoutMs: MEDIA_DOWNLOAD_TIMEOUT_MS,
+          })
+          const addRes = await addImageToSpack(
+            msg.remoteJid,
+            Buffer.from(downloaded.data),
+            media.kind as 'image' | 'sticker' | 'video',
+          )
+          if ('error' in addRes) {
+            if (addRes.error === 'full') {
+              await spackWhatsapp.sendText(msg.remoteJid, `📦 Pack *${active.packName}* sudah penuh (30/30). Ketik *!spack done* untuk mengirim pack!`)
+            }
+            return
+          }
+          if (spackWhatsapp.sendReaction) {
+            await spackWhatsapp.sendReaction(msg.remoteJid, {
+              id: msg.id,
+              remoteJid: msg.remoteJid,
+              fromMe: false,
+              participant: msg.senderJid,
+            }, '✅').catch(() => {})
+          }
+        } catch {
+          // ignore transient media download error in auto-collect
+        }
       })
 
       context.commands.register({
@@ -450,22 +512,6 @@ export function registerMediaToolCommands(context: PluginContext, transformer?: 
               const url = (await res.text()).trim()
               if (url.startsWith('http')) {
                 await commandContext.reply(`🔗 *Tautan Media Berhasil Dibuat:*\n${url}`)
-                return
-              }
-            }
-            const uguuForm = new FormData()
-            uguuForm.append('files[]', new Blob([downloaded.data], { type: downloaded.mimeType }), `upload.${ext}`)
-            const uguuRes = await fetch('https://uguu.se/upload', {
-              method: 'POST',
-              body: uguuForm,
-              signal: AbortSignal.timeout(20_000),
-            })
-            if (uguuRes.ok) {
-              const json = (await uguuRes.json()) as { success?: boolean; files?: Array<{ url?: string }> }
-              const url = json?.files?.[0]?.url?.trim()
-              if (url && url.startsWith('http')) {
-                await commandContext.reply(`🔗 *Tautan Media Berhasil Dibuat:*
-${url}`)
                 return
               }
             }

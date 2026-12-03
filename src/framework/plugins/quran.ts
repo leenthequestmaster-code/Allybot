@@ -32,17 +32,14 @@ export const quranPlugin: Plugin = {
           const result = await getAyat(surah, ayat)
           
           const message = [
-            '𓏼 *`𝐐𝘂𝗿𝗮𝗻 𝐀𝘆𝗮𝘁`*',
-            '─꯭──꯭──    .  .  .    ▭▬▭▬▭',
-            `⡇╌ *Surah* : ${result.surah_name}`,
-            `⡇╌ *Ayat*  : ${result.nomor_ayat}`,
-            '─͜──͜──͜─  · • ·  ─͜──͜──͜─',
+            '*Quran Ayat*',
+            `• *Surah* : ${result.surah_name}`,
+            `• *Ayat*  : ${result.nomor_ayat}`,
             `${result.arab}`,
             '',
             `_${result.latin}_`,
             '',
             `> "${result.arti}"`,
-            '━━━━━━━━━━━━━━━━━━━━',
             '*© Allyssea Roleplay Community*',
           ].join('\n')
                           

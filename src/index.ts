@@ -24,7 +24,7 @@ import { createCommunityPlugin } from './framework/plugins/community.js'
 import { remoteOpsPlugin } from './framework/plugins/remote-ops.js'
 
 import { utilityPlugin } from './framework/plugins/utility.js'
-import { mediaPlugin } from './framework/plugins/media.js'
+import { mediaPlugin, createMediaPlugin } from './framework/plugins/media.js'
 import { spotifyPlugin } from './framework/plugins/spotify.js'
 import { createVerifyPlugin } from './framework/plugins/verify.js'
 import { toolsSearchPlugin } from './framework/plugins/tools-search.js'
@@ -70,8 +70,6 @@ import { SleepConsolidationService } from './services/sleep-consolidation-servic
 import { AegisQueueService } from './services/aegis-queue/index.js'
 import { ReminderService } from './services/reminder-service.js'
 import { reminderPlugin } from './framework/plugins/reminder.js'
-import { NoteService } from './services/note-service.js'
-import { userToolsPlugin } from './framework/plugins/user-tools.js'
 import { certificatePlugin } from './framework/plugins/certificate.js'
 import { exifPlugin } from './framework/plugins/exif.js'
 
@@ -180,7 +178,6 @@ async function main(): Promise<void> {
   })
   const gatekeeperService = new GatekeeperService(config.DATABASE_PATH, logger, config.BOT_OWNER_JID, { whatsapp, redis })
   framework.registerService(gatekeeperService)
-  framework.registerService(new NoteService(config.DATABASE_PATH, logger))
   framework.registerService(
     new LivingModeratorService({
       databasePath: config.DATABASE_PATH,
@@ -230,7 +227,6 @@ async function main(): Promise<void> {
   framework.registerPlugin(createModerationSuitePlugin(whatsapp))
   framework.registerPlugin(createGroupSetupMissionPlugin(whatsapp))
   framework.registerPlugin(utilityPlugin)
-  framework.registerPlugin(userToolsPlugin)
   framework.registerPlugin(reminderPlugin)
   framework.registerPlugin(certificatePlugin)
   framework.registerPlugin(createAfkPlugin(whatsapp))
@@ -242,7 +238,7 @@ async function main(): Promise<void> {
     framework.registerPlugin(createMinigamesPlugin(whatsapp))
     framework.registerPlugin(createArcadePlugin(whatsapp, { service: arcadeService }))
     framework.registerPlugin(exifPlugin)
-    framework.registerPlugin(mediaPlugin)
+    framework.registerPlugin(createMediaPlugin({ whatsapp }))
     framework.registerPlugin(downloaderPlugin)
     framework.registerPlugin(spotifyPlugin)
     framework.registerPlugin(createVerifyPlugin(whatsapp))

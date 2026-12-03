@@ -18,33 +18,29 @@ function mentionOptions(jids: readonly string[]): WhatsAppSendOptions | undefine
 }
 
 function participantLines(jids: readonly string[]): string[] {
-  return jids.map((jid) => `𖥻ׁׅ 🌸𓏳ᩙ :: ${userLabel(jid)}`)
+  return jids.map((jid) => `• ${userLabel(jid)}`)
 }
 
 function formatWelcome(event: CoreGroupParticipantUpdate): string {
   return [
-    '🌸 ⑅【 𝐖𝗲𝗹𝗰𝗼𝗺𝗲 𝐭𝗼 𝐀𝗹𝗹𝘆𝗯𝗼𝘁 】',
-    '⏜ׄ꤮᷼⌒︵',
+    '🌸 *Welcome to Allybot*',
     ...participantLines(event.participantJids),
     '',
     `↳ *Grup* : ${event.groupName ?? event.groupJid}`,
     '↳ Selamat datang di keluarga Allyssea Roleplay Community.',
     '↳ Jangan lupa membaca rules dan bersenang-senang bersama~',
-    '━━━━━━━━━━━━━━━━━━━━',
     '*© Allyssea Roleplay Community*',
   ].join('\n')
 }
 
 function formatLeave(event: CoreGroupParticipantUpdate): string {
   return [
-    '🍂 ⑅【 𝐆𝗼𝗼𝗱𝗯𝘆𝗲 𝐟𝗿𝗼𝗺 𝐀𝗹𝗹𝘆𝗯𝗼𝘁 】',
-    '⏜ׄ꤮᷼⌒︵',
+    '🍂 *Goodbye from Allybot*',
     ...participantLines(event.participantJids),
     '',
     `↳ *Grup* : ${event.groupName ?? event.groupJid}`,
     '↳ Terima kasih sudah menjadi bagian dari keluarga Allyssea.',
     '↳ Semoga perjalananmu berikutnya berjalan menyenangkan~',
-    '━━━━━━━━━━━━━━━━━━━━',
     '*© Allyssea Roleplay Community*',
   ].join('\n')
 }

@@ -328,11 +328,9 @@ export const utilityPlugin: Plugin = {
             timeZone: timezone,
           }).format(new Date())
           await commandContext.reply([
-            '𓏼 *`𝐖𝗼𝗿𝗹𝗱 𝐓𝗶𝗺𝗲`*',
-            '─꯭──꯭──    .  .  .    ▭▬▭▬▭',
-            `⡇╌ *Zona*  : ${timezone}`,
-            `⡇╌ *Waktu* : ${formatted}`,
-            '━━━━━━━━━━━━━━━━━━━━',
+            '*World Time*',
+            `• *Zona*  : ${timezone}`,
+            `• *Waktu* : ${formatted}`,
             '*© Allyssea Roleplay Community*',
           ].join('\n'))
         } catch {
@@ -351,10 +349,8 @@ export const utilityPlugin: Plugin = {
       handler: async (commandContext) => {
         const formatted = new Intl.DateTimeFormat('id-ID', { dateStyle: 'full', timeZone: 'Asia/Jakarta' }).format(new Date())
         await commandContext.reply([
-          '𓏼 *`𝐂𝐚𝐥𝗲𝗻𝗱𝐚𝐫 𝐃𝗮𝘁𝗲`*',
-          '─꯭──꯭──    .  .  .    ▭▬▭▬▭',
-          `⡇╌ *Hari ini* : ${formatted}`,
-          '━━━━━━━━━━━━━━━━━━━━',
+          '*Calendar Date*',
+          `• *Hari ini* : ${formatted}`,
           '*© Allyssea Roleplay Community*',
         ].join('\n'))
       },
@@ -383,13 +379,12 @@ export const utilityPlugin: Plugin = {
             : '⚪ *Status:* Member Regular'
 
         await commandContext.reply([
-          '𓏼 *`𝐃𝗼𝗻𝐚𝐬𝗶 𝐀𝗹𝗹𝘆𝐬𝐬𝗲𝐚`*',
-          '─꯭──꯭──    .  .  .    ▭▬▭▬▭',
+          '*Donasi Allyssea*',
           statusText,
           '',
           'Dukung server VPS Allybot agar tetap aktif 24/7 bebas gangguan.',
-          '⡇╌ *Donasi*    : Seikhlasnya',
-          '⡇╌ *Masa Aktif*: Seumur Hidup (Lifetime)',
+          '• *Donasi*    : Seikhlasnya',
+          '• *Masa Aktif*: Seumur Hidup (Lifetime)',
           '',
           '🎁 *Keuntungan Donator:*',
           '• Akses fitur aktivator Alight Motion (`!am`)',
@@ -400,7 +395,6 @@ export const utilityPlugin: Plugin = {
           '1. Transfer seikhlasnya via E-Wallet (Dana/GoPay/OVO/BCA).',
           '2. Kontak Owner untuk tujuan transfer: wa.me/6283197859955',
           '3. Kirim bukti transfer via `!report` atau DM Owner.',
-          '━━━━━━━━━━━━━━━━━━━━',
           '*© Allyssea Roleplay Community*',
         ].join('\n'))
       },
@@ -448,6 +442,30 @@ export const utilityPlugin: Plugin = {
         await commandContext.reply(`✅ Status Donator Seumur Hidup untuk @${cleanPhone} berhasil ${actionLabel}.`, {
           mentions: [targetJid],
         })
+      },
+    })
+
+    context.commands.register({
+      name: 'label',
+      aliases: ['memberlabel'],
+      description: 'Atur label member bot di grup ini (maks 30 karakter)',
+      category: 'tools',
+      menuOrder: 31,
+      permission: 'admin',
+      scope: 'group',
+      cooldownMs: 3_000,
+      handler: async (commandContext) => {
+        if (!commandContext.whatsapp.updateMemberLabel) {
+          await commandContext.reply('Fitur member label belum tersedia di transport ini.')
+          return
+        }
+        const labelText = commandContext.args.join(' ').trim()
+        if (!labelText) {
+          await commandContext.reply(`Gunakan: \`${commandContext.prefix}label <teks label maks 30 karakter>\``)
+          return
+        }
+        await commandContext.whatsapp.updateMemberLabel(commandContext.message.remoteJid, labelText.slice(0, 30))
+        await commandContext.reply(`🏷️ Label grup diperbarui menjadi: *${labelText.slice(0, 30)}*`)
       },
     })
 

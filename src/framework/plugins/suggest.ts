@@ -90,10 +90,8 @@ export function createSuggestPlugin(
           if (downloaded) {
             const caption = [
               '📎 *Lampiran Bukti Tambahan*',
-              '─꯭──꯭──    .  .  .    ▭▬▭▬▭',
               `📩 *${window.type === 'report' ? 'Laporan' : 'Saran'} #${window.ticketId}* · Tiket: \`#${token}\``,
-              ...(message.text ? ['─͜──͜──͜─  · ✦ ·  ─͜──͜──͜─', message.text] : []),
-              '━━━━━━━━━━━━━━━━━━━━',
+              ...(message.text ? ['', message.text] : []),
             ].join('\n')
 
             await whatsapp.sendMedia?.(boxGroup, {
@@ -129,8 +127,7 @@ export function createSuggestPlugin(
           // 1. Length validation
           if (sanitized.length < SUGGESTION_MIN_TEXT_LENGTH) {
             await commandContext.reply([
-              '𓏼 *Formulir Kotak Saran*',
-              '─꯭──꯭──    .  .  .    ▭▬▭▬▭',
+              '*Formulir Kotak Saran*',
               'Sampaikan ide, kritik, atau saran perbaikan secara anonim.',
               '',
               '*Cara Pakai:*',
@@ -138,10 +135,10 @@ export function createSuggestPlugin(
               `↳ Contoh: \`${commandContext.prefix}suggest Tambahkan fitur mini-game baru di bot.\``,
               '',
               '*Ketentuan:*',
-              '⡇╌ Minimal 5 karakter, maksimal 1.000 karakter.',
-              '⡇╌ Link dan tag mention otomatis dilucuti.',
-              '⡇╌ Dukung lampiran gambar/video (maks 25 MB).',
-              '⡇╌ Identitas pengirim 100% anonim dan terlindungi.',
+              '• Minimal 5 karakter, maksimal 1.000 karakter.',
+              '• Link dan tag mention otomatis dilucuti.',
+              '• Dukung lampiran gambar/video (maks 25 MB).',
+              '• Identitas pengirim 100% anonim dan terlindungi.',
             ].join('\n'))
             return
           }
@@ -175,7 +172,6 @@ export function createSuggestPlugin(
             if (!botIsAdmin) {
               await commandContext.reply([
                 '⚠️ *Perhatian Privasi*',
-                '─꯭──꯭──    .  .  .    ▭▬▭▬▭',
                 'Bot bukan admin di grup ini sehingga tidak dapat menghapus pesanmu secara otomatis.',
                 'Demi menjaga kerahasiaan identitasmu, silakan kirimkan saran ini lewat *Chat Pribadi (PM)* bot!',
               ].join('\n'))
@@ -239,12 +235,9 @@ export function createSuggestPlugin(
 
           // 8. Relay to Box Group
           const boxMessage = [
-            '𓏼 *Kotak Saran Masuk*',
-            '─꯭──꯭──    .  .  .    ▭▬▭▬▭',
+            '*Kotak Saran Masuk*',
             `📩 *Saran #${record.id}* · Tiket: \`#${token}\``,
-            '─͜──͜──͜─  · ✦ ·  ─͜──͜──͜─',
             sanitized,
-            '━━━━━━━━━━━━━━━━━━━━',
             `_Balas saran ini: ${commandContext.prefix}replysaran #${token} <pesan>_`,
           ].join('\n')
 
@@ -272,7 +265,6 @@ export function createSuggestPlugin(
           if (sendSuccess) {
             await commandContext.reply([
               '✅ *Saranmu Berhasil Dikirim!*',
-              '─꯭──꯭──    .  .  .    ▭▬▭▬▭',
               `Nomor Tiket: \`#${token}\``,
               'Saranmu telah diteruskan ke pengurus secara anonim. Terima kasih atas masukanmu!',
               '_(Kirim foto/video tambahan dalam 3 menit jika ingin melampirkan bukti pendukung)_',
@@ -280,7 +272,6 @@ export function createSuggestPlugin(
           } else {
             await commandContext.reply([
               '⚠️ *Kotak Saran Tidak Terjangkau*',
-              '─꯭──꯭──    .  .  .    ▭▬▭▬▭',
               'Saranmu sudah dicatat ke antrean, tapi bot gagal menjangkau grup kotak saran saat ini.',
               `Nomor Tiket: \`#${token}\``,
             ].join('\n'))
@@ -306,8 +297,7 @@ export function createSuggestPlugin(
           // 1. Length validation
           if (sanitized.length < SUGGESTION_MIN_TEXT_LENGTH) {
             await commandContext.reply([
-              '𓏼 *Formulir Laporan Pelanggaran*',
-              '─꯭──꯭──    .  .  .    ▭▬▭▬▭',
+              '*Formulir Laporan Pelanggaran*',
               'Laporkan pelanggaran, pelecehan, atau penipuan secara aman.',
               '',
               '*Cara Pakai:*',
@@ -315,9 +305,9 @@ export function createSuggestPlugin(
               `↳ Atau kirim/reply foto bukti dengan caption: \`${commandContext.prefix}report <kronologi>\``,
               '',
               '*Ketentuan:*',
-              '⡇╌ Minimal 5 karakter, maksimal 1.000 karakter.',
-              '⡇╌ Dukung lampiran foto, video, dan dokumen (maks 25 MB).',
-              '⡇╌ Identitas pelapor dilindungi dengan nomor tiket rahasia.',
+              '• Minimal 5 karakter, maksimal 1.000 karakter.',
+              '• Dukung lampiran foto, video, dan dokumen (maks 25 MB).',
+              '• Identitas pelapor dilindungi dengan nomor tiket rahasia.',
             ].join('\n'))
             return
           }
@@ -353,7 +343,6 @@ export function createSuggestPlugin(
             if (!botIsAdmin) {
               await commandContext.reply([
                 '⚠️ *Perhatian Privasi*',
-                '─꯭──꯭──    .  .  .    ▭▬▭▬▭',
                 'Bot bukan admin di grup ini sehingga tidak dapat menghapus pesanmu secara otomatis.',
                 'Demi menjaga keselamatan dan privasimu, silakan kirimkan laporan ini lewat *Chat Pribadi (PM)* bot!',
               ].join('\n'))
@@ -450,14 +439,11 @@ export function createSuggestPlugin(
           const targetDisplay = targetJid ? `@${targetJid.split('@')[0]}` : 'Tidak ditentukan'
 
           const boxMessage = [
-            '𓏼 *Laporan Pelanggaran Masuk*',
-            '─꯭──꯭──    .  .  .    ▭▬▭▬▭',
+            '*Laporan Pelanggaran Masuk*',
             `🚨 *Laporan #${record.id}* · Tiket: \`#${token}\``,
-            `⡇╌ *Asal*     : ${originLabel}`,
-            `⡇╌ *Terlapor* : ${targetDisplay}`,
-            '─͜──͜──͜─  · ✦ ·  ─͜──͜──͜─',
+            `• *Asal*     : ${originLabel}`,
+            `• *Terlapor* : ${targetDisplay}`,
             sanitized,
-            '━━━━━━━━━━━━━━━━━━━━',
             `_Balas laporan ini: ${commandContext.prefix}replyreport #${token} <pesan>_`,
           ].join('\n')
 
@@ -470,9 +456,10 @@ export function createSuggestPlugin(
               await whatsapp.sendMedia(boxGroup, {
                 ...downloadedMedia,
                 caption: boxMessage,
+                ...(targetJid ? { mentions: [targetJid] } : {}),
               })
             } else {
-              await whatsapp.sendText(boxGroup, boxMessage)
+              await whatsapp.sendText(boxGroup, boxMessage, targetJid ? { mentions: [targetJid] } : undefined)
             }
             sendSuccess = true
           } catch (err) {
@@ -485,7 +472,6 @@ export function createSuggestPlugin(
           if (sendSuccess) {
             await commandContext.reply([
               '✅ *Laporan dibuat dan diteruskan ke pengurus secara rahasia.*',
-              '─꯭──꯭──    .  .  .    ▭▬▭▬▭',
               `Nomor Tiket: \`#${token}\``,
               'Laporanmu telah masuk ke kotak investigasi pengurus.',
               '_(Kirim foto/video tambahan dalam 3 menit jika ingin melampirkan bukti pendukung)_',
@@ -493,7 +479,6 @@ export function createSuggestPlugin(
           } else {
             await commandContext.reply([
               '⚠️ *Kotak Laporan Tidak Terjangkau*',
-              '─꯭──꯭──    .  .  .    ▭▬▭▬▭',
               'Laporanmu sudah dicatat ke antrean, tapi bot gagal menjangkau grup investigasi saat ini.',
               `Nomor Tiket: \`#${token}\``,
             ].join('\n'))
@@ -522,8 +507,7 @@ export function createSuggestPlugin(
           service.setBoxGroup('suggest', botId, commandContext.message.remoteJid)
 
           await commandContext.reply([
-            '𓏼 *Kotak Saran Dikonfigurasi*',
-            '─꯭──꯭──    .  .  .    ▭▬▭▬▭',
+            '*Kotak Saran Dikonfigurasi*',
             'Grup ini berhasil ditetapkan sebagai wadah penampung seluruh saran dan aspirasi masuk.',
           ].join('\n'))
         },
@@ -550,8 +534,7 @@ export function createSuggestPlugin(
           service.setBoxGroup('report', botId, commandContext.message.remoteJid)
 
           await commandContext.reply([
-            '𓏼 *Kotak Laporan Dikonfigurasi*',
-            '─꯭──꯭──    .  .  .    ▭▬▭▬▭',
+            '*Kotak Laporan Dikonfigurasi*',
             'Grup ini berhasil ditetapkan sebagai wadah penampung seluruh laporan pelanggaran member.',
           ].join('\n'))
         },
@@ -602,12 +585,9 @@ export function createSuggestPlugin(
         }
 
         const responseText = [
-          `𓏼 *Tanggapan Pengurus atas ${type === 'report' ? 'Laporan' : 'Saran'}mu*`,
-          '─꯭──꯭──    .  .  .    ▭▬▭▬▭',
+          `*Tanggapan Pengurus atas ${type === 'report' ? 'Laporan' : 'Saran'}mu*`,
           `📩 *Tiket*: \`#${token}\``,
-          '─͜──͜──͜─  · ✦ ·  ─͜──͜──͜─',
           replyText,
-          '━━━━━━━━━━━━━━━━━━━━',
           '*© Pengurus Allybot*',
         ].join('\n')
 

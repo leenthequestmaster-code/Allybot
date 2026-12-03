@@ -41,16 +41,13 @@ export const doaPlugin: Plugin = {
         const selected = matched[Math.floor(Math.random() * matched.length)]
 
         const message = [
-          '𓏼 *`𝐃𝗼𝗮 𝐇𝗮𝗿𝗶𝗮𝗻`*',
-          '─꯭──꯭──    .  .  .    ▭▬▭▬▭',
-          `⡇╌ *Judul* : ${selected.judul}`,
-          '─͜──͜──͜─  · • ·  ─͜──͜──͜─',
+          '*Doa Harian*',
+          `• *Judul* : ${selected.judul}`,
           `${selected.arab}`,
           '',
           `_${selected.latin}_`,
           '',
           `> "${selected.arti}"`,
-          '━━━━━━━━━━━━━━━━━━━━',
           `*Sumber* : ${selected.sumber}`,
         ].join('\n')
                         

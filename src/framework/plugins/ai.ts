@@ -32,7 +32,7 @@ import { AiMemoryService } from '../../services/ai-memory-service.js'
 import { AllybotMemoryService } from '../../services/allybot-memory-service.js'
 import { AllysseaAgentService } from '../../services/allyssea-agent-service.js'
 import { detectChlonaWake } from '../../services/chlona-wake-gate.js'
-import { isModerationReportIntent, LivingModeratorService } from '../../services/living-moderator-service.js'
+import { LivingModeratorService } from '../../services/living-moderator-service.js'
 import {
   buildPersonaSystemPrompt,
   type PersonaProfile,
@@ -118,11 +118,9 @@ const PRIVILEGED_CATEGORIES = new Set(['moderation', 'admin', 'admin-tools', 'ad
 
 function usage(context: CommandContext): string {
   return [
-    "𓏼 *`𝐂𝗵𝗹𝗼𝗻𝗮 (𝐎𝗺𝗻𝐢)`*",
-    "─꯭──꯭──    .  .  .    ▭▬▭▬▭",
+    "*Chlona (Omni)*",
     `Format: ${context.prefix}ai <pertanyaan atau instruksi>`,
     `Atau tag *@Chlona <pesan>* / ketik *Chlona <pesan>* / reply langsung`,
-    "─͜──͜──͜─  · • ·  ─͜──͜──͜─",
     "Semua fungsi AI & Smart Router sudah disatukan di sini:",
     "• Ngobrol Natural : `Chlona hari ini hari apa?`",
     "• Panggil Fitur   : `Chlona tolong ubah gambar ini jadi stiker`",
@@ -131,7 +129,6 @@ function usage(context: CommandContext): string {
     "• Terjemahan      : `!ai terjemahkan ke Jepang: Halo`",
     "• Ringkas         : reply pesan + `!ai ringkas intinya`",
     "• Analisis Foto   : kirim/reply foto + `!ai foto ini tentang apa?`",
-    "━━━━━━━━━━━━━━━━━━━━",
     "*© Allyssea Roleplay Community*",
   ].join("\n")
 }
@@ -210,14 +207,12 @@ function recordRecentImage(message: CoreMessage): void {
 }
 
 async function collectImageBuffers(commandContext: CommandContext): Promise<Buffer[]> {
-  if (!commandContext.whatsapp.downloadMedia) return []
-  const download = commandContext.whatsapp.downloadMedia.bind(commandContext.whatsapp)
+  const download = commandContext.whatsapp.downloadMedia
+  if (!download) return []
 
   const buffers: Buffer[] = []
   const seenIds = new Set<string>()
   const msg = commandContext.message
-  const rawArgs = commandContext.args.join(' ').toLowerCase()
-  const wantsMulti = /(?:gabung|combine|merge|blend|kolase|collage|dua foto|2 foto|3 foto|4 foto|semua foto|kedua foto)/i.test(rawArgs)
 
   if (msg.media?.kind === 'image') {
     const dl = await download(msg, 'direct', { maxBytes: 15 * 1024 * 1024, timeoutMs: 30_000 })
@@ -236,18 +231,14 @@ async function collectImageBuffers(commandContext: CommandContext): Promise<Buff
   const staged = (recentImagesByActor.get(actor) ?? []).filter((e) => now - e.at <= RECENT_IMAGE_TTL_MS)
   recentImagesByActor.delete(actor)
 
-  // If user already attached or quoted a specific image and didn't ask for multi-image blending, don't pull stale staged photos
-  if (buffers.length === 0 || wantsMulti) {
-    const candidates = wantsMulti ? staged : staged.slice(-1)
-    for (const entry of candidates) {
-      if (buffers.length >= MAX_MULTI_IMAGE_INPUTS) break
-      if (seenIds.has(entry.message.id)) continue
-      try {
-        const dl = await download(entry.message, 'direct', { maxBytes: 15 * 1024 * 1024, timeoutMs: 30_000 })
-        buffers.push(Buffer.from(dl.data))
-        seenIds.add(entry.message.id)
-      } catch {}
-    }
+  for (const entry of staged) {
+    if (buffers.length >= MAX_MULTI_IMAGE_INPUTS) break
+    if (seenIds.has(entry.message.id)) continue
+    try {
+      const dl = await download(entry.message, 'direct', { maxBytes: 15 * 1024 * 1024, timeoutMs: 30_000 })
+      buffers.push(Buffer.from(dl.data))
+      seenIds.add(entry.message.id)
+    } catch {}
   }
 
   return buffers.slice(0, MAX_MULTI_IMAGE_INPUTS)
@@ -889,23 +880,7 @@ export function createAiPlugin(options: AiPluginOptions = {}): Plugin {
             return
           }
 
-          // Stage 3.5: Living Moderator SOP Triage (Report -> Verify -> Execute)
-          const livingMod = getLivingModeratorService()
-          if (livingMod && isModerationReportIntent(instruction)) {
-            const modRes = await livingMod.handleReport({
-              message,
-              instruction,
-              services: context.services,
-              botOwnerJid: context.config.botOwnerJid,
-            })
-            if (modRes.handled) {
-              const formattedReply = formatToWhatsApp(modRes.replyText)
-              await whatsapp.sendText(message.remoteJid, formattedReply)
-              return
-            }
-          }
-
-          // Stage 4: Single-Call Conversational Persona + Smart LLM Command Router
+          // Stage 4: Single-Call Conversational Persona + LLM-Driven Tool & Moderation Router
           const boundedInstruction = instruction.slice(0, MAX_AI_INPUT_LENGTH)
           const promptWithQuote =
             message.quotedText && detection.triggerKind === 'mention'
@@ -915,6 +890,7 @@ export function createAiPlugin(options: AiPluginOptions = {}): Plugin {
           const history = (await memory?.getHistory(message.remoteJid, senderJid)) ?? []
           const agentSvc = getAgentService()
           let rawReply: string
+          let agentMentions: readonly string[] = []
           if (agentSvc) {
             const agentRes = await agentSvc.runMemberAgent({
               message,
@@ -926,8 +902,10 @@ export function createAiPlugin(options: AiPluginOptions = {}): Plugin {
               services: context.services,
               commands: context.commands,
               whatsapp,
+              botOwnerJid: context.config.botOwnerJid,
             })
             rawReply = agentRes.text
+            agentMentions = agentRes.mentions ?? []
           } else {
             const personaPrompt =
               buildPersonaSystemPrompt(
@@ -998,7 +976,11 @@ export function createAiPlugin(options: AiPluginOptions = {}): Plugin {
             }
           }
 
-          await whatsapp.sendText(message.remoteJid, formattedReply)
+          await whatsapp.sendText(
+            message.remoteJid,
+            formattedReply,
+            agentMentions.length > 0 ? { mentions: [...agentMentions] } : undefined,
+          )
         } catch (error) {
           context.logger.warn({ errorName: error instanceof Error ? error.name : 'UnknownError' }, 'AI mention handler failed safely')
           await whatsapp.sendText(message.remoteJid, safeFailureMessage(error)).catch(() => {})
@@ -1204,14 +1186,9 @@ export function createAiPlugin(options: AiPluginOptions = {}): Plugin {
                 await commandContext.react('✅')
               }
             } catch (error) {
-              const errMsg = error instanceof Error ? error.message : String(error)
-              commandContext.logger.warn({ err: error, errorMessage: errMsg.slice(0, 240) }, 'img i2i failed')
+              commandContext.logger.warn({ err: error }, 'img i2i failed')
               await commandContext.react('❌')
-              if (errMsg.includes('NO_IMAGE') || errMsg.includes('no longer available') || errMsg.includes('Media source')) {
-                await commandContext.reply('Status: Gagal\nGambar referensi tidak ditemukan atau sudah kedaluwarsa. Kirim ulang fotonya lalu balas dengan `!img <instruksi>` ya~')
-              } else {
-                await commandContext.reply('Status: Gagal\nGagal memproses gambar. Silakan coba beberapa saat lagi.')
-              }
+              await commandContext.reply('Status: Gagal\nGagal memproses gambar. Silakan coba beberapa saat lagi.')
             }
             return
           }

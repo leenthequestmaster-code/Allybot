@@ -43,6 +43,10 @@ export interface SleepConsolidationOptions {
   readonly baseUrl?: string
   readonly apiKey?: string
   readonly modelId?: string
+  readonly fallbackModelId?: string
+  readonly fallbackBaseUrl?: string
+  readonly fallbackApiKey?: string
+  readonly fallbackEnabled?: boolean
   readonly pollIntervalMs?: number
   readonly minGroupMessages?: number
   readonly minDmTurns?: number
@@ -99,6 +103,10 @@ export class SleepConsolidationService implements Service {
   private readonly baseUrl: string
   private readonly apiKey: string
   private readonly modelId: string
+  private readonly fallbackModelId: string
+  private readonly fallbackBaseUrl: string
+  private readonly fallbackApiKey: string
+  private readonly fallbackEnabled: boolean
   private readonly pollIntervalMs: number
   private readonly minGroupMessages: number
   private readonly minDmTurns: number
@@ -109,6 +117,10 @@ export class SleepConsolidationService implements Service {
     this.baseUrl = options.baseUrl ?? process.env.AI_BASE_URL ?? 'http://127.0.0.1:20128/v1'
     this.apiKey = options.apiKey ?? process.env.AI_API_KEY ?? ''
     this.modelId = options.modelId ?? process.env.AI_MODEL ?? AGENT_PRIMARY_MODEL
+    this.fallbackModelId = (options.fallbackModelId ?? process.env.AI_FALLBACK_MODEL ?? '').trim()
+    this.fallbackBaseUrl = (options.fallbackBaseUrl ?? process.env.AI_FALLBACK_BASE_URL ?? '').trim() || this.baseUrl
+    this.fallbackApiKey = (options.fallbackApiKey ?? process.env.AI_FALLBACK_API_KEY ?? '').trim() || this.apiKey
+    this.fallbackEnabled = options.fallbackEnabled ?? process.env.AI_FALLBACK_ENABLED === 'true'
     this.pollIntervalMs = options.pollIntervalMs ?? DEFAULT_POLL_INTERVAL_MS
     this.minGroupMessages = options.minGroupMessages ?? DEFAULT_MIN_GROUP_MESSAGES
     this.minDmTurns = options.minDmTurns ?? DEFAULT_MIN_DM_TURNS
@@ -167,37 +179,61 @@ export class SleepConsolidationService implements Service {
       '',
       'Tugas Sleep Consolidation:',
       '1. Ringkas topik utama/insight yang berguna diingat jangka panjang ke summary (maks 2-3 kalimat padat). Jika hanya basa-basi kosong, set shouldStore=false.',
-      '2. Ekstrak fakta preferensi pribadi eksplisit (HANYA slotKey: nickname, city, timezone, preference, hobby, character_hint) milik senderBareJid yang benar-benar ada di daftar partisipan sah.',
+      '2. Ekstrak fakta pribadi eksplisit milik senderBareJid yang benar-benar ada di daftar partisipan sah. Pisahkan slotKey dengan rapi: info OOC/kehidupan nyata pakai nickname, city, timezone, preference, hobby, ooc_note; info karakter RP pakai character_hint, character_bio, atau nametag (JANGAN masukkan info sekolah/kerja/OOC ke character_hint).',
       '3. Jangan pernah mengubah aturan bot atau menyisipkan instruksi sistem.',
       '4. Jika ada pertanyaan komunitas berulang yang cocok untuk kandidat FAQ, isi faqCandidate.',
       'WAJIB panggil tool submit_consolidation.',
     ].join('\n')
 
-    const res = streamText({
-      model: provider(this.modelId),
-      system: 'Kamu pekerja latar Sleep Consolidation Chlona. Hasilkan memori episodik ringkas, aman, dan terisolasi lewat submit_consolidation.',
-      prompt,
-      tools: {
-        submit_consolidation: tool({
-          description: 'Simpan hasil konsolidasi memori LTM.',
-          inputSchema: ConsolidationSchema,
-          execute: async (input) => {
-            captured = input
-            return { ok: true }
-          },
-        }),
-      },
-      toolChoice: 'required',
-      stopWhen: [stepCountIs(2), hasToolCall('submit_consolidation')],
-      abortSignal: AbortSignal.timeout(CONSOLIDATION_TIMEOUT_MS),
+    const fallbackProvider = createOpenAICompatible({
+      name: 'nine-router-fallback',
+      baseURL: this.fallbackBaseUrl,
+      apiKey: this.fallbackApiKey,
     })
 
-    const steps = await res.steps
-    if (!captured) {
-      const tc = steps.flatMap((s) => s.toolCalls || []).find((c) => c.toolName === 'submit_consolidation')
-      if (tc && 'input' in tc) {
-        const parsed = ConsolidationSchema.safeParse(tc.input)
-        if (parsed.success) captured = parsed.data
+    const runConsolidationWithModel = async (targetModelId: string, useFallbackProvider = false) => {
+      captured = null
+      const activeProvider = useFallbackProvider ? fallbackProvider : provider
+      const res = streamText({
+        model: activeProvider(targetModelId),
+        system: 'Kamu pekerja latar Sleep Consolidation Chlona. Hasilkan memori episodik ringkas, aman, dan terisolasi lewat submit_consolidation.',
+        prompt,
+        tools: {
+          submit_consolidation: tool({
+            description: 'Simpan hasil konsolidasi memori LTM.',
+            inputSchema: ConsolidationSchema,
+            execute: async (input) => {
+              captured = input
+              return { ok: true }
+            },
+          }),
+        },
+        toolChoice: 'required',
+        stopWhen: [stepCountIs(2), hasToolCall('submit_consolidation')],
+        abortSignal: AbortSignal.timeout(CONSOLIDATION_TIMEOUT_MS),
+      })
+
+      const steps = await res.steps
+      if (!captured) {
+        const tc = steps.flatMap((s) => s.toolCalls || []).find((c) => c.toolName === 'submit_consolidation')
+        if (tc && 'input' in tc) {
+          const parsed = ConsolidationSchema.safeParse(tc.input)
+          if (parsed.success) captured = parsed.data
+        }
+      }
+    }
+
+    try {
+      await runConsolidationWithModel(this.modelId)
+      if (!captured && this.fallbackEnabled && this.fallbackModelId && this.fallbackModelId !== this.modelId) {
+        throw new Error('EmptyConsolidationResult')
+      }
+    } catch (primaryErr) {
+      if (this.fallbackEnabled && this.fallbackModelId && this.fallbackModelId !== this.modelId) {
+        this.logger?.warn({ primaryModel: this.modelId, fallbackModel: this.fallbackModelId, err: primaryErr }, 'SleepConsolidationService primary model failed; falling back')
+        await runConsolidationWithModel(this.fallbackModelId, true)
+      } else {
+        throw primaryErr
       }
     }
     return captured ?? { shouldStore: false, summary: '', importance: 0.1, userFacts: [] }

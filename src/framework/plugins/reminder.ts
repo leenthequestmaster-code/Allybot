@@ -146,5 +146,98 @@ export const reminderPlugin: Plugin = {
         }
       },
     })
+
+    context.commands.register({
+      name: 'schedule',
+      aliases: ['jadwalpesan', 'terjadwal'],
+      description: 'Jadwalkan pesan/pengumuman otomatis (10 menit s/d 14 hari ke depan)',
+      category: 'tools',
+      menuOrder: 28,
+      cooldownMs: 2_000,
+      handler: async (ctx: CommandContext) => {
+        const reminderService = ctx.services.get<ReminderService>('reminder')
+        if (!reminderService) {
+          await ctx.reply('Layanan jadwal pesan sementara tidak tersedia.')
+          return
+        }
+
+        const raw = ctx.args.join(' ').trim()
+        if (!raw) {
+          await ctx.reply(
+            [
+              '🗓️ *Pesan Terjadwal (!schedule)*',
+              '• `!schedule besok jam 8 malam | Event RP dimulai!`',
+              '• `!schedule 30 menit lagi | Pengumpulan CS ditutup`',
+              '• Cek/hapus: `!schedulelist` | `!scheduledel <id>`',
+            ].join('\n'),
+          )
+          return
+        }
+
+        const [timePart, ...msgParts] = raw.split('|').map((s) => s.trim())
+        const parsed = parseNaturalTimeIndonesian(msgParts.length > 0 ? timePart! : raw, new Date())
+        const messageBody = msgParts.length > 0 ? msgParts.join(' | ').trim() : parsed.remainingText
+        if (!parsed.date || !parsed.isFuture || !messageBody) {
+          await ctx.reply('Format waktu atau isi pesan belum jelas. Contoh: `!schedule besok jam 8 malam | Event RP dimulai!`')
+          return
+        }
+
+        const minAt = Date.now() + 10 * 60_000
+        const maxAt = Date.now() + 14 * 24 * 60 * 60_000
+        const dueAt = parsed.date.getTime()
+        if (dueAt < minAt || dueAt > maxAt) {
+          await ctx.reply('Jadwal pesan hanya didukung antara **10 menit** hingga **14 hari** ke depan.')
+          return
+        }
+
+        const userJid = ctx.message.senderJid ?? ctx.message.remoteJid
+        const created = reminderService.createReminder(userJid, ctx.message.remoteJid, messageBody, dueAt, 'scheduled_message')
+        await ctx.reply(
+          `🗓️ *Pesan Dijadwalkan!*\n• ID: \`${created.id}\`\n• Waktu: *${formatWibDateTime(parsed.date)}*\n• Isi: ${messageBody.slice(0, 120)}`,
+        )
+      },
+    })
+
+    context.commands.register({
+      name: 'schedulelist',
+      aliases: ['daftarjadwal'],
+      description: 'Lihat daftar pesan terjadwal milikmu',
+      category: 'tools',
+      menuOrder: 29,
+      cooldownMs: 2_000,
+      handler: async (ctx: CommandContext) => {
+        const reminderService = ctx.services.get<ReminderService>('reminder')
+        if (!reminderService) return
+        const userJid = ctx.message.senderJid ?? ctx.message.remoteJid
+        const list = reminderService.listPending(userJid, 'scheduled_message')
+        if (list.length === 0) {
+          await ctx.reply('Belum ada pesan terjadwal yang aktif.')
+          return
+        }
+        const lines = list.map((item, idx) => `${idx + 1}. [${item.id}] *${formatWibDateTime(new Date(item.dueAt))}* — ${item.reminderText.slice(0, 80)}`)
+        await ctx.reply(`🗓️ *Daftar Pesan Terjadwal:*\n\n${lines.join('\n')}`)
+      },
+    })
+
+    context.commands.register({
+      name: 'scheduledel',
+      aliases: ['bataljadwal'],
+      description: 'Batalkan pesan terjadwal',
+      category: 'tools',
+      menuOrder: 30,
+      cooldownMs: 2_000,
+      handler: async (ctx: CommandContext) => {
+        const reminderService = ctx.services.get<ReminderService>('reminder')
+        if (!reminderService) return
+        const id = ctx.args[0]?.trim()
+        if (!id) {
+          await ctx.reply(`Gunakan: \`${ctx.prefix}scheduledel <id>\``)
+          return
+        }
+        const userJid = ctx.message.senderJid ?? ctx.message.remoteJid
+        const ok = reminderService.cancelReminder(id, userJid)
+        await ctx.reply(ok ? `✅ Pesan terjadwal \`${id}\` dibatalkan.` : `❌ ID \`${id}\` tidak ditemukan atau bukan milikmu.`)
+      },
+    })
   },
 }

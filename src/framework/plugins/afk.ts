@@ -62,7 +62,7 @@ function mentionSourceLines(mention: AfkMentionRecord): string[] {
 
 function statusBlock(record: AfkRecord): string[] {
   return [
-    '😴`𝐒𝘁𝗮𝘁𝘂𝘀 𝐀𝗙𝗞`',
+    '😴`Status AFK`',
     '▬▬▬▬▬▬▬',
     `↳ *Sejak* : ${formatDateTime(record.startedAt)}`,
     `↳ *Alasan* : ${record.reason}`,
@@ -74,37 +74,31 @@ function statusBlock(record: AfkRecord): string[] {
 
 function formatAfkEnabled(record: AfkRecord): string {
   return [
-    '😴 ⑅【 𝐀𝗙𝗞 𝐀𝗸𝘁𝗶𝗳 】',
-    '⏜ׄ꤮᷼⌒︵',
-    `𖥻ׁׅ 🌙𓏳ᩙ :: ${userLabel(record.userJid)} sekarang AFK.`,
+    '😴 *AFK Aktif*',
+    `• ${userLabel(record.userJid)} sekarang AFK.`,
     `↳ *Alasan* : ${record.reason}`,
     '↳ Kirim pesan apa saja kalau sudah kembali aktif ya.',
-    '━━━━━━━━━━━━━━━━━━━━',
     '*© Allyssea Roleplay Community*',
   ].join('\n')
 }
 
 function formatMentionNotice(record: AfkRecord, now: number): string {
   return [
-    '😴 ⑅【 𝐔𝘀𝗲𝗿 𝐀𝗙𝗞 】',
-    '⏜ׄ꤮᷼⌒︵',
+    '😴 *User AFK*',
     `↳ ${userLabel(record.userJid)} sedang AFK (${relativeTime(record.startedAt, now)}).`,
     `↳ *Alasan* : ${record.reason}`,
     '↳ Mention kamu sudah diteruskan ke chat pribadinya.',
-    '━━━━━━━━━━━━━━━━━━━━',
     '*© Allyssea Roleplay Community*',
   ].join('\n')
 }
 
 function formatMentionForward(record: AfkRecord, seekerJid: string, mention: AfkMentionRecord): string {
   return [
-    '🔔 ⑅【 𝐌𝗲𝗻𝘁𝗶𝗼𝗻 𝐒𝗮𝗮𝘁 𝐀𝗙𝗞 】',
-    '⏜ׄ꤮᷼⌒︵',
+    '🔔 *Mention Saat AFK*',
     `↳ ${userLabel(seekerJid)} menyebutmu ketika kamu AFK.`,
     `↳ *Waktu* : ${formatDateTime(mention.mentionedAt)}`,
     ...mentionSourceLines(mention),
     `↳ *Alasan AFK* : ${record.reason}`,
-    '━━━━━━━━━━━━━━━━━━━━',
     '*© Allyssea Roleplay Community*',
   ].join('\n')
 }
@@ -124,7 +118,7 @@ function formatWelcomeBack(summary: AfkEndSummary): string {
 function formatLeaderboard(entries: readonly AfkLeaderboardEntry[], totalRecorded: number): string[] {
   const medals = ['🥇', '🥈', '🥉']
   const lines = [
-    '`𝐋𝗲𝗮𝗱𝗲𝗿𝗯𝗼𝗮𝗿𝗱 𝐀𝗙𝗞`',
+    '*Leaderboard AFK*',
     '_Daftar sosok yang paling sering menghilang~_',
     '╌╌╌╌╌╌╌╌╌╌╌╌',
   ]
@@ -143,9 +137,8 @@ function formatLeaderboard(entries: readonly AfkLeaderboardEntry[], totalRecorde
 
 function formatActiveList(records: readonly AfkRecord[], now: number): string[] {
   const lines = [
-    '😴 ⑅【 𝐋𝗶𝘀𝘁 𝐀𝗙𝗞 】',
-    '⏜ׄ꤮᷼⌒︵',
-    '- 𖥻ׁׅ 🌙𓏳ᩙ ::',
+    '😴 *List AFK*',
+    '- • ',
   ]
 
   if (records.length === 0) {
@@ -162,7 +155,7 @@ function formatActiveList(records: readonly AfkRecord[], now: number): string[] 
 
 function formatPrivateStatus(record: AfkRecord, mentions: readonly AfkMentionRecord[], now: number): string {
   const lines = statusBlock(record)
-  lines.push('', '`𝐑𝗶𝘄𝗮𝘆𝗮𝘁 𝐌𝗲𝗻𝘁𝗶𝗼𝗻 𝐏𝗿𝗶𝗯𝗮𝗱𝗶`')
+  lines.push('', '*Riwayat Mention Pribadi*')
 
   if (mentions.length === 0) {
     lines.push('Belum ada yang mencarimu saat AFK.')
@@ -172,7 +165,7 @@ function formatPrivateStatus(record: AfkRecord, mentions: readonly AfkMentionRec
     }
   }
 
-  lines.push('━━━━━━━━━━━━━━━━━━━━', '*© Allyssea Roleplay Community*')
+  lines.push('---', '*© Allyssea Roleplay Community*')
   return lines.join('\n')
 }
 
@@ -215,7 +208,6 @@ export function createAfkPlugin(whatsapp: WhatsAppPort): Plugin {
               ...formatActiveList(activeRecords, now),
               '',
               ...formatLeaderboard(leaderboard, afk.totalRecorded()),
-              '━━━━━━━━━━━━━━━━━━━━',
               '*© Allyssea Roleplay Community*',
             ].join('\n'), mentionOptions([
               ...activeRecords.map((record) => record.userJid),
@@ -228,7 +220,6 @@ export function createAfkPlugin(whatsapp: WhatsAppPort): Plugin {
             const leaderboard = afk.listLeaderboard()
             await reply([
               ...formatLeaderboard(leaderboard, afk.totalRecorded()),
-              '━━━━━━━━━━━━━━━━━━━━',
               '*© Allyssea Roleplay Community*',
             ].join('\n'), mentionOptions(leaderboard.map((entry) => entry.userJid)))
             return

@@ -259,7 +259,7 @@ function renderMainMenu(
   }
 
   return [
-    '✦ • • `𝐀𝗹𝗹𝘆𝗯𝗼𝘁 𝐌𝗲𝗻𝘂`',
+    '✦ • • `Allybot Menu`',
     '─֪──໋࣭─𝆭──꫶',
     `> ⟐┃ User : *${userName}* (${userRoleLabel})`,
     `> ⟐┃ Nama : *${BOT_NAME}*`,
@@ -367,7 +367,6 @@ function renderCategoryMenu(category: MenuCategory, prefix: string): string {
   const header = [
     `${icon} *${label}*`,
     `_${category.commands.length} command tersedia_`,
-    '──────── · ✦ · ────────',
   ]
 
   const subDefs = CATEGORY_SUB_GROUPS[category.name]
@@ -394,8 +393,7 @@ function renderCategoryMenu(category: MenuCategory, prefix: string): string {
     const renderedGroups = groups.map((g) => {
       const desc = SUBCAT_DESCRIPTIONS[g.title] || 'Kumpulan perintah pendukung operasional bot'
       const subHeader = [
-        `𓏼 *\`${g.title}\`*`,
-        '─͜──͜──͜─ · ✦ · ─͜──͜──͜─',
+        `*\`${g.title}\`*`,
         `_${desc}_`,
       ].join('\n')
 
@@ -411,8 +409,7 @@ function renderCategoryMenu(category: MenuCategory, prefix: string): string {
   } else {
     const desc = SUBCAT_DESCRIPTIONS[label] || 'Kumpulan perintah pendukung operasional bot'
     const subHeader = [
-      `𓏼 *\`${label}\`*`,
-      '─͜──͜──͜─ · ✦ · ─͜──͜──͜─',
+      `*\`${label}\`*`,
       `_${desc}_`,
     ].join('\n')
 
@@ -486,7 +483,6 @@ function renderKeywordSearchMenu(
   return [
     `🔍 *Hasil Pencarian: "${query}"*`,
     `_${matches.length} command ditemukan_`,
-    '──────── · ✦ · ────────',
     lines.join('\n\n'),
     '',
     `*© ${BOT_NAME}*`,

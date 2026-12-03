@@ -93,16 +93,13 @@ function renderGroupInfo(metadata: WhatsAppGroupMetadata, botJid?: string): stri
   const desc = metadata.description?.trim() ? `_(${metadata.description.trim()})_` : '_( Tidak ada deskripsi grup )_'
 
   return [
-    '𓏼 *`𝐆𝗿𝗼𝘂𝗽 𝐈𝗻𝗳𝗼𝗿𝗺𝗮𝘁𝗶𝗼𝗻`*',
-    '─꯭──꯭──    .  .  .    ▭▬▭▬▭',
-    `⡇╌ *Nama* : ${metadata.subject}`,
-    `⡇╌ *Total User*  : ${metadata.participants.length}`,
-    `⡇╌ *Admin*  : ${adminCount}`,
-    `⡇╌ *Status Bot*   : ${bot ? participantRoleLabel(bot.role) : 'Tidak terdeteksi'}`,
-    `⡇╌ *Mode Grup*   : ${modeLabel}`,
-    '─͜──͜──͜─  · • ·  ─͜──͜──͜─',
+    '*Group Information*',
+    `• *Nama* : ${metadata.subject}`,
+    `• *Total User*  : ${metadata.participants.length}`,
+    `• *Admin*  : ${adminCount}`,
+    `• *Status Bot*   : ${bot ? participantRoleLabel(bot.role) : 'Tidak terdeteksi'}`,
+    `• *Mode Grup*   : ${modeLabel}`,
     desc,
-    '━━━━━━━━━━━━━━━━━━━━',
     '*© Allyssea Roleplay Community*',
   ].join('\n')
 }
@@ -119,13 +116,11 @@ function renderParticipantList(
   const currentPage = Math.min(Math.max(page, 1), totalPages)
   const start = (currentPage - 1) * PAGE_SIZE
   const visible = participants.slice(start, start + PAGE_SIZE)
-  const titleHeader = title === 'Daftar Admin' ? '𝐆𝗿𝗼𝘂𝗽 𝐀𝗱𝗺𝗶𝗻𝘀' : '𝐆𝗿𝗼𝘂𝗽 𝐌𝗲𝗺𝗯𝗲𝗿𝘀'
+  const titleHeader = title === 'Daftar Admin' ? 'Group Admins' : 'Group Members'
   const lines = [
-    `𓏼 *\`${titleHeader}\`*`,
-    '─꯭──꯭──    .  .  .    ▭▬▭▬▭',
-    `⡇╌ *Wilayah* : ${metadata.subject}`,
-    `⡇╌ *Halaman* : ${currentPage}/${totalPages} (Total: ${participants.length})`,
-    '─͜──͜──͜─  · • ·  ─͜──͜──͜─',
+    `*\`${titleHeader}\`*`,
+    `• *Wilayah* : ${metadata.subject}`,
+    `• *Halaman* : ${currentPage}/${totalPages} (Total: ${participants.length})`,
   ]
   if (visible.length === 0) lines.push('Belum ada data.')
   else {
@@ -134,10 +129,10 @@ function renderParticipantList(
     }
   }
   if (totalPages > 1) {
-    lines.push('─͜──͜──͜─  · • ·  ─͜──͜──͜─')
+    lines.push('')
     lines.push(`Ketik ${prefix}${nextCommand} ${currentPage < totalPages ? currentPage + 1 : 1} untuk halaman berikutnya.`)
   }
-  lines.push('━━━━━━━━━━━━━━━━━━━━')
+  lines.push('---')
   lines.push('*© Allyssea Roleplay Community*')
   return { text: lines.join('\n'), mentions: visible.map((participant) => participant.jid) }
 }
@@ -181,12 +176,10 @@ export const groupPlugin: Plugin = {
         const metadata = await commandContext.whatsapp.getGroupMetadata(commandContext.message.remoteJid)
         const adminCount = metadata.participants.filter((participant) => participant.role === 'admin' || participant.role === 'superadmin').length
         await commandContext.reply([
-          '𓏼 *`𝐌𝗲𝗺𝗯𝗲𝗿 𝐂𝗼𝘂𝗻𝘁`*',
-          '─꯭──꯭──    .  .  .    ▭▬▭▬▭',
-          `⡇╌ *Nama* : ${metadata.subject}`,
-          `⡇╌ *Total User*  : ${metadata.participants.length}`,
-          `⡇╌ *Admin*  : ${adminCount}`,
-          '━━━━━━━━━━━━━━━━━━━━',
+          '*Member Count*',
+          `• *Nama* : ${metadata.subject}`,
+          `• *Total User*  : ${metadata.participants.length}`,
+          `• *Admin*  : ${adminCount}`,
           '*© Allyssea Roleplay Community*',
         ].join('\n'))
       },
@@ -240,11 +233,9 @@ export const groupPlugin: Plugin = {
           return
         }
         await commandContext.reply([
-          '𓏼 *`𝐌𝗲𝗺𝗯𝗲𝗿 𝐈𝗻𝗳𝗼`*',
-          '─꯭──꯭──    .  .  .    ▭▬▭▬▭',
-          `⡇╌ *User* : ${userLabel(participant.jid)}`,
-          `⡇╌ *Role* : ${roleLabel(commandContext, participant)}`,
-          '━━━━━━━━━━━━━━━━━━━━',
+          '*Member Info*',
+          `• *User* : ${userLabel(participant.jid)}`,
+          `• *Role* : ${roleLabel(commandContext, participant)}`,
           '*© Allyssea Roleplay Community*',
         ].join('\n'), mentionOptions([participant.jid]))
       },
@@ -278,12 +269,9 @@ export const groupPlugin: Plugin = {
         const rulesText = record?.rules ?? 'Aturan grup belum dikonfigurasi.'
         const helpText = record ? '' : `\n\n_Ketik ${commandContext.prefix}setrules <aturan> untuk mengaturnya._`
         await commandContext.reply([
-          '𓏼 *`𝐆𝗿𝗼𝘂𝗽 𝐑𝘂𝗹𝗲𝐬`*',
-          '─꯭──꯭──    .  .  .    ▭▬▭▬▭',
-          `⡇╌ *Nama* : ${metadata.subject}`,
-          '─͜──͜──͜─  · • ·  ─͜──͜──͜─',
+          '*Group Rules*',
+          `• *Nama* : ${metadata.subject}`,
           `${rulesText}${helpText}`,
-          '━━━━━━━━━━━━━━━━━━━━',
           '*© Allyssea Roleplay Community*',
         ].join('\n').trim())
       },
@@ -445,15 +433,12 @@ export const groupPlugin: Plugin = {
         const settings = configuration.getSettings(commandContext.message.remoteJid)
         const override = configuration.getPrefix(commandContext.message.remoteJid)
         await commandContext.reply([
-          '𓏼 *`𝐆𝗿𝗼𝘂𝗽 𝐏𝗿𝗲𝗳𝗶𝘅`*',
-          '─꯭──꯭──    .  .  .    ▭▬▭▬▭',
-          `⡇╌ *Prefix Aktif* : \`${commandContext.prefix}\``,
-          `⡇╌ *Sumber*       : ${override ? 'Override grup' : 'Prefix global'}`,
-          `⡇╌ *Prefix global* : \`${commandContext.config.commandPrefix}\``,
-          `⡇╌ *Bahasa*       : ${settings.language?.language ?? 'id'}`,
-          '─͜──͜──͜─  · • ·  ─͜──͜──͜─',
+          '*Group Prefix*',
+          `• *Prefix Aktif* : \`${commandContext.prefix}\``,
+          `• *Sumber*       : ${override ? 'Override grup' : 'Prefix global'}`,
+          `• *Prefix global* : \`${commandContext.config.commandPrefix}\``,
+          `• *Bahasa*       : ${settings.language?.language ?? 'id'}`,
           `Reset ke global: \`${commandContext.prefix}setprefix default\``,
-          '━━━━━━━━━━━━━━━━━━━━',
           '*© Allyssea Roleplay Community*',
         ].join('\n'), override ? mentionOptions([override.updatedBy]) : undefined)
       },
@@ -517,11 +502,9 @@ export const groupPlugin: Plugin = {
           return
         }
         await commandContext.reply([
-          '𓏼 *`𝐔𝘀𝗲𝗿 𝐑𝗼𝗹𝗲`*',
-          '─꯭──꯭──    .  .  .    ▭▬▭▬▭',
-          `⡇╌ *User* : ${userLabel(participant.jid)}`,
-          `⡇╌ *Role* : ${roleLabel(commandContext, participant)}`,
-          '━━━━━━━━━━━━━━━━━━━━',
+          '*User Role*',
+          `• *User* : ${userLabel(participant.jid)}`,
+          `• *Role* : ${roleLabel(commandContext, participant)}`,
           '*© Allyssea Roleplay Community*',
         ].join('\n'), mentionOptions([participant.jid]))
       },
@@ -544,12 +527,9 @@ export const groupPlugin: Plugin = {
             ? ['Melihat metadata grup', 'Melihat daftar member', 'Menggunakan command admin']
             : ['Melihat metadata grup', 'Melihat daftar member']
         await commandContext.reply([
-          '𓏼 *`𝐔𝘀𝗲𝗿 𝐏𝗲𝗿𝗺𝗶𝘀𝘀𝗶𝗼𝗻𝘀`*',
-          '─꯭──꯭──    .  .  .    ▭▬▭▬▭',
-          `⡇╌ *Role* : ${botOwner ? 'Bot Owner' : participantRoleLabel(role)}`,
-          '─͜──͜──͜─  · • ·  ─͜──͜──͜─',
+          '*User Permissions*',
+          `• *Role* : ${botOwner ? 'Bot Owner' : participantRoleLabel(role)}`,
           ...permissions.map((p) => `- — *+ ${p}*`),
-          '━━━━━━━━━━━━━━━━━━━━',
           '*© Allyssea Roleplay Community*',
         ].join('\n'))
       },

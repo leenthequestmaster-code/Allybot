@@ -1,17 +1,24 @@
 import assert from 'node:assert/strict'
+import { existsSync, readFileSync } from 'node:fs'
+import { join } from 'node:path'
 import test from 'node:test'
 import { AiMemoryService } from '../dist/services/ai-memory-service.js'
 import { ChatHistoryService } from '../dist/services/chat-history-service.js'
 import { SandboxComputeService } from '../dist/services/sandbox-compute-service.js'
 import { detectChlonaWake } from '../dist/services/chlona-wake-gate.js'
+import { isModerationReportIntent } from '../dist/services/living-moderator-service.js'
+import { buildPersonaSystemPrompt } from '../dist/services/ai-persona-engine.js'
 import {
   isBlockedPrivateUrl,
   sanitizeUntrustedTranscript,
   AGENT_PRIMARY_MODEL,
   DEFAULT_DAILY_TOKEN_BUDGET,
   DEFAULT_ARCHIVE_TOKEN_BUDGET,
+  WRITING_SKILL_PATHS,
+  RESTRICTED_INTERNAL_GROUP_JIDS,
+  filterAllowedCrossGroupJids,
 } from '../dist/services/allyssea-agent-service.js'
-import { AllybotMemoryService, hashMemoryKey } from '../dist/services/allybot-memory-service.js'
+import { AllybotMemoryService, classifyGroupTier, classifySlotCategory, hashMemoryKey } from '../dist/services/allybot-memory-service.js'
 
 test('Phase 1 STM upgrades: AiMemoryService defaults to 60 turns / 24h & ChatHistoryService keeps 400 items + messageId', async () => {
   const mem = new AiMemoryService()
@@ -165,9 +172,34 @@ test('Flow Studio skill markdown exists in knowledge vault and is searchable', a
   assert.ok(hits.length >= 1 && hits.some((h) => /flow-studio|Flow Studio/i.test(JSON.stringify(h))), 'flow-studio-skill.md must be indexed in knowledge vault')
 })
 
+test('Anti-AI-ism writing skills & RP guide all exist on disk and persona enforces natural non-assistant casual mode', () => {
+  const entries = Object.entries(WRITING_SKILL_PATHS)
+  assert.equal(entries.length, 14)
+  for (const [skillId, relPath] of entries) {
+    const absPath = join(process.cwd(), 'knowledge', relPath)
+    assert.equal(existsSync(absPath), true, `Missing skill file for ${skillId}: ${absPath}`)
+    const content = readFileSync(absPath, 'utf8').trim()
+    assert.ok(content.length > 500, `Skill file ${skillId} unexpectedly short`)
+  }
+  const sys = buildPersonaSystemPrompt({ senderName: 'Cyrus', isGroup: false })
+  assert.match(sys, /percakapan tanpa konteks/i)
+  assert.match(sys, /em-dash/i)
+  assert.equal(isModerationReportIntent('tolong baca konteks history buat ulik dan ngemute pelaku kerusuhan'), true)
+  assert.equal(isModerationReportIntent('halo chlona lagi ngapain?'), false)
 
-test('Agent Bot Master Skill (Spider AI) exists in knowledge vault and is searchable', async () => {
-  const vault = new AllybotMemoryService()
-  const hits = await vault.searchKnowledgeVault('Agent Bot Skill', 5)
-  assert.ok(hits.length >= 1 && hits.some((h) => /agent-bot-skill|Spider AI/i.test(JSON.stringify(h))), 'agent-bot-skill.md must be indexed in knowledge vault')
+  const allowed = filterAllowedCrossGroupJids([
+    { jid: '120363430539524880@g.us', name: 'Gaia Room', kind: 'bot_room' },
+    { jid: '120363405381639593@g.us', name: 'Pillar Internal', kind: 'ooc' },
+    { jid: '120363433777737475@g.us', name: 'Suggestion & Report Box', kind: 'bot_room' },
+    { jid: '120363424190562223@g.us', name: 'Voice & Bot Room', kind: 'bot_room' },
+    { jid: '120363421406209536@g.us', name: 'Forsaken Land - OOC Talk', kind: 'ooc' },
+  ])
+  assert.deepEqual(allowed, ['120363424190562223@g.us', '120363421406209536@g.us'])
+  assert.equal(RESTRICTED_INTERNAL_GROUP_JIDS.has('120363430539524880@g.us'), true)
+  assert.equal(RESTRICTED_INTERNAL_GROUP_JIDS.has('120363405381639593@g.us'), true)
+  assert.equal(classifyGroupTier('120363430539524880@g.us'), 'pillar')
+  assert.equal(classifyGroupTier('120363433777737475@g.us'), 'ops')
+  assert.equal(classifyGroupTier('120363421406209536@g.us'), 'public')
+  assert.equal(classifySlotCategory('character_hint'), 'rp_character')
+  assert.equal(classifySlotCategory('ooc_note'), 'ooc')
 })

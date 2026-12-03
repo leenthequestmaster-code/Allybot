@@ -8,6 +8,7 @@ import type { Service, ServiceContext } from '../framework/contracts.js'
 export interface UserMemorySlot {
   readonly slotKey: string
   readonly slotValue: string
+  readonly slotCategory: 'ooc' | 'rp_character'
   readonly updatedAt: string
 }
 
@@ -46,13 +47,48 @@ function canonicalJid(jid: string): string {
   return jid.trim().toLowerCase().replace(/:\d+(?=@)/u, '')
 }
 
+export type GroupMemoryTier = 'public' | 'pillar' | 'ops'
+export type UserSlotCategory = 'ooc' | 'rp_character'
+
+export const PILLAR_GROUP_JIDS = new Set([
+  '120363430539524880@g.us', // Gaia Room (Ruang Pillar)
+  '120363405381639593@g.us', // Ruang internal Pillar / Staf (RanV, Paw Paw)
+  '120363405355522626@g.us', // Ruang internal / terbatas (Renss, Paw Paw)
+])
+
+export const OPS_GROUP_JIDS = new Set([
+  '120363433777737475@g.us', // Suggestion & Report Box
+  '120363413579664631@g.us', // Testing Bot jir
+  '120363411251133653@g.us', // Mech-Ta Room
+])
+
+export function classifyGroupTier(groupJid: string): GroupMemoryTier {
+  if (PILLAR_GROUP_JIDS.has(groupJid)) return 'pillar'
+  if (OPS_GROUP_JIDS.has(groupJid)) return 'ops'
+  return 'public'
+}
+
+export const RP_CHARACTER_SLOT_KEYS = new Set([
+  'character_hint',
+  'character_bio',
+  'nametag',
+])
+
+export function classifySlotCategory(slotKey: string): UserSlotCategory {
+  const safe = slotKey.trim().toLowerCase().replace(/[^a-z0-9_:-]/g, '_')
+  return RP_CHARACTER_SLOT_KEYS.has(safe) ? 'rp_character' : 'ooc'
+}
+
 export const ALLOWED_AGENT_USER_SLOTS = new Set([
   'nickname',
   'city',
   'timezone',
   'preference',
   'hobby',
+  'ooc_note',
   'character_hint',
+  'character_bio',
+  'nametag',
   'language',
 ])
 
@@ -128,10 +164,121 @@ export class AllybotMemoryService implements Service {
         sender_key TEXT NOT NULL,
         slot_key TEXT NOT NULL,
         slot_value TEXT NOT NULL,
+        slot_category TEXT NOT NULL DEFAULT 'ooc',
         source TEXT NOT NULL DEFAULT 'conversation',
         updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
         PRIMARY KEY (sender_key, slot_key)
       );
+      ALTER TABLE allybot_memory.user_memory_slots
+        ADD COLUMN IF NOT EXISTS slot_category TEXT NOT NULL DEFAULT 'ooc';
+
+      CREATE TABLE IF NOT EXISTS allybot_memory.public_episodic_memories (
+        id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+        scope_type TEXT NOT NULL DEFAULT 'group',
+        scope_key TEXT NOT NULL,
+        sender_key TEXT,
+        summary TEXT NOT NULL,
+        importance DOUBLE PRECISION NOT NULL DEFAULT 0.5,
+        confidence DOUBLE PRECISION NOT NULL DEFAULT 0.8,
+        fts_vector tsvector GENERATED ALWAYS AS (to_tsvector('simple', coalesce(summary, ''))) STORED,
+        created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+        last_reinforced_at TIMESTAMPTZ NOT NULL DEFAULT now()
+      );
+      CREATE INDEX IF NOT EXISTS idx_allybot_pub_epi_fts ON allybot_memory.public_episodic_memories USING GIN (fts_vector);
+      CREATE INDEX IF NOT EXISTS idx_allybot_pub_epi_scope ON allybot_memory.public_episodic_memories (scope_key, last_reinforced_at DESC);
+
+      CREATE TABLE IF NOT EXISTS allybot_memory.pillar_episodic_memories (
+        id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+        scope_type TEXT NOT NULL DEFAULT 'group',
+        scope_key TEXT NOT NULL,
+        sender_key TEXT,
+        summary TEXT NOT NULL,
+        importance DOUBLE PRECISION NOT NULL DEFAULT 0.5,
+        confidence DOUBLE PRECISION NOT NULL DEFAULT 0.8,
+        fts_vector tsvector GENERATED ALWAYS AS (to_tsvector('simple', coalesce(summary, ''))) STORED,
+        created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+        last_reinforced_at TIMESTAMPTZ NOT NULL DEFAULT now()
+      );
+      CREATE INDEX IF NOT EXISTS idx_allybot_pil_epi_fts ON allybot_memory.pillar_episodic_memories USING GIN (fts_vector);
+      CREATE INDEX IF NOT EXISTS idx_allybot_pil_epi_scope ON allybot_memory.pillar_episodic_memories (scope_key, last_reinforced_at DESC);
+
+      CREATE TABLE IF NOT EXISTS allybot_memory.ops_episodic_memories (
+        id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+        scope_type TEXT NOT NULL DEFAULT 'group',
+        scope_key TEXT NOT NULL,
+        sender_key TEXT,
+        summary TEXT NOT NULL,
+        importance DOUBLE PRECISION NOT NULL DEFAULT 0.5,
+        confidence DOUBLE PRECISION NOT NULL DEFAULT 0.8,
+        fts_vector tsvector GENERATED ALWAYS AS (to_tsvector('simple', coalesce(summary, ''))) STORED,
+        created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+        last_reinforced_at TIMESTAMPTZ NOT NULL DEFAULT now()
+      );
+      CREATE INDEX IF NOT EXISTS idx_allybot_ops_epi_fts ON allybot_memory.ops_episodic_memories USING GIN (fts_vector);
+      CREATE INDEX IF NOT EXISTS idx_allybot_ops_epi_scope ON allybot_memory.ops_episodic_memories (scope_key, last_reinforced_at DESC);
+
+      CREATE TABLE IF NOT EXISTS allybot_memory.dm_episodic_memories (
+        id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+        scope_type TEXT NOT NULL DEFAULT 'dm',
+        scope_key TEXT NOT NULL,
+        sender_key TEXT,
+        summary TEXT NOT NULL,
+        importance DOUBLE PRECISION NOT NULL DEFAULT 0.5,
+        confidence DOUBLE PRECISION NOT NULL DEFAULT 0.8,
+        fts_vector tsvector GENERATED ALWAYS AS (to_tsvector('simple', coalesce(summary, ''))) STORED,
+        created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+        last_reinforced_at TIMESTAMPTZ NOT NULL DEFAULT now()
+      );
+      CREATE INDEX IF NOT EXISTS idx_allybot_dm_epi_fts ON allybot_memory.dm_episodic_memories USING GIN (fts_vector);
+      CREATE INDEX IF NOT EXISTS idx_allybot_dm_epi_scope ON allybot_memory.dm_episodic_memories (scope_key, last_reinforced_at DESC);
+
+      CREATE TABLE IF NOT EXISTS allybot_memory.public_group_chat_archive (
+        id BIGSERIAL PRIMARY KEY,
+        group_jid TEXT NOT NULL,
+        message_id TEXT NOT NULL,
+        sender_jid TEXT NOT NULL,
+        push_name TEXT NOT NULL,
+        text TEXT NOT NULL,
+        quoted_message_id TEXT,
+        timestamp_ms BIGINT NOT NULL,
+        fts_vector tsvector GENERATED ALWAYS AS (to_tsvector('simple', coalesce(push_name, '') || ' ' || coalesce(text, ''))) STORED,
+        created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+        UNIQUE (group_jid, message_id)
+      );
+      CREATE INDEX IF NOT EXISTS idx_allybot_pub_arch_grp_ts ON allybot_memory.public_group_chat_archive (group_jid, timestamp_ms DESC);
+      CREATE INDEX IF NOT EXISTS idx_allybot_pub_arch_fts ON allybot_memory.public_group_chat_archive USING GIN (fts_vector);
+
+      CREATE TABLE IF NOT EXISTS allybot_memory.pillar_group_chat_archive (
+        id BIGSERIAL PRIMARY KEY,
+        group_jid TEXT NOT NULL,
+        message_id TEXT NOT NULL,
+        sender_jid TEXT NOT NULL,
+        push_name TEXT NOT NULL,
+        text TEXT NOT NULL,
+        quoted_message_id TEXT,
+        timestamp_ms BIGINT NOT NULL,
+        fts_vector tsvector GENERATED ALWAYS AS (to_tsvector('simple', coalesce(push_name, '') || ' ' || coalesce(text, ''))) STORED,
+        created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+        UNIQUE (group_jid, message_id)
+      );
+      CREATE INDEX IF NOT EXISTS idx_allybot_pil_arch_grp_ts ON allybot_memory.pillar_group_chat_archive (group_jid, timestamp_ms DESC);
+      CREATE INDEX IF NOT EXISTS idx_allybot_pil_arch_fts ON allybot_memory.pillar_group_chat_archive USING GIN (fts_vector);
+
+      CREATE TABLE IF NOT EXISTS allybot_memory.ops_group_chat_archive (
+        id BIGSERIAL PRIMARY KEY,
+        group_jid TEXT NOT NULL,
+        message_id TEXT NOT NULL,
+        sender_jid TEXT NOT NULL,
+        push_name TEXT NOT NULL,
+        text TEXT NOT NULL,
+        quoted_message_id TEXT,
+        timestamp_ms BIGINT NOT NULL,
+        fts_vector tsvector GENERATED ALWAYS AS (to_tsvector('simple', coalesce(push_name, '') || ' ' || coalesce(text, ''))) STORED,
+        created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+        UNIQUE (group_jid, message_id)
+      );
+      CREATE INDEX IF NOT EXISTS idx_allybot_ops_arch_grp_ts ON allybot_memory.ops_group_chat_archive (group_jid, timestamp_ms DESC);
+      CREATE INDEX IF NOT EXISTS idx_allybot_ops_arch_fts ON allybot_memory.ops_group_chat_archive USING GIN (fts_vector);
 
       CREATE TABLE IF NOT EXISTS allybot_memory.episodic_memories (
         id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
@@ -259,15 +406,18 @@ export class AllybotMemoryService implements Service {
     if (!this.sql) return []
     const senderKey = hashMemoryKey(senderJid)
     const rows = await this.sql`
-      SELECT slot_key, slot_value, updated_at
+      SELECT slot_key, slot_value, slot_category, updated_at
       FROM allybot_memory.user_memory_slots
       WHERE sender_key = ${senderKey}
       ORDER BY updated_at DESC
-      LIMIT 15
+      LIMIT 20
     `
     return rows.map((r) => ({
       slotKey: String(r.slot_key),
       slotValue: String(r.slot_value),
+      slotCategory: (r.slot_category === 'rp_character' || classifySlotCategory(String(r.slot_key)) === 'rp_character')
+        ? 'rp_character'
+        : 'ooc',
       updatedAt: new Date(String(r.updated_at)).toISOString(),
     }))
   }
@@ -284,11 +434,13 @@ export class AllybotMemoryService implements Service {
       return false
     }
     const senderKey = hashMemoryKey(senderJid)
+    const slotCategory = classifySlotCategory(safeKey)
     await this.sql`
-      INSERT INTO allybot_memory.user_memory_slots (sender_key, slot_key, slot_value, source, updated_at)
-      VALUES (${senderKey}, ${safeKey}, ${safeVal}, ${source}, now())
+      INSERT INTO allybot_memory.user_memory_slots (sender_key, slot_key, slot_value, slot_category, source, updated_at)
+      VALUES (${senderKey}, ${safeKey}, ${safeVal}, ${slotCategory}, ${source}, now())
       ON CONFLICT (sender_key, slot_key) DO UPDATE SET
         slot_value = EXCLUDED.slot_value,
+        slot_category = EXCLUDED.slot_category,
         source = EXCLUDED.source,
         updated_at = now()
     `
@@ -360,6 +512,21 @@ export class AllybotMemoryService implements Service {
     }))
   }
 
+  private episodicTableFor(scopeType: 'dm' | 'group', scopeJid: string): string {
+    if (scopeType === 'dm') return 'allybot_memory.dm_episodic_memories'
+    const tier = classifyGroupTier(scopeJid)
+    if (tier === 'pillar') return 'allybot_memory.pillar_episodic_memories'
+    if (tier === 'ops') return 'allybot_memory.ops_episodic_memories'
+    return 'allybot_memory.public_episodic_memories'
+  }
+
+  private archiveTableFor(groupJid: string): string {
+    const tier = classifyGroupTier(groupJid)
+    if (tier === 'pillar') return 'allybot_memory.pillar_group_chat_archive'
+    if (tier === 'ops') return 'allybot_memory.ops_group_chat_archive'
+    return 'allybot_memory.public_group_chat_archive'
+  }
+
   async searchEpisodic(
     scopeType: 'dm' | 'group',
     scopeJid: string,
@@ -368,6 +535,7 @@ export class AllybotMemoryService implements Service {
     senderJid?: string,
   ): Promise<readonly EpisodicMemoryItem[]> {
     if (!this.sql) return []
+    const tbl = this.episodicTableFor(scopeType, scopeJid)
     const scopeKey = hashMemoryKey(scopeJid)
     const senderKey = senderJid ? hashMemoryKey(senderJid) : null
     const cleanQuery = query.trim().slice(0, 140)
@@ -378,8 +546,8 @@ export class AllybotMemoryService implements Service {
                (importance * 0.65
                 + EXP(-GREATEST(0, EXTRACT(EPOCH FROM (now() - last_reinforced_at))) / 1209600.0) * 0.25
                 + CASE WHEN ${senderKey}::text IS NOT NULL AND sender_key = ${senderKey} THEN 0.15 ELSE 0 END) AS score
-        FROM allybot_memory.episodic_memories
-        WHERE scope_type = ${scopeType} AND scope_key = ${scopeKey}
+        FROM ${this.sql(tbl)}
+        WHERE scope_key = ${scopeKey}
         ORDER BY score DESC, last_reinforced_at DESC
         LIMIT ${cappedLimit}
       `
@@ -398,8 +566,8 @@ export class AllybotMemoryService implements Service {
               + importance * 0.35
               + EXP(-GREATEST(0, EXTRACT(EPOCH FROM (now() - last_reinforced_at))) / 1209600.0) * 0.15
               + CASE WHEN ${senderKey}::text IS NOT NULL AND sender_key = ${senderKey} THEN 0.12 ELSE 0 END) AS score
-      FROM allybot_memory.episodic_memories
-      WHERE scope_type = ${scopeType} AND scope_key = ${scopeKey}
+      FROM ${this.sql(tbl)}
+      WHERE scope_key = ${scopeKey}
         AND (
           fts_vector @@ websearch_to_tsquery('simple', ${cleanQuery})
           OR summary ILIKE ${'%' + cleanQuery.slice(0, 60) + '%'}
@@ -417,11 +585,10 @@ export class AllybotMemoryService implements Service {
         createdAt: new Date(String(r.created_at)).toISOString(),
       }))
     }
-    // Fallback to top recent high-importance episodic memories in the SAME scope only
     const fallbackRows = await this.sql`
       SELECT id, scope_type, summary, importance, created_at
-      FROM allybot_memory.episodic_memories
-      WHERE scope_type = ${scopeType} AND scope_key = ${scopeKey}
+      FROM ${this.sql(tbl)}
+      WHERE scope_key = ${scopeKey}
       ORDER BY importance DESC, last_reinforced_at DESC
       LIMIT ${Math.min(cappedLimit, 2)}
     `
@@ -448,12 +615,13 @@ export class AllybotMemoryService implements Service {
     }
     const cleanSummary = entry.summary.trim().slice(0, 1200)
     if (!cleanSummary || isSuspiciousMemoryText(cleanSummary)) return undefined
+    const tbl = this.episodicTableFor(entry.scopeType, entry.scopeJid)
     const scopeKey = hashMemoryKey(entry.scopeJid)
     const senderKey = entry.senderJid ? hashMemoryKey(entry.senderJid) : null
     const importance = Math.min(1, Math.max(0.1, entry.importance ?? 0.6))
     const confidence = Math.min(1, Math.max(0.1, entry.confidence ?? 0.8))
     const rows = await this.sql`
-      INSERT INTO allybot_memory.episodic_memories (scope_type, scope_key, sender_key, summary, importance, confidence)
+      INSERT INTO ${this.sql(tbl)} (scope_type, scope_key, sender_key, summary, importance, confidence)
       VALUES (${entry.scopeType}, ${scopeKey}, ${senderKey}, ${cleanSummary}, ${importance}, ${confidence})
       RETURNING id
     `
@@ -462,15 +630,24 @@ export class AllybotMemoryService implements Service {
 
   async reinforceEpisodicMemory(id: string): Promise<void> {
     if (!this.sql || !id) return
-    try {
-      await this.sql`
-        UPDATE allybot_memory.episodic_memories
-        SET last_reinforced_at = now(),
-            importance = LEAST(1.0, importance + 0.05)
-        WHERE id = ${id}::uuid
-      `
-    } catch {
-      // fail-soft
+    for (const tbl of [
+      'allybot_memory.public_episodic_memories',
+      'allybot_memory.pillar_episodic_memories',
+      'allybot_memory.ops_episodic_memories',
+      'allybot_memory.dm_episodic_memories',
+    ]) {
+      try {
+        const res = await this.sql`
+          UPDATE ${this.sql(tbl)}
+          SET last_reinforced_at = now(),
+              importance = LEAST(1.0, importance + 0.05)
+          WHERE id = ${id}::uuid
+          RETURNING id
+        `
+        if (res.length > 0) return
+      } catch {
+        // fail-soft
+      }
     }
   }
 
@@ -511,22 +688,28 @@ export class AllybotMemoryService implements Service {
 
   async listArchiveGroups(limit = 20): Promise<readonly string[]> {
     if (!this.sql) return []
+    const capped = Math.min(Math.max(limit, 1), 50)
     const rows = await this.sql`
-      SELECT group_jid
-      FROM allybot_memory.group_chat_archive
-      GROUP BY group_jid
-      ORDER BY MAX(timestamp_ms) DESC
-      LIMIT ${Math.min(Math.max(limit, 1), 50)}
+      SELECT group_jid FROM (
+        SELECT group_jid, MAX(timestamp_ms) AS max_ts FROM allybot_memory.public_group_chat_archive GROUP BY group_jid
+        UNION ALL
+        SELECT group_jid, MAX(timestamp_ms) AS max_ts FROM allybot_memory.pillar_group_chat_archive GROUP BY group_jid
+        UNION ALL
+        SELECT group_jid, MAX(timestamp_ms) AS max_ts FROM allybot_memory.ops_group_chat_archive GROUP BY group_jid
+      ) combined
+      ORDER BY max_ts DESC
+      LIMIT ${capped}
     `
     return rows.map((r) => String(r.group_jid))
   }
 
   async getArchiveMessagesSince(groupJid: string, afterTimestampMs: number, limit = 150): Promise<readonly ArchiveChatRow[]> {
     if (!this.sql) return []
+    const tbl = this.archiveTableFor(groupJid)
     const capped = Math.min(Math.max(limit, 1), 300)
     const rows = await this.sql`
       SELECT group_jid, message_id, sender_jid, push_name, text, quoted_message_id, timestamp_ms
-      FROM allybot_memory.group_chat_archive
+      FROM ${this.sql(tbl)}
       WHERE group_jid = ${groupJid} AND timestamp_ms > ${afterTimestampMs}
       ORDER BY timestamp_ms ASC
       LIMIT ${capped}
@@ -544,9 +727,10 @@ export class AllybotMemoryService implements Service {
 
   async recordGroupArchiveMessage(entry: ArchiveChatRow): Promise<void> {
     if (!this.sql) return
+    const tbl = this.archiveTableFor(entry.groupJid)
     try {
       await this.sql`
-        INSERT INTO allybot_memory.group_chat_archive (
+        INSERT INTO ${this.sql(tbl)} (
           group_jid, message_id, sender_jid, push_name, text, quoted_message_id, timestamp_ms
         ) VALUES (
           ${entry.groupJid},
@@ -564,20 +748,86 @@ export class AllybotMemoryService implements Service {
     }
   }
 
+  async searchGroupArchive(
+    query: string,
+    _allowedGroupJids?: readonly string[],
+    limit = 25,
+  ): Promise<readonly ArchiveChatRow[]> {
+    if (!this.sql) return []
+    const q = query.trim().slice(0, 120)
+    if (!q) return []
+    const capped = Math.min(Math.max(limit, 1), 60)
+
+    const rows = await this.sql`
+      SELECT group_jid, message_id, sender_jid, push_name, text, quoted_message_id, timestamp_ms
+      FROM allybot_memory.public_group_chat_archive
+      WHERE (
+        fts_vector @@ websearch_to_tsquery('simple', ${q})
+        OR text ILIKE ${`%${q}%`}
+        OR push_name ILIKE ${`%${q}%`}
+      )
+      ORDER BY timestamp_ms DESC
+      LIMIT ${capped}
+    `
+    return rows.reverse().map((r) => ({
+      groupJid: String(r.group_jid),
+      messageId: String(r.message_id),
+      senderJid: String(r.sender_jid),
+      pushName: String(r.push_name),
+      text: String(r.text),
+      ...(r.quoted_message_id ? { quotedMessageId: String(r.quoted_message_id) } : {}),
+      timestampMs: Number(r.timestamp_ms),
+    }))
+  }
+
+  async searchPublicCrossGroupEpisodic(
+    _allowedGroupJids: readonly string[] | undefined,
+    query: string,
+    limit = 8,
+  ): Promise<readonly EpisodicMemoryItem[]> {
+    if (!this.sql) return []
+    const q = query.trim().slice(0, 120)
+    const capped = Math.min(Math.max(limit, 1), 20)
+
+    const rows = q
+      ? await this.sql`
+          SELECT id, scope_type, summary, importance, created_at
+          FROM allybot_memory.public_episodic_memories
+          WHERE fts_vector @@ websearch_to_tsquery('simple', ${q})
+             OR summary ILIKE ${`%${q}%`}
+          ORDER BY last_reinforced_at DESC, importance DESC
+          LIMIT ${capped}
+        `
+      : await this.sql`
+          SELECT id, scope_type, summary, importance, created_at
+          FROM allybot_memory.public_episodic_memories
+          ORDER BY last_reinforced_at DESC, importance DESC
+          LIMIT ${capped}
+        `
+    return rows.map((r) => ({
+      id: String(r.id),
+      scopeType: String(r.scope_type),
+      summary: String(r.summary),
+      importance: Number(r.importance),
+      createdAt: new Date(String(r.created_at)).toISOString(),
+    }))
+  }
+
   async getArchiveMessages(groupJid: string, limit = 200, beforeTimestampMs?: number): Promise<readonly ArchiveChatRow[]> {
     if (!this.sql) return []
+    const tbl = this.archiveTableFor(groupJid)
     const capped = Math.min(Math.max(limit, 1), 1500)
     const rows = beforeTimestampMs
       ? await this.sql`
           SELECT group_jid, message_id, sender_jid, push_name, text, quoted_message_id, timestamp_ms
-          FROM allybot_memory.group_chat_archive
+          FROM ${this.sql(tbl)}
           WHERE group_jid = ${groupJid} AND timestamp_ms < ${beforeTimestampMs}
           ORDER BY timestamp_ms DESC
           LIMIT ${capped}
         `
       : await this.sql`
           SELECT group_jid, message_id, sender_jid, push_name, text, quoted_message_id, timestamp_ms
-          FROM allybot_memory.group_chat_archive
+          FROM ${this.sql(tbl)}
           WHERE group_jid = ${groupJid}
           ORDER BY timestamp_ms DESC
           LIMIT ${capped}

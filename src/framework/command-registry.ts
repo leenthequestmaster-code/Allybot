@@ -114,23 +114,31 @@ export class CommandRegistry implements CommandRegistryLike {
   }
 
   private async isOocMember(oocJid: string, actorJid: string): Promise<boolean> {
+    const gk = this.services.has('gatekeeper')
+      ? (this.services.get('gatekeeper') as {
+          getIdentityAliases?: (jid?: string) => string[]
+          isOfficialMember?: (jid?: string) => boolean
+        })
+      : undefined
+
+    // Fast path: check cached/synced official community members first (avoids hammering WA getGroupMetadata)
+    if (typeof gk?.isOfficialMember === 'function' && gk.isOfficialMember(actorJid)) {
+      return true
+    }
+
     if (!this.whatsapp.getGroupMetadata) return true
-    const aliases = this.services.has('gatekeeper')
-      ? ((this.services.get('gatekeeper') as { getIdentityAliases?: (jid?: string) => string[] }).getIdentityAliases?.(actorJid) ?? [actorJid])
-      : [actorJid]
+    const aliases = gk?.getIdentityAliases?.(actorJid) ?? [actorJid]
     try {
       const meta = await this.whatsapp.getGroupMetadata(oocJid)
       if (!meta || !meta.participants) return false
       return meta.participants.some((p) => aliases.some((alias) => isSameJid(p.jid, alias)))
     } catch (err) {
       this.logger.warn({ err, oocJid, actorJid }, 'failed checking OOC group membership')
-      if (this.services.has('gatekeeper')) {
-        const gk = this.services.get('gatekeeper') as { isOfficialMember?: (jid?: string) => boolean }
-        if (typeof gk.isOfficialMember === 'function') {
-          return gk.isOfficialMember(actorJid)
-        }
+      if (typeof gk?.isOfficialMember === 'function' && gk.isOfficialMember(actorJid)) {
+        return true
       }
-      return false
+      // Fail-open on transient WA metadata query errors so existing members aren't locked out
+      return true
     }
   }
 

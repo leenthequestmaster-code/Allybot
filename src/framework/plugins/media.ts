@@ -1,6 +1,7 @@
 import type { CommandContext, Plugin } from '../contracts.js'
 import { FfmpegMediaTransformer, MediaTransformError, type MediaTransformer } from '../../media.js'
 import { setStickerExif } from '../../services/sticker-exif.js'
+import { buildSoundStickerAssets } from '../../services/sound-sticker.js'
 import { VisualCardService } from '../../services/visual-card-service.js'
 import {
   MEDIA_INPUT_MAX_BYTES,
@@ -19,6 +20,7 @@ import { registerMediaToolCommands } from './media-tools.js'
 export interface MediaPluginOptions {
   readonly transformer?: MediaTransformer
   readonly ytDownloader?: YouTubeDownloaderFn
+  readonly whatsapp?: import('../contracts.js').WhatsAppPort
 }
 
 export function createMediaPlugin(options: MediaPluginOptions = {}): Plugin {
@@ -38,6 +40,117 @@ export function createMediaPlugin(options: MediaPluginOptions = {}): Plugin {
         menuOrder: 11,
         cooldownMs: MEDIA_COMMAND_COOLDOWN_MS,
         handler: async (commandContext) => transformAndSend(commandContext, transformer, 'sticker'),
+      })
+
+      const pendingSoundStickerVisual = new Map<string, {
+        readonly buffer: Buffer
+        readonly kind: 'image' | 'sticker'
+        readonly expiresAt: number
+      }>()
+
+      context.commands.register({
+        name: 'saudio',
+        aliases: ['soundsticker', 'stikersuara'],
+        description: 'Buat stiker bersuara dari video atau gabungkan foto/stiker + audio/VN',
+        category: 'tools',
+        menuOrder: 11,
+        cooldownMs: MEDIA_COMMAND_COOLDOWN_MS,
+        handler: async (commandContext) => {
+          const senderKey = `${commandContext.message.remoteJid}:${commandContext.message.senderJid ?? commandContext.message.remoteJid}`
+          const arg0 = (commandContext.args[0] ?? '').toLowerCase()
+          if (arg0 === 'cancel' || arg0 === 'batal') {
+            pendingSoundStickerVisual.delete(senderKey)
+            await commandContext.reply('Sesi stiker bersuara dibatalkan.')
+            return
+          }
+
+          if (!commandContext.whatsapp.downloadMedia || !commandContext.whatsapp.sendSoundSticker) {
+            await commandContext.reply('Fitur stiker bersuara belum tersedia di transport ini.')
+            return
+          }
+
+          const selected = sourceFor(commandContext)
+          if (!selected) {
+            await commandContext.reply(
+              `Cara pakai *${commandContext.prefix}saudio*:\n1. Kirim/reply *video* dengan ${commandContext.prefix}saudio\n2. Atau reply *foto/stiker* dengan ${commandContext.prefix}saudio, lalu reply *VN/audio* dengan ${commandContext.prefix}saudio.`,
+            )
+            return
+          }
+
+          const inputLimit = maxInputBytesFor(selected.descriptor)
+          if (selected.descriptor.sizeBytes !== undefined && selected.descriptor.sizeBytes > inputLimit) {
+            const limitMb = Math.round(inputLimit / (1024 * 1024))
+            await commandContext.reply(`File terlalu besar nih, maksimal ${limitMb} MB ya~ 📁`)
+            return
+          }
+
+          try {
+            const downloaded = await commandContext.whatsapp.downloadMedia(commandContext.message, selected.source, {
+              maxBytes: inputLimit,
+              timeoutMs: MEDIA_DOWNLOAD_TIMEOUT_MS,
+            })
+            const mediaBuffer = Buffer.from(downloaded.data)
+            const kind = selected.descriptor.kind
+
+            const pending = pendingSoundStickerVisual.get(senderKey)
+            const hasActivePending = Boolean(pending && pending.expiresAt > Date.now())
+
+            if ((kind === 'image' || kind === 'sticker') && !hasActivePending) {
+              pendingSoundStickerVisual.set(senderKey, {
+                buffer: mediaBuffer,
+                kind,
+                expiresAt: Date.now() + 60_000,
+              })
+              await commandContext.reply(
+                `Oke! Visual tersimpan 60 detik. Sekarang reply *VN / audio / video* dengan *${commandContext.prefix}saudio* untuk menggabungkan suaranya~`,
+              )
+              return
+            }
+
+            if (kind === 'audio' || (kind === 'video' && hasActivePending)) {
+              if (!hasActivePending || !pending) {
+                await commandContext.reply(`Kirim atau reply *foto/stiker* dulu dengan *${commandContext.prefix}saudio*, baru kirim audionya~`)
+                return
+              }
+              pendingSoundStickerVisual.delete(senderKey)
+              const built = await buildSoundStickerAssets({
+                visualBuffer: pending.buffer,
+                visualKind: pending.kind,
+                audioBuffer: mediaBuffer,
+                audioKind: kind === 'video' ? 'video' : 'audio',
+              })
+              const finalSticker = await setStickerExif(built.stickerBuffer, 'Allyssea Sound', 'Allybot')
+              await commandContext.whatsapp.sendSoundSticker(commandContext.message.remoteJid, {
+                sticker: finalSticker,
+                audio: built.audioBuffer,
+                isAnimated: built.isAnimated,
+                durationSeconds: built.durationSeconds,
+              })
+              return
+            }
+
+            if (kind === 'video') {
+              const built = await buildSoundStickerAssets({
+                visualBuffer: mediaBuffer,
+                visualKind: 'video',
+              })
+              const finalSticker = await setStickerExif(built.stickerBuffer, 'Allyssea Sound', 'Allybot')
+              await commandContext.whatsapp.sendSoundSticker(commandContext.message.remoteJid, {
+                sticker: finalSticker,
+                audio: built.audioBuffer,
+                isAnimated: built.isAnimated,
+                durationSeconds: built.durationSeconds,
+              })
+              return
+            }
+
+            await commandContext.reply('Media harus berupa video, gambar, stiker, atau audio/VN ya~')
+          } catch (error) {
+            pendingSoundStickerVisual.delete(senderKey)
+            const msg = error instanceof Error ? error.message : 'Gagal memproses stiker bersuara.'
+            await commandContext.reply(`Gagal bikin stiker bersuara: ${msg}`)
+          }
+        },
       })
 
       context.commands.register({
@@ -434,7 +547,7 @@ export function createMediaPlugin(options: MediaPluginOptions = {}): Plugin {
       // ── Specialized Media Domain Modules ─────────────────────────────────
       registerMediaCardCommands(context)
       registerMediaDownloaderCommands(context, ytDownloader)
-      registerMediaToolCommands(context, transformer)
+      registerMediaToolCommands(context, transformer, options.whatsapp)
     },
   }
 }

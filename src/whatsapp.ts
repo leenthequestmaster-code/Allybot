@@ -1,13 +1,17 @@
 import { generateWaveform } from './services/waveform-generator.js'
+import { generateMessageSecret, patchSoundStickerProtobuf } from './services/sound-sticker.js'
+import { buildAndUploadNativeStickerPack } from './services/sticker-pack-native.js'
 import NodeCache from '@cacheable/node-cache'
 import makeWASocket, {
   Browsers,
   DisconnectReason,
   downloadMediaMessage,
+  fetchLatestWaWebVersion,
   generateMessageIDV2,
   normalizeMessageContent,
   makeCacheableSignalKeyStore,
   jidNormalizedUser,
+  prepareWAMessageMedia,
   proto,
   type BaileysEventMap,
   type BinaryNode,
@@ -499,9 +503,63 @@ export class WhatsAppConnection implements WhatsAppPort, NativeQuickReplyTranspo
   async sendText(remoteJid: string, text: string, options?: WhatsAppSendOptions): Promise<void> {
     const socket = this.requireSocket()
     await this.sendGate.acquireSendPermit()
-    const content = options?.mentions?.length
-      ? { text, mentions: [...options.mentions], linkPreview: null }
-      : { text, linkPreview: null }
+    const getPNForLID = (socket as unknown as {
+      signalRepository?: { lidMapping?: { getPNForLID?: (lid: string) => Promise<string | null> } }
+    }).signalRepository?.lidMapping?.getPNForLID
+
+    let normalizedText = text
+    const resolvedMentions: string[] = []
+    if (options?.mentions?.length) {
+      for (const rawJid of options.mentions) {
+        let finalJid = rawJid
+        if (rawJid.endsWith('@lid') && typeof getPNForLID === 'function') {
+          try {
+            const pn = await getPNForLID(rawJid)
+            if (pn) {
+              const oldUser = rawJid.split('@')[0]?.split(':')[0]
+              const newUser = pn.split('@')[0]?.split(':')[0]
+              if (oldUser && newUser && oldUser !== newUser) {
+                normalizedText = normalizedText.replaceAll(`@${oldUser}`, `@${newUser}`)
+              }
+              finalJid = `${newUser}@s.whatsapp.net`
+            }
+          } catch {}
+        }
+        if (!resolvedMentions.includes(finalJid)) resolvedMentions.push(finalJid)
+      }
+    } else if (!options?.mentionAll) {
+      // Auto-attach mentions for any raw @<digits> tag in text when caller omitted options.mentions
+      const matches = [...normalizedText.matchAll(/@(\d{8,16})\b/g)]
+      for (const m of matches) {
+        const digits = m[1]
+        if (!digits) continue
+        let targetJid = digits.length >= 14 ? `${digits}@lid` : `${digits}@s.whatsapp.net`
+        if (typeof getPNForLID === 'function') {
+          try {
+            const pn = await getPNForLID(`${digits}@lid`)
+            if (pn) {
+              const newUser = pn.split('@')[0]?.split(':')[0]
+              if (newUser) {
+                if (newUser !== digits) {
+                  normalizedText = normalizedText.replaceAll(`@${digits}`, `@${newUser}`)
+                }
+                targetJid = `${newUser}@s.whatsapp.net`
+              }
+            }
+          } catch {}
+        }
+        if (!resolvedMentions.includes(targetJid)) resolvedMentions.push(targetJid)
+      }
+    }
+
+    const content = resolvedMentions.length || options?.mentionAll
+      ? {
+          text: normalizedText,
+          ...(resolvedMentions.length ? { mentions: resolvedMentions } : {}),
+          ...(options?.mentionAll ? { mentionAll: true } : {}),
+          linkPreview: null,
+        }
+      : { text: normalizedText, linkPreview: null }
     const result = await withTimeout(socket.sendMessage(remoteJid, content), 20_000, 'framework text response')
     this.lastSentMessageId = result?.key?.id ?? undefined
   }
@@ -756,6 +814,108 @@ export class WhatsAppConnection implements WhatsAppPort, NativeQuickReplyTranspo
     } finally {
       releaseMediaSlot()
     }
+  }
+
+  async sendSoundSticker(
+    remoteJid: string,
+    payload: {
+      readonly sticker: Uint8Array
+      readonly audio: Uint8Array
+      readonly isAnimated: boolean
+      readonly durationSeconds: number
+    },
+  ): Promise<void> {
+    const socket = this.requireSocket()
+    const releaseMediaSlot = await this.sendGate.acquireMediaSlot()
+    try {
+      await this.sendGate.acquireSendPermit()
+      patchSoundStickerProtobuf(proto)
+      const stickerBuffer = Buffer.from(payload.sticker)
+      const audioBuffer = Buffer.from(payload.audio)
+
+      const [preparedSticker, preparedAudio] = await Promise.all([
+        prepareWAMessageMedia(
+          { sticker: stickerBuffer, isAnimated: payload.isAnimated },
+          { upload: socket.waUploadToServer },
+        ),
+        prepareWAMessageMedia(
+          { audio: audioBuffer, mimetype: 'audio/ogg; codecs=opus', ptt: true },
+          { upload: socket.waUploadToServer },
+        ),
+      ])
+
+      if (!preparedSticker.stickerMessage || !preparedAudio.audioMessage) {
+        throw new Error('Gagal menyiapkan media sound sticker')
+      }
+
+      let waveform: Uint8Array | undefined
+      try {
+        waveform = await generateWaveform(audioBuffer)
+      } catch {}
+
+      preparedAudio.audioMessage.seconds = Math.max(1, Math.min(10, Math.round(payload.durationSeconds || 5)))
+      preparedAudio.audioMessage.ptt = true
+      preparedAudio.audioMessage.mimetype = 'audio/ogg; codecs=opus'
+      if (waveform) preparedAudio.audioMessage.waveform = waveform
+
+      preparedSticker.stickerMessage.isAnimated = Boolean(payload.isAnimated)
+      ;(preparedSticker.stickerMessage as Record<string, unknown>).audioMessage = preparedAudio.audioMessage
+
+      const relayPayload = Object.assign(Object.create(preparedSticker), {
+        audioStickerMessage: { message: preparedSticker },
+        messageContextInfo: { messageSecret: generateMessageSecret() },
+      })
+
+      const msgId = await withTimeout(
+        socket.relayMessage(remoteJid, relayPayload as proto.IMessage, {}),
+        120_000,
+        'framework sound sticker response',
+      )
+      this.lastSentMessageId = typeof msgId === 'string' ? msgId : undefined
+    } finally {
+      releaseMediaSlot()
+    }
+  }
+
+  async sendStickerPack(
+    remoteJid: string,
+    payload: {
+      readonly packName: string
+      readonly publisher: string
+      readonly description?: string
+      readonly caption?: string
+      readonly stickerBuffers: readonly Buffer[]
+      readonly stickerAnimatedFlags?: readonly boolean[]
+    },
+  ): Promise<void> {
+    const socket = this.requireSocket()
+    const releaseMediaSlot = await this.sendGate.acquireMediaSlot()
+    try {
+      await this.sendGate.acquireSendPermit()
+      const stickerPackMessage = await buildAndUploadNativeStickerPack(
+        payload,
+        socket.waUploadToServer as never,
+      )
+      const msgId = await withTimeout(
+        socket.relayMessage(remoteJid, { stickerPackMessage } as proto.IMessage, {}),
+        120_000,
+        'framework sticker pack response',
+      )
+      this.lastSentMessageId = typeof msgId === 'string' ? msgId : undefined
+    } finally {
+      releaseMediaSlot()
+    }
+  }
+
+  async updateMemberLabel(groupJid: string, label: string): Promise<void> {
+    const socket = this.requireSocket() as WASocket & {
+      updateMemberLabel?: (jid: string, memberLabel: string) => Promise<string>
+    }
+    if (typeof socket.updateMemberLabel !== 'function') {
+      throw new Error('updateMemberLabel tidak tersedia di transport Baileys ini')
+    }
+    await this.sendGate.acquireSendPermit()
+    await withTimeout(socket.updateMemberLabel(groupJid, label.slice(0, 30)), 25_000, 'update member label')
   }
 
   async sendMediaAlbum(
@@ -1186,7 +1346,18 @@ export class WhatsAppConnection implements WhatsAppPort, NativeQuickReplyTranspo
       }
       childLogger.info({ keyCount: integrity.keyCount }, 'authentication state integrity verified')
       const keys = makeCacheableSignalKeyStore(this.storage.createKeyStore(), childLogger)
+      const FALLBACK_WA_VERSION: [number, number, number] = [2, 3000, 1056665813]
+      let waVersion: [number, number, number] = FALLBACK_WA_VERSION
+      try {
+        const latest = await fetchLatestWaWebVersion({})
+        if (latest?.isLatest && Array.isArray(latest.version) && latest.version.length === 3) {
+          waVersion = latest.version as [number, number, number]
+        }
+      } catch (err) {
+        childLogger.warn({ err, fallback: FALLBACK_WA_VERSION }, 'failed fetching latest WA Web version, using fallback')
+      }
       const socket = makeWASocket({
+        version: waVersion,
         auth: { creds, keys },
         browser: Browsers.ubuntu('Allybot'),
         markOnlineOnConnect: true,

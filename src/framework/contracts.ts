@@ -76,6 +76,7 @@ export interface CoreGroupParticipantUpdate {
 
 export interface WhatsAppSendOptions {
   readonly mentions?: readonly string[]
+  readonly mentionAll?: boolean
 }
 export type WhatsAppMediaSource = 'direct' | 'quoted'
 export interface WhatsAppMediaLimits {
@@ -140,6 +141,21 @@ export interface WhatsAppPort {
   onGroupParticipantUpdate(listener: (event: CoreGroupParticipantUpdate) => Promise<void> | void): () => void
   onConnectionState(listener: (event: CoreConnectionState) => Promise<void> | void): () => void
   sendText(remoteJid: string, text: string, options?: WhatsAppSendOptions): Promise<void>
+  sendSoundSticker?(remoteJid: string, payload: {
+    readonly sticker: Uint8Array
+    readonly audio: Uint8Array
+    readonly isAnimated: boolean
+    readonly durationSeconds: number
+  }): Promise<void>
+  sendStickerPack?(remoteJid: string, payload: {
+    readonly packName: string
+    readonly publisher: string
+    readonly description?: string
+    readonly caption?: string
+    readonly stickerBuffers: readonly Buffer[]
+    readonly stickerAnimatedFlags?: readonly boolean[]
+  }): Promise<void>
+  updateMemberLabel?(groupJid: string, label: string): Promise<void>
   sendNativePoll?(remoteJid: string, options: WhatsAppPollOptions): Promise<void>
   sendNativeQuickReplies?(remoteJid: string, payload: {
     readonly type: 'native_quick_reply'

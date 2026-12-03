@@ -43,6 +43,7 @@ export class GroupModerationSuiteService implements Service {
   private readonly newcomerQuarantine = new Map<string, { joinedAt: number; expiresAt: number }>()
   private readonly detailedSpamBuckets = new Map<string, {
     timestamps: number[]
+    lastMediaTs: number | null
     recentHashes: Array<{ hash: string; ts: number }>
     tier1WarnedAt: number | null
     lastWarnSentAt: number | null
@@ -731,6 +732,7 @@ export class GroupModerationSuiteService implements Service {
       muteDurationMs: 300_000,
     },
     now = Date.now(),
+    isMedia = false,
   ): {
     violated: boolean
     tier: 0 | 1 | 2
@@ -745,6 +747,7 @@ export class GroupModerationSuiteService implements Service {
     if (!b || b.expiresAt <= now) {
       b = {
         timestamps: [],
+        lastMediaTs: null,
         recentHashes: [],
         tier1WarnedAt: null,
         lastWarnSentAt: null,
@@ -758,8 +761,16 @@ export class GroupModerationSuiteService implements Service {
       return { violated: true, tier: 2, shouldWarn: false, reason: 'rate_limit' }
     }
 
+    // Collapse WhatsApp media album bursts (items arriving within 1.5s of previous media = 1 album send)
+    const isAlbumContinuation = isMedia && b.lastMediaTs !== null && now - b.lastMediaTs <= 1_500
+    if (isMedia) {
+      b.lastMediaTs = now
+    }
+
     b.timestamps = b.timestamps.filter((t) => t > now - config.rateWindowMs)
-    b.timestamps.push(now)
+    if (!isAlbumContinuation) {
+      b.timestamps.push(now)
+    }
     const rateExceeded = b.timestamps.length > config.maxMessages
 
     let dupExceeded = false
@@ -794,7 +805,6 @@ export class GroupModerationSuiteService implements Service {
     b.mutedUntil = now + config.muteDurationMs
     b.expiresAt = Math.max(b.expiresAt, b.mutedUntil)
     this.detailedSpamBuckets.set(key, b)
-    this.mute(groupJid, senderJid, 'system', config.muteDurationMs)
     return { violated: true, tier: 2, shouldWarn: false, reason }
   }
 
@@ -802,8 +812,11 @@ export class GroupModerationSuiteService implements Service {
   isSenderAdminCached(groupJid: string, senderJid: string): boolean | undefined {
     const cached = this.groupAdminsCache.get(groupJid)
     if (cached && cached.expiresAt > Date.now()) {
-      const clean = senderJid.split('@')[0].split(':')[0].replace(/[^0-9]/g, '')
-      return cached.adminJids.has(clean)
+      const aliases = this.resolveAliases(senderJid)
+      return aliases.some((alias) => {
+        const clean = alias.split('@')[0].split(':')[0].replace(/[^0-9]/g, '')
+        return Boolean(clean && cached.adminJids.has(clean))
+      })
     }
     return undefined
   }
@@ -811,8 +824,10 @@ export class GroupModerationSuiteService implements Service {
   cacheGroupAdmins(groupJid: string, adminJids: readonly string[], ttlMs = 15 * 60 * 1000): void {
     const set = new Set<string>()
     for (const jid of adminJids) {
-      const clean = jid.split('@')[0].split(':')[0].replace(/[^0-9]/g, '')
-      if (clean) set.add(clean)
+      for (const alias of this.resolveAliases(jid)) {
+        const clean = alias.split('@')[0].split(':')[0].replace(/[^0-9]/g, '')
+        if (clean) set.add(clean)
+      }
     }
     this.groupAdminsCache.set(groupJid, { adminJids: set, expiresAt: Date.now() + ttlMs })
   }

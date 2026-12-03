@@ -39,11 +39,9 @@ export function sanitizeMenfessText(raw: string): string {
 export function formatRecipientNotice(threadId: string, text?: string): string {
   return [
     '💌 *Pesan Rahasia Diterima (Menfess)*',
-    '─꯭──꯭──    .  .  .    ▭▬▭▬▭',
     `ID Percakapan: \`#${threadId}\``,
     ...(text ? ['', `"${text}"`] : []),
     '',
-    '━━━━━━━━━━━━━━━━━━━━',
     '💡 *Instruksi Balas:*',
     '↳ Balas langsung (teks, foto, video, suara/VN, stiker, dokumen) di chat ini.',
     '↳ Ketik `!stopmenfess` untuk mengakhiri sesi untuk kedua belah pihak.',
@@ -248,7 +246,6 @@ export function createMenfessPlugin(
 
             const lines = [
               '💌 *Layanan Menfess Anonim (Allybot)*',
-              '─꯭──꯭──    .  .  .    ▭▬▭▬▭',
               'Kirim pesan rahasia ke nomor WhatsApp siapapun tanpa membocorkan identitasmu.',
               '',
               `*Status Sesi Kamu:* ${
@@ -264,14 +261,14 @@ export function createMenfessPlugin(
               `↳ Contoh: \`${commandContext.prefix}menfess 08123456789 Halo, semangat ya harimu!\``,
               '',
               '*Fitur & Keamanan:*',
-              '⡇╌ *Zero-Knowledge:* Nomor tidak disimpan dalam teks biasa (AES-GCM + HMAC).',
-              '⡇╌ *Dukungan Media Penuh:* Kirim teks, gambar/foto, video, audio/VN, stiker, hingga dokumen.',
-              '⡇╌ *Privasi Foto:* EXIF GPS/metadata foto otomatis dilucuti.',
-              '⡇╌ *Sticky Session:* Balas langsung chat tanpa perintah khusus selama 24 jam.',
-              '⡇╌ Ketik `!stopmenfess` untuk mengakhiri sesi obrolan (satu pihak berhenti, sesi selesai sepenuhnya).',
-              '⡇╌ Ketik `!blockmenfess` jika kamu menerima pesan spam/gangguan.',
-              '⡇╌ Ketik `!offmenfess` untuk menonaktifkan penerimaan pesan menfess dari siapapun (Do Not Disturb).',
-              '⡇╌ Ketik `!onmenfess` untuk mengaktifkan kembali penerimaan pesan menfess.',
+              '• *Zero-Knowledge:* Nomor tidak disimpan dalam teks biasa (AES-GCM + HMAC).',
+              '• *Dukungan Media Penuh:* Kirim teks, gambar/foto, video, audio/VN, stiker, hingga dokumen.',
+              '• *Privasi Foto:* EXIF GPS/metadata foto otomatis dilucuti.',
+              '• *Sticky Session:* Balas langsung chat tanpa perintah khusus selama 24 jam.',
+              '• Ketik `!stopmenfess` untuk mengakhiri sesi obrolan (satu pihak berhenti, sesi selesai sepenuhnya).',
+              '• Ketik `!blockmenfess` jika kamu menerima pesan spam/gangguan.',
+              '• Ketik `!offmenfess` untuk menonaktifkan penerimaan pesan menfess dari siapapun (Do Not Disturb).',
+              '• Ketik `!onmenfess` untuk mengaktifkan kembali penerimaan pesan menfess.',
             ]
 
             await commandContext.reply(lines.join('\n'))
@@ -390,7 +387,6 @@ export function createMenfessPlugin(
             // 7. Success confirmation to sender
             const confirmationLines = [
               '✅ *Menfess Berhasil Terkirim!*',
-              '─꯭──꯭──    .  .  .    ▭▬▭▬▭',
               `ID Percakapan: \`#${thread.threadId}\``,
               `Sisa Kuota Harian: *${result.remainingDailyQuota !== undefined && result.remainingDailyQuota >= 999999 ? 'Unlimited' : `${result.remainingDailyQuota ?? 0} sesi`}*`,
               '',
@@ -510,7 +506,6 @@ export function createMenfessPlugin(
 
           const lines = [
             '🔕 *Penerimaan Menfess Dinonaktifkan (DND)*',
-            '─꯭──꯭──    .  .  .    ▭▬▭▬▭',
             'Kamu tidak akan menerima pesan anonim dari siapapun.',
             'Pengirim yang mencoba mengirim Menfess ke nomormu akan otomatis ditolak oleh sistem tanpa mengganggumu.',
             '',
@@ -553,7 +548,6 @@ export function createMenfessPlugin(
 
           const lines = [
             '🔔 *Penerimaan Menfess Diaktifkan*',
-            '─꯭──꯭──    .  .  .    ▭▬▭▬▭',
             'Kamu sekarang dapat kembali menerima pesan anonim (Menfess) dari pengguna lain.',
             '',
             '💡 Ketik `!offmenfess` jika suatu saat ingin menolak pesan anonim lagi.',
@@ -586,7 +580,6 @@ export function createMenfessPlugin(
             await commandContext.reply(
               [
                 '⚙️ *Format Pengaturan Kuota Menfess (Owner Only)*',
-                '─꯭──꯭──    .  .  .    ▭▬▭▬▭',
                 `• *Atur kuota:* \`${commandContext.prefix}setmenfess <@user|nomor> <jumlah>\``,
                 `• *Tambah kuota:* \`${commandContext.prefix}setmenfess <@user|nomor> +<jumlah>\``,
                 `• *Tanpa batas:* \`${commandContext.prefix}setmenfess <@user|nomor> unlimited\``,
@@ -618,7 +611,6 @@ export function createMenfessPlugin(
 
             const lines = [
               '📊 *Informasi Kuota Menfess Pengguna*',
-              '─꯭──꯭──    .  .  .    ▭▬▭▬▭',
               `• *Pengguna:* @${cleanPhone}`,
               `• *Tipe Kuota:* ${quotaInfo.isCustom ? '⭐ Kustom (Owner Set)' : 'Standar'}`,
               `• *Limit Harian:* *${limitStr}*`,

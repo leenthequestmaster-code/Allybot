@@ -10,11 +10,14 @@ import type { Logger } from 'pino'
 import type { Service, ServiceContext, WhatsAppPort } from '../framework/contracts.js'
 import { formatWibDateTime } from './natural-time.js'
 
+export type ReminderKind = 'reminder' | 'scheduled_message'
+
 export interface UserReminder {
   readonly id: string
   readonly userJid: string
   readonly targetJid: string
   readonly reminderText: string
+  readonly kind: ReminderKind
   readonly dueAt: number
   readonly createdAt: number
   readonly status: 'pending' | 'delivered' | 'cancelled'
@@ -65,6 +68,7 @@ export class ReminderService implements Service {
         user_jid TEXT NOT NULL,
         target_jid TEXT NOT NULL,
         reminder_text TEXT NOT NULL,
+        kind TEXT NOT NULL DEFAULT 'reminder',
         due_at INTEGER NOT NULL,
         created_at INTEGER NOT NULL,
         status TEXT NOT NULL DEFAULT 'pending'
@@ -72,6 +76,10 @@ export class ReminderService implements Service {
       CREATE INDEX IF NOT EXISTS idx_user_reminders_status_due ON user_reminders(status, due_at);
       CREATE INDEX IF NOT EXISTS idx_user_reminders_user_status ON user_reminders(user_jid, status);
     `)
+    const cols = this.db.prepare('PRAGMA table_info(user_reminders)').all() as Array<{ name: string }>
+    if (!cols.some((c) => c.name === 'kind')) {
+      this.db.exec("ALTER TABLE user_reminders ADD COLUMN kind TEXT NOT NULL DEFAULT 'reminder'")
+    }
   }
 
   createReminder(
@@ -79,37 +87,48 @@ export class ReminderService implements Service {
     targetJid: string,
     reminderText: string,
     dueAt: number,
+    kind: ReminderKind = 'reminder',
   ): UserReminder {
     if (!this.db) throw new Error('ReminderService database is not initialized')
-    const id = `rem_${randomUUID().slice(0, 8)}`
+    const id = `${kind === 'scheduled_message' ? 'sch' : 'rem'}_${randomUUID().slice(0, 8)}`
     const createdAt = Date.now()
     const stmt = this.db.prepare(`
-      INSERT INTO user_reminders (id, user_jid, target_jid, reminder_text, due_at, created_at, status)
-      VALUES (?, ?, ?, ?, ?, ?, 'pending')
+      INSERT INTO user_reminders (id, user_jid, target_jid, reminder_text, kind, due_at, created_at, status)
+      VALUES (?, ?, ?, ?, ?, ?, ?, 'pending')
     `)
-    stmt.run(id, userJid, targetJid, reminderText.trim(), dueAt, createdAt)
+    stmt.run(id, userJid, targetJid, reminderText.trim(), kind, dueAt, createdAt)
     return {
       id,
       userJid,
       targetJid,
       reminderText: reminderText.trim(),
+      kind,
       dueAt,
       createdAt,
       status: 'pending',
     }
   }
 
-  listPending(userJid: string): readonly UserReminder[] {
+  listPending(userJid: string, kind?: ReminderKind): readonly UserReminder[] {
     if (!this.db) return []
-    const stmt = this.db.prepare(`
-      SELECT id, user_jid as userJid, target_jid as targetJid, reminder_text as reminderText,
-             due_at as dueAt, created_at as createdAt, status
-      FROM user_reminders
-      WHERE user_jid = ? AND status = 'pending'
-      ORDER BY due_at ASC
-      LIMIT 20
-    `)
-    return stmt.all(userJid) as UserReminder[]
+    const stmt = kind
+      ? this.db.prepare(`
+          SELECT id, user_jid as userJid, target_jid as targetJid, reminder_text as reminderText,
+                 kind, due_at as dueAt, created_at as createdAt, status
+          FROM user_reminders
+          WHERE user_jid = ? AND kind = ? AND status = 'pending'
+          ORDER BY due_at ASC
+          LIMIT 20
+        `)
+      : this.db.prepare(`
+          SELECT id, user_jid as userJid, target_jid as targetJid, reminder_text as reminderText,
+                 kind, due_at as dueAt, created_at as createdAt, status
+          FROM user_reminders
+          WHERE user_jid = ? AND status = 'pending'
+          ORDER BY due_at ASC
+          LIMIT 20
+        `)
+    return (kind ? stmt.all(userJid, kind) : stmt.all(userJid)) as UserReminder[]
   }
 
   cancelReminder(id: string, userJid: string): boolean {
@@ -139,7 +158,7 @@ export class ReminderService implements Service {
       const now = Date.now()
       const stmt = this.db.prepare(`
         SELECT id, user_jid as userJid, target_jid as targetJid, reminder_text as reminderText,
-               due_at as dueAt, created_at as createdAt, status
+               kind, due_at as dueAt, created_at as createdAt, status
         FROM user_reminders
         WHERE status = 'pending' AND due_at <= ?
         ORDER BY due_at ASC
@@ -149,20 +168,24 @@ export class ReminderService implements Service {
 
       for (const item of dueList) {
         try {
-          const userTag = `@${item.userJid.split('@')[0]}`
-          const createdStr = formatWibDateTime(new Date(item.createdAt))
-          const message = [
-            `⏰ *PENGINGAT WAKTU TIBA!*`,
-            ``,
-            `Halo ${userTag}, ini pengingat yang kamu atur:`,
-            `> "${item.reminderText}"`,
-            ``,
-            `_Diatur pada: ${createdStr}_`,
-          ].join('\n')
+          if (item.kind === 'scheduled_message') {
+            await this.whatsapp.sendText(item.targetJid, item.reminderText)
+          } else {
+            const userTag = `@${item.userJid.split('@')[0]}`
+            const createdStr = formatWibDateTime(new Date(item.createdAt))
+            const message = [
+              `⏰ *PENGINGAT WAKTU TIBA!*`,
+              ``,
+              `Halo ${userTag}, ini pengingat yang kamu atur:`,
+              `> "${item.reminderText}"`,
+              ``,
+              `_Diatur pada: ${createdStr}_`,
+            ].join('\n')
 
-          await this.whatsapp.sendText(item.targetJid, message, {
-            mentions: [item.userJid],
-          })
+            await this.whatsapp.sendText(item.targetJid, message, {
+              mentions: [item.userJid],
+            })
+          }
 
           const updateStmt = this.db.prepare(`
             UPDATE user_reminders SET status = 'delivered' WHERE id = ?

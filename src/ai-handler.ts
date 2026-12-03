@@ -17,10 +17,10 @@ import { buildPersonaSystemPrompt, DEFAULT_ALLY_PERSONA } from './services/ai-pe
 export const AI_BASE_URL = 'https://api.openai.com/v1'
 export const PRIMARY_MODEL = 'gemini-3.5-flash-lite'
 export const FALLBACK_MODEL = 'gemini-3.8-flash'
-export const MAX_AI_INPUT_LENGTH = 1_200
-export const MAX_AI_OUTPUT_LENGTH = 2_000
+export const MAX_AI_INPUT_LENGTH = 8_000
+export const MAX_AI_OUTPUT_LENGTH = 6_000
 export const MAX_AI_CONTEXT_TOKENS = 800_000
-export const DEFAULT_MAX_OUTPUT_TOKENS = 1_000
+export const DEFAULT_MAX_OUTPUT_TOKENS = 2_500
 export const AI_REQUEST_TIMEOUT_MS = 25_000
 
 export const AI_SYSTEM_PROMPT = [
@@ -148,6 +148,12 @@ export function createAiHandler(options: AiHandlerOptions = {}): (message: strin
   const fallbackModel = configuredFallback?.trim() || primaryModel
   const transport = options.transport
     ?? (apiKey ? createOpenAiCompatibleTransport({ apiKey, baseUrl: options.baseUrl, systemPrompt: options.systemPrompt }) : undefined)
+  const fallbackKey = (process.env.AI_FALLBACK_API_KEY ?? '').trim() || apiKey
+  const fallbackBaseUrl = (process.env.AI_FALLBACK_BASE_URL ?? '').trim() || options.baseUrl
+  const fallbackTransport = options.transport
+    ?? (fallbackKey && (fallbackBaseUrl !== options.baseUrl || fallbackKey !== apiKey)
+      ? createOpenAiCompatibleTransport({ apiKey: fallbackKey, baseUrl: fallbackBaseUrl, systemPrompt: options.systemPrompt })
+      : transport)
   const fallbackEnabled = options.fallbackEnabled ?? false
   const maxInputLength = options.maxInputLength ?? MAX_AI_INPUT_LENGTH
   const preserveNewlines = options.preserveNewlines ?? false
@@ -181,7 +187,7 @@ export function createAiHandler(options: AiHandlerOptions = {}): (message: strin
     if (!fallbackEnabled) throw new AiHandlerError('provider_unavailable', 'AI provider tidak tersedia.')
 
     try {
-      const fallback = boundedOutput((await transport({ model: fallbackModel, userMessage: input, ...extraPayload })).content ?? '')
+      const fallback = boundedOutput((await fallbackTransport!({ model: fallbackModel, userMessage: input, ...extraPayload })).content ?? '')
       if (fallback) return fallback
       throw new Error('EmptyProviderResponse')
     } catch (fallbackError) {

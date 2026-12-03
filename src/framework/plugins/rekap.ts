@@ -110,7 +110,7 @@ export function createRekapPlugin(whatsapp: any, options: RekapPluginOptions = {
             const summary = await aiHandler(prompt)
 
             const formatted = [
-              '𓏼 *`𝐀𝐥𝐥𝘆𝗯𝗼𝘁 𝐑𝗲𝗸𝗮𝗽`*',
+              '*Allybot Rekap*',
               '────────────────────────',
               `• Periode    : ${messages.length} pesan (${firstTime} - ${lastTime} WIB)`,
               `• Partisipan : ${participants.length} anggota (${participants.slice(0, 4).join(', ')}${participants.length > 4 ? '...' : ''})`,

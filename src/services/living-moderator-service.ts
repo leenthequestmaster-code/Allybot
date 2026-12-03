@@ -48,6 +48,7 @@ export interface LivingModeratorResult {
   readonly executedActions: readonly string[]
   readonly replyText: string
   readonly reason: string
+  readonly mentions?: readonly string[]
 }
 
 export interface TranscriptMessageRecord {
@@ -75,6 +76,10 @@ export interface LivingModeratorOptions {
   readonly baseUrl?: string
   readonly apiKey?: string
   readonly modelId?: string
+  readonly fallbackModelId?: string
+  readonly fallbackBaseUrl?: string
+  readonly fallbackApiKey?: string
+  readonly fallbackEnabled?: boolean
   readonly knowledgePath?: string
   readonly logger?: Logger
   readonly clock?: () => number
@@ -106,7 +111,7 @@ const VerdictSchema = z.object({
 })
 
 const REPORT_INTENT_REGEX =
-  /\b(?:spam(?:mer)?|nyepam|flood|rusuh|toxic|toksik|nge-?toxic|ngatain|ngata-?ngatain|maki(?:-?maki)?|hina|menghina|sara|rasis|ragebait|provokasi|manas(?:-?manasin)?|adu\s*domba|berantem|gelut|ribut|promosi(?:in)?|jualan|iklan|scam|phishing|poaching|bajak\s*member|nsfw|gore|porno|bokep|18\+|jomok|doxx?(?:ing)?|sebar\s*(?:data|nomor|foto)|self[-\s]?harm|bunuh\s*diri|trauma\s*dump|debat\s*panas|vn\s*beruntun|spam\s*tag|playing\s*victim|lapor(?:in|kan)?|melanggar|langgar\s*(?:aturan|pasal)|uu\s*ooc|tindak|kasih\s*warn|mute\s*(?:dia|aja|orang)|tolong\s*cek\s*(?:chat|atas|grup|ooc))\b/i
+  /\b(?:spam(?:mer)?|nyepam|flood|rusuh|ngerusuh|kerusuhan|onarnya?|toxic|toksik|nge-?toxic|ngatain|ngata-?ngatain|maki(?:-?maki)?|hina|menghina|sara|rasis|ragebait|provokasi|manas(?:-?manasin)?|adu\s*domba|berantem|gelut|ribut|promosi(?:in)?|jualan|iklan|scam|phishing|poaching|bajak\s*member|nsfw|gore|porno|bokep|18\+|jomok|doxx?(?:ing)?|sebar\s*(?:data|nomor|foto)|self[-\s]?harm|bunuh\s*diri|trauma\s*dump|debat\s*panas|vn\s*beruntun|spam\s*tag|playing\s*victim|lapor(?:in|kan)?|melanggar|langgar\s*(?:aturan|pasal)|uu\s*ooc|tindak(?:\s*lanjuti)?|sanksi|hukum|kasih\s*warn|nge-?mute|mute\s*(?:dia|aja|orang|pelaku|itu)?|tolong\s*cek\s*(?:chat|atas|grup|ooc|history|riwayat|log))\b/i
 
 const OFF_GROUP_HINT_REGEX =
   /\b(?:pc|dm|japri|pribadi|status\s*wa|bio\s*wa|screenshot|ss|plagiat|clone\s*account|akun\s*palsu|sider|bocorin|bocor\s*ss)\b/i
@@ -147,6 +152,10 @@ export class LivingModeratorService implements Service {
   private readonly baseUrl: string
   private readonly apiKey: string
   private readonly modelId: string
+  private readonly fallbackModelId: string
+  private readonly fallbackBaseUrl: string
+  private readonly fallbackApiKey: string
+  private readonly fallbackEnabled: boolean
   private readonly knowledgePath: string
   private readonly clock: () => number
   private readonly verdictEvaluator?: ModerationVerdictEvaluator
@@ -163,6 +172,10 @@ export class LivingModeratorService implements Service {
     this.baseUrl = options.baseUrl ?? process.env.AI_BASE_URL ?? 'http://127.0.0.1:20128/v1'
     this.apiKey = options.apiKey ?? process.env.AI_API_KEY ?? ''
     this.modelId = options.modelId ?? process.env.AI_MODEL ?? AGENT_PRIMARY_MODEL
+    this.fallbackModelId = (options.fallbackModelId ?? process.env.AI_FALLBACK_MODEL ?? '').trim()
+    this.fallbackBaseUrl = (options.fallbackBaseUrl ?? process.env.AI_FALLBACK_BASE_URL ?? '').trim() || this.baseUrl
+    this.fallbackApiKey = (options.fallbackApiKey ?? process.env.AI_FALLBACK_API_KEY ?? '').trim() || this.apiKey
+    this.fallbackEnabled = options.fallbackEnabled ?? process.env.AI_FALLBACK_ENABLED === 'true'
     this.knowledgePath = options.knowledgePath ?? join(process.cwd(), 'knowledge', 'ooc-rules-sop.md')
     this.logger = options.logger
     this.clock = options.clock ?? (() => Date.now())
@@ -486,46 +499,70 @@ export class LivingModeratorService implements Service {
       .filter(Boolean)
       .join('\n')
 
-    const res = streamText({
-      model: provider(this.modelId),
-      system:
-        'Kamu Chlona, Living Moderator OOC Allyssea. Nilai laporan secara objektif berdasarkan bukti eksak messageId & JID serta buku SOP. Wajib panggil submit_verdict.',
-      prompt,
-      tools: {
-        fetch_older_chat: tool({
-          description: 'Gali arsip chat grup lebih lama sebelum timestamp paling awal jika pelapor merujuk kejadian lama yang belum muncul di 180 pesan terakhir.',
-          inputSchema: z.object({
-            beforeTimestampMs: z.number().int().positive(),
-            limit: z.number().int().min(20).max(200).default(120),
-          }),
-          execute: async ({ beforeTimestampMs, limit }) => {
-            const older = await params.fetchOlderChat(beforeTimestampMs, limit)
-            return {
-              count: older.length,
-              transcript: this.formatTranscriptBlock(older),
-            }
-          },
-        }),
-        submit_verdict: tool({
-          description: 'Kirim keputusan verifikasi moderasi final.',
-          inputSchema: VerdictSchema,
-          execute: async (input) => {
-            capturedVerdict = input
-            return { recorded: true }
-          },
-        }),
-      },
-      toolChoice: 'required',
-      stopWhen: [stepCountIs(4), hasToolCall('submit_verdict')],
-      abortSignal: AbortSignal.timeout(MODERATION_TIMEOUT_MS),
+    const fallbackProvider = createOpenAICompatible({
+      name: 'nine-router-fallback',
+      baseURL: this.fallbackBaseUrl,
+      apiKey: this.fallbackApiKey,
     })
 
-    const steps = await res.steps
-    if (!capturedVerdict) {
-      const tc = steps.flatMap((s) => s.toolCalls || []).find((c) => c.toolName === 'submit_verdict')
-      if (tc && 'input' in tc) {
-        const parsed = VerdictSchema.safeParse(tc.input)
-        if (parsed.success) capturedVerdict = parsed.data
+    const runVerdictWithModel = async (targetModelId: string, useFallbackProvider = false) => {
+      capturedVerdict = null
+      const activeProvider = useFallbackProvider ? fallbackProvider : provider
+      const res = streamText({
+        model: activeProvider(targetModelId),
+        system:
+          'Kamu Chlona, Living Moderator OOC Allyssea. Nilai laporan secara objektif berdasarkan bukti eksak messageId & JID serta buku SOP. Wajib panggil submit_verdict.',
+        prompt,
+        tools: {
+          fetch_older_chat: tool({
+            description: 'Gali arsip chat grup lebih lama sebelum timestamp paling awal jika pelapor merujuk kejadian lama yang belum muncul di 180 pesan terakhir.',
+            inputSchema: z.object({
+              beforeTimestampMs: z.number().int().positive(),
+              limit: z.number().int().min(20).max(200).default(120),
+            }),
+            execute: async ({ beforeTimestampMs, limit }) => {
+              const older = await params.fetchOlderChat(beforeTimestampMs, limit)
+              return {
+                count: older.length,
+                transcript: this.formatTranscriptBlock(older),
+              }
+            },
+          }),
+          submit_verdict: tool({
+            description: 'Kirim keputusan verifikasi moderasi final.',
+            inputSchema: VerdictSchema,
+            execute: async (input) => {
+              capturedVerdict = input
+              return { recorded: true }
+            },
+          }),
+        },
+        toolChoice: 'required',
+        stopWhen: [stepCountIs(4), hasToolCall('submit_verdict')],
+        abortSignal: AbortSignal.timeout(MODERATION_TIMEOUT_MS),
+      })
+
+      const steps = await res.steps
+      if (!capturedVerdict) {
+        const tc = steps.flatMap((s) => s.toolCalls || []).find((c) => c.toolName === 'submit_verdict')
+        if (tc && 'input' in tc) {
+          const parsed = VerdictSchema.safeParse(tc.input)
+          if (parsed.success) capturedVerdict = parsed.data
+        }
+      }
+    }
+
+    try {
+      await runVerdictWithModel(this.modelId)
+      if (!capturedVerdict && this.fallbackEnabled && this.fallbackModelId && this.fallbackModelId !== this.modelId) {
+        throw new Error('EmptyModerationVerdict')
+      }
+    } catch (primaryErr) {
+      if (this.fallbackEnabled && this.fallbackModelId && this.fallbackModelId !== this.modelId) {
+        this.logger?.warn({ primaryModel: this.modelId, fallbackModel: this.fallbackModelId, err: primaryErr }, 'LivingModeratorService primary model failed; falling back')
+        await runVerdictWithModel(this.fallbackModelId, true)
+      } else {
+        throw primaryErr
       }
     }
 
@@ -818,7 +855,11 @@ export class LivingModeratorService implements Service {
           )
           executedActions.push(`case:${f.sopId}:${f.targetBare}`)
 
-          if (f.sopId === 'SOP-02' && prevCount >= 1 && suiteSvc) {
+          if (
+            suiteSvc &&
+            ((f.sopId === 'SOP-02' && (prevCount >= 1 || f.verifiedMessageIds.length >= 3)) ||
+              (f.sopId === 'SOP-01' && (prevCount >= 1 || f.verifiedMessageIds.length >= 3)))
+          ) {
             suiteSvc.mute(targetGroupJid, safeTargetJid, actorJid, MUTE_REPEAT_SOP02_MS)
             executedActions.push(`mute:10m:${f.targetBare}`)
           }
@@ -860,11 +901,25 @@ export class LivingModeratorService implements Service {
 
     await Promise.all(parallelOps)
 
+    const targetMentions = [...new Set(validAppliedFindings.map((f) =>
+      f.rawTargetJid.includes('@') ? f.rawTargetJid : `${f.targetBare}@s.whatsapp.net`,
+    ))]
+    const mentionLine = targetMentions
+      .map((jid) => `@${jid.split('@')[0]}`)
+      .join(' ')
+    const baseReply = verdict.publicReply.trim()
+    const replyWithMention =
+      targetMentions.length > 0 && !targetMentions.some((jid) => baseReply.includes(`@${jid.split('@')[0]}`))
+        ? `${mentionLine} ${baseReply}`.trim()
+        : baseReply
+
     // If reported via DM/PC, send neutral SOP action notice to OOC group & confirm to reporter privately
     if (!isGroup) {
-      const groupNotice = verdict.publicReply || `🛡️ Tindakan moderasi otomatis dijalankan berdasarkan aturan UU OOC (${validAppliedFindings.map((f) => f.sopId).join(', ')}).`
+      const groupNotice = replyWithMention || `🛡️ Tindakan moderasi otomatis dijalankan berdasarkan aturan UU OOC (${validAppliedFindings.map((f) => f.sopId).join(', ')}).`
       try {
-        await whatsapp.sendText(targetGroupJid, groupNotice)
+        await whatsapp.sendText(targetGroupJid, groupNotice, {
+          ...(targetMentions.length > 0 ? { mentions: targetMentions } : {}),
+        })
       } catch {}
       return {
         handled: true,
@@ -879,8 +934,9 @@ export class LivingModeratorService implements Service {
       handled: true,
       valid: true,
       executedActions,
-      replyText: verdict.publicReply,
+      replyText: replyWithMention,
       reason: 'executed_sop',
+      mentions: targetMentions,
     }
   }
 }

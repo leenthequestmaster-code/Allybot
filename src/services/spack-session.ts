@@ -3,8 +3,22 @@
  * Collects multiple images in memory and builds .wastickers packs without Python or disk I/O.
  */
 
+import { execFile } from 'node:child_process'
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { promisify } from 'node:util'
 import { deflateRawSync } from 'node:zlib'
 import sharp from 'sharp'
+
+const execFileAsync = promisify(execFile)
+
+export type SpackItemKind = 'image' | 'sticker' | 'video'
+
+export interface SpackSessionItem {
+  readonly buffer: Buffer
+  readonly kind: SpackItemKind
+}
 
 export interface SpackSession {
   readonly id: string
@@ -14,6 +28,7 @@ export interface SpackSession {
   readonly createdAt: number
   lastActivityAt: number
   readonly images: Buffer[]
+  readonly items: SpackSessionItem[]
 }
 
 const SESSION_TTL_MS = 10 * 60 * 1000 // 10 minutes
@@ -134,6 +149,44 @@ async function toStaticWebpUnder100Kb(imageBuffer: Buffer): Promise<Buffer> {
   return buf
 }
 
+function isAnimatedWebpBuffer(buf: Buffer): boolean {
+  return buf.includes(Buffer.from('ANIM'))
+}
+
+async function videoToAnimatedWebpUnder500Kb(videoBuffer: Buffer): Promise<Buffer> {
+  const workDir = await mkdtemp(join(tmpdir(), 'allybot-spack-vid-'))
+  try {
+    const inPath = join(workDir, 'in.mp4')
+    const outPath = join(workDir, 'out.webp')
+    await writeFile(inPath, videoBuffer)
+    let latest: Buffer | undefined
+    for (const preset of [
+      { fps: 10, quality: 55, sec: 6 },
+      { fps: 8, quality: 40, sec: 5 },
+      { fps: 7, quality: 28, sec: 4 },
+    ]) {
+      await execFileAsync(
+        'ffmpeg',
+        [
+          '-hide_banner', '-y', '-i', inPath,
+          '-t', String(preset.sec), '-an',
+          '-vf', `fps=${preset.fps},scale=512:512:force_original_aspect_ratio=decrease,pad=512:512:(ow-iw)/2:(oh-ih)/2:color=0x00000000,format=rgba`,
+          '-c:v', 'libwebp_anim', '-loop', '0', '-preset', 'default', '-q:v', String(preset.quality),
+          outPath,
+        ],
+        { timeout: 25_000, maxBuffer: 4 * 1024 * 1024 },
+      )
+      const buf = await readFile(outPath)
+      latest = buf
+      if (buf.length <= 500 * 1024) return buf
+    }
+    if (!latest) throw new Error('Gagal konversi video ke webp animasi')
+    return latest
+  } finally {
+    await rm(workDir, { recursive: true, force: true }).catch(() => {})
+  }
+}
+
 export function startSpackSession(remoteJid: string, actorJid: string, packName: string): SpackSession {
   const session: SpackSession = {
     id: `${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
@@ -143,6 +196,7 @@ export function startSpackSession(remoteJid: string, actorJid: string, packName:
     createdAt: Date.now(),
     lastActivityAt: Date.now(),
     images: [],
+    items: [],
   }
   _sessions.set(remoteJid, session)
   return session
@@ -161,6 +215,7 @@ export function getSpackSession(remoteJid: string): SpackSession | null {
 export async function addImageToSpack(
   remoteJid: string,
   imageBuffer: Buffer,
+  kind: SpackItemKind = 'image',
 ): Promise<{ count: number; max: number } | { error: string }> {
   const session = getSpackSession(remoteJid)
   if (!session) return { error: 'no_session' }
@@ -169,7 +224,9 @@ export async function addImageToSpack(
     return { error: 'full' }
   }
 
-  session.images.push(Buffer.from(imageBuffer))
+  const copy = Buffer.from(imageBuffer)
+  session.images.push(copy)
+  session.items.push({ buffer: copy, kind })
   session.lastActivityAt = Date.now()
   return { count: session.images.length, max: MAX_STICKERS }
 }
@@ -181,6 +238,7 @@ export async function finishSpackSession(
       packName: string
       wastickersBuffer: Buffer
       stickerBuffers: Buffer[]
+      stickerAnimatedFlags: boolean[]
       count: number
     }
   | { error: string }
@@ -192,11 +250,26 @@ export async function finishSpackSession(
     return { error: `too_few:${session.images.length}:${MIN_STICKERS}` }
   }
 
-  // Convert all images in parallel using sharp in-memory
-  const settled = await Promise.allSettled(session.images.map((buf) => toStaticWebpUnder100Kb(buf)))
-  const stickerBuffers = settled
-    .filter((r): r is PromiseFulfilledResult<Buffer> => r.status === 'fulfilled')
+  const sourceItems: SpackSessionItem[] = session.items.length > 0
+    ? session.items
+    : session.images.map((buffer) => ({ buffer, kind: 'image' as const }))
+
+  const settled = await Promise.allSettled(
+    sourceItems.map(async (item): Promise<{ buffer: Buffer; isAnimated: boolean }> => {
+      if (item.kind === 'video') {
+        return { buffer: await videoToAnimatedWebpUnder500Kb(item.buffer), isAnimated: true }
+      }
+      if (item.kind === 'sticker' && isAnimatedWebpBuffer(item.buffer) && item.buffer.length <= 500 * 1024) {
+        return { buffer: item.buffer, isAnimated: true }
+      }
+      return { buffer: await toStaticWebpUnder100Kb(item.buffer), isAnimated: false }
+    }),
+  )
+  const converted = settled
+    .filter((r): r is PromiseFulfilledResult<{ buffer: Buffer; isAnimated: boolean }> => r.status === 'fulfilled')
     .map((r) => r.value)
+  const stickerBuffers = converted.map((c) => c.buffer)
+  const stickerAnimatedFlags = converted.map((c) => c.isAnimated)
 
   if (stickerBuffers.length === 0) {
     _sessions.delete(remoteJid)
@@ -248,6 +321,7 @@ export async function finishSpackSession(
     packName: session.packName,
     wastickersBuffer,
     stickerBuffers,
+    stickerAnimatedFlags,
     count: stickerBuffers.length,
   }
 }

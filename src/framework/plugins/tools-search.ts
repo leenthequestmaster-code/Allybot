@@ -614,14 +614,10 @@ export function createToolsSearchPlugin(deps: ToolsSearchDependencies = {}): Plu
           }
 
           await commandContext.reply([
-            '𓏼 *`𝐆𝗼𝗼𝗴𝗹𝗲 𝐒𝗲𝗮𝗿𝗰𝗵 (𝐀𝐈 𝐀𝗻𝘀𝘄𝗲𝗿)`*',
-            '─꯭──꯭──    .  .  .    ▭▬▭▬▭',
-            `⡇╌ *Query* : ${query}`,
-            '─͜──͜──͜─  · • ·  ─͜──͜──͜─',
+            '*Google Search (AI Answer)*',
+            `• *Query* : ${query}`,
             aiAnswer,
-            '─͜──͜──͜─  · • ·  ─͜──͜──͜─',
             `🔗 Sumber: ${sourceUrl}`,
-            '━━━━━━━━━━━━━━━━━━━━',
             '*© Allyssea Roleplay Community*',
           ].join('\n'))
         } catch (error) {
@@ -647,7 +643,6 @@ export function createToolsSearchPlugin(deps: ToolsSearchDependencies = {}): Plu
         }
         try {
           const res = await fetch(`https://commons.wikimedia.org/w/api.php?action=query&generator=search&gsrsearch=${encodeURIComponent(query)}&gsrnamespace=6&prop=imageinfo&iiprop=url&format=json`, {
-            headers: { 'User-Agent': 'Allybot/1.0 (https://allyssea.id)' },
             signal: AbortSignal.timeout(10_000),
           })
           const data = (await res.json()) as any
@@ -697,12 +692,9 @@ export function createToolsSearchPlugin(deps: ToolsSearchDependencies = {}): Plu
             const suggestions = (searchData[1] as string[]) || []
             if (suggestions.length > 0) {
               await commandContext.reply([
-                '𓏼 *`𝐖𝗶𝗸𝗶𝗽𝗲𝗱𝗶𝗮 𝐒𝘂𝗺𝗺𝗮𝗿𝘆`*',
-                '─꯭──꯭──    .  .  .    ▭▬▭▬▭',
+                '*Wikipedia Summary*',
                 'Topik itu belum pas nih. Mungkin maksud kamu:',
-                '─͜──͜──͜─  · • ·  ─͜──͜──͜─',
                 ...suggestions.map(s => `- — *+ ${s}*`),
-                '━━━━━━━━━━━━━━━━━━━━',
                 '*© Allyssea Roleplay Community*',
               ].join('\n'))
             } else {
@@ -716,14 +708,10 @@ export function createToolsSearchPlugin(deps: ToolsSearchDependencies = {}): Plu
             return
           }
           await commandContext.reply([
-            '𓏼 *`𝐖𝗶𝗸𝗶𝗽𝗲𝗱𝗶𝗮 𝐒𝘂𝗺𝗺𝗮𝗿𝘆`*',
-            '─꯭──꯭──    .  .  .    ▭▬▭▬▭',
-            `⡇╌ *Topik* : ${data.title}`,
-            '─͜──͜──͜─  · • ·  ─͜──͜──͜─',
+            '*Wikipedia Summary*',
+            `• *Topik* : ${data.title}`,
             data.extract,
-            '─͜──͜──͜─  · • ·  ─͜──͜──͜─',
             `🔗 ${data.content_urls?.desktop?.page ?? ''}`,
-            '━━━━━━━━━━━━━━━━━━━━',
             '*© Allyssea Roleplay Community*',
           ].join('\n'))
         } catch (error) {
@@ -765,14 +753,12 @@ export function createToolsSearchPlugin(deps: ToolsSearchDependencies = {}): Plu
           if (!cur) throw new Error('weather data unavailable')
 
           await commandContext.reply([
-            '𓏼 *`𝐖𝗲𝗮𝘁𝗵𝗲𝗿 𝐑𝗲𝗽𝗼𝗿𝘁`*',
-            '─꯭──꯭──    .  .  .    ▭▬▭▬▭',
-            `⡇╌ *Wilayah*  : ${loc.name}, ${loc.country || ''}`,
-            `⡇╌ *Kondisi*  : ${describeWeatherCode(cur.weathercode)}`,
-            `⡇╌ *Suhu*     : ${cur.temperature}°C`,
-            `⡇╌ *Angin*    : ${cur.windspeed} km/h`,
-            `⡇╌ *Pantauan* : ${cur.time}`,
-            '━━━━━━━━━━━━━━━━━━━━',
+            '*Weather Report*',
+            `• *Wilayah*  : ${loc.name}, ${loc.country || ''}`,
+            `• *Kondisi*  : ${describeWeatherCode(cur.weathercode)}`,
+            `• *Suhu*     : ${cur.temperature}°C`,
+            `• *Angin*    : ${cur.windspeed} km/h`,
+            `• *Pantauan* : ${cur.time}`,
             '*© Allyssea Roleplay Community*',
           ].join('\n'))
         } catch (error) {

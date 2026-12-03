@@ -45,13 +45,10 @@ export const sholatPlugin: Plugin = {
             return
           }
           const message = [
-            '𓏼 *`𝐒𝘁𝗮𝘁𝘂𝘀 𝐑𝗲𝗺𝗶𝗻𝗱𝗲𝗿`*',
-            '─꯭──꯭──    .  .  .    ▭▬▭▬▭',
-            `⡇╌ *Kota*   : ${status.kota.toUpperCase()}`,
-            `⡇╌ *Status* : ${status.enabled ? 'Aktif' : 'Nonaktif'}`,
-            '─͜──͜──͜─  · • ·  ─͜──͜──͜─',
+            '*Status Reminder*',
+            `• *Kota*   : ${status.kota.toUpperCase()}`,
+            `• *Status* : ${status.enabled ? 'Aktif' : 'Nonaktif'}`,
             '_Adzan otomatis nyala di grup ini._',
-            '━━━━━━━━━━━━━━━━━━━━',
             '*© Allyssea Roleplay Community*',
           ].join('\n')
           await ctx.reply(message)
@@ -166,18 +163,15 @@ export const sholatPlugin: Plugin = {
           const tgl = now.toLocaleDateString('id-ID', { weekday: 'long', year: 'numeric', month: 'long', day: 'numeric' })
           
           const message = [
-            '𓏼 *`𝐉𝗮𝗱𝘄𝗮𝗹 𝐒𝗵𝗼𝗹𝗮𝘁`*',
-            '─꯭──꯭──    .  .  .    ▭▬▭▬▭',
-            `⡇╌ *Kota* : ${query.toUpperCase()}`,
-            `⡇╌ *Hari* : ${tgl}`,
-            '─͜──͜──͜─  · • ·  ─͜──͜──͜─',
-            `⡇╌ *Imsak*   : ${jadwal.imsak}`,
-            `⡇╌ *Subuh*   : ${jadwal.subuh}`,
-            `⡇╌ *Dzuhur*  : ${jadwal.dzuhur}`,
-            `⡇╌ *Ashar*   : ${jadwal.ashar}`,
-            `⡇╌ *Maghrib* : ${jadwal.maghrib}`,
-            `⡇╌ *Isya*    : ${jadwal.isya}`,
-            '━━━━━━━━━━━━━━━━━━━━',
+            '*Jadwal Sholat*',
+            `• *Kota* : ${query.toUpperCase()}`,
+            `• *Hari* : ${tgl}`,
+            `• *Imsak*   : ${jadwal.imsak}`,
+            `• *Subuh*   : ${jadwal.subuh}`,
+            `• *Dzuhur*  : ${jadwal.dzuhur}`,
+            `• *Ashar*   : ${jadwal.ashar}`,
+            `• *Maghrib* : ${jadwal.maghrib}`,
+            `• *Isya*    : ${jadwal.isya}`,
             '*© Allyssea Roleplay Community*',
           ].join('\n')
                           

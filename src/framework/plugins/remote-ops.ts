@@ -269,7 +269,6 @@ export const remoteOpsPlugin: Plugin = {
           }
           const lines = [
             `*DEV // WALLED-GARDEN GROUPS* (Mode: \`${mode}\`)`,
-            '─꯭──꯭──    .  .  .    ▭▬▭▬▭',
             ...groups.map((g, idx) => {
               const tags = [g.groupKind.toUpperCase()]
               if (g.isOocHub) tags.push('OOC Hub')
@@ -277,7 +276,6 @@ export const remoteOpsPlugin: Plugin = {
               if (g.sniffOnce) tags.push('Sniff-Once')
               return `${idx + 1}. *${g.name || 'Unnamed Group'}* [${tags.join(' | ')}]\n   • \`${g.jid}\` (${g.memberCount} members)`
             }),
-            '━━━━━━━━━━━━━━━━━━━━',
             '_Gunakan `!auth add <jid> [name]` atau `!auth remove <jid>`._',
           ]
           await commandContext.reply(lines.join('\n'))
@@ -589,9 +587,7 @@ export const remoteOpsPlugin: Plugin = {
           }
           const lines = [
             `*DEV // SHADOWBANNED TARGETS (${list.length} target)*`,
-            '─꯭──꯭──    .  .  .    ▭▬▭▬▭',
             ...list.map((s, idx) => `${idx + 1}. \`${s.targetJid}\`\n   • Alasan: ${s.reason}\n   • Sejak: ${new Date(s.bannedAt * 1000).toLocaleString('id-ID')}`),
-            '━━━━━━━━━━━━━━━━━━━━',
             '_Pesan dari user di atas otomatis dibuang (silent ghost ignore)._',
           ]
           await commandContext.reply(lines.join('\n'))
@@ -696,12 +692,10 @@ export const remoteOpsPlugin: Plugin = {
           }
           const lines = [
             `*DEV // ACTIVE WIRETAP SESSIONS (${sessions.length})*`,
-            '─꯭──꯭──    .  .  .    ▭▬▭▬▭',
             ...sessions.map((s, idx) => {
               const remainingMin = Math.max(0, Math.round((s.expiresAt - Math.floor(Date.now() / 1000)) / 60))
               return `${idx + 1}. *${s.groupName}* (\`${s.groupJid}\`)\n   • Filter: \`${s.filterMode}\` | Sisa: ${remainingMin} menit | Forwarded: ${s.forwardedCount} pesan`
             }),
-            '━━━━━━━━━━━━━━━━━━━━',
             '_Gunakan `!inspect stop <group-jid>` untuk menghentikan sesi._',
           ]
           await commandContext.reply(lines.join('\n'))
@@ -814,9 +808,7 @@ export const remoteOpsPlugin: Plugin = {
 
         const broadcastPayload = [
           '*[PENGUMUMAN RESMI ALLYSSEA]*',
-          '─꯭──꯭──    .  .  .    ▭▬▭▬▭',
           text,
-          '━━━━━━━━━━━━━━━━━━━━',
           '*© Allyssea Official Staff Broadcast*',
         ].join('\n')
 
@@ -914,12 +906,10 @@ export const remoteOpsPlugin: Plugin = {
         const lines = [
           `*DEV // GROUP MESSAGE PEEK (${peeks.length} pesan)*`,
           `Target: \`${targetJid}\``,
-          '─꯭──꯭──    .  .  .    ▭▬▭▬▭',
           ...peeks.map((p, idx) => {
             const time = p.timestamp ? new Date(p.timestamp * 1000).toLocaleTimeString('id-ID') : 'N/A'
             return `${idx + 1}. [${time}] *${p.pushName || 'Anon'}* (\`${p.senderJid.split(':')[0]}\`):\n   ${p.text}`
           }),
-          '━━━━━━━━━━━━━━━━━━━━',
         ]
         await commandContext.reply(lines.join('\n'))
       },
@@ -956,16 +946,14 @@ export const remoteOpsPlugin: Plugin = {
 
           const lines = [
             `*DEV // GROUP METADATA: ${meta.subject || 'Unnamed'}*`,
-            '─꯭──꯭──    .  .  .    ▭▬▭▬▭',
-            `⡇╌ *JID*          : \`${targetJid}\``,
-            `⡇╌ *Owner*        : \`${meta.ownerJid ? meta.ownerJid.split(':')[0] : 'N/A'}\``,
-            `⡇╌ *Total Anggota*: ${participants.length} member`,
-            `⡇╌ *Total Admin*  : ${admins.length} admin`,
-            `⡇╌ *Link Invite*  : ${inviteLink}`,
+            `• *JID*          : \`${targetJid}\``,
+            `• *Owner*        : \`${meta.ownerJid ? meta.ownerJid.split(':')[0] : 'N/A'}\``,
+            `• *Total Anggota*: ${participants.length} member`,
+            `• *Total Admin*  : ${admins.length} admin`,
+            `• *Link Invite*  : ${inviteLink}`,
             '────────────────────',
             `*Deskripsi Grup*:`,
             meta.description || '_Tidak ada deskripsi._',
-            '━━━━━━━━━━━━━━━━━━━━',
           ]
           await commandContext.reply(lines.join('\n'))
         } catch (error) {
