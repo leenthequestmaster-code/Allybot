@@ -112,6 +112,7 @@ export class SleepConsolidationService implements Service {
   private readonly minDmTurns: number
   private readonly evaluator?: SleepConsolidationEvaluator
   private running = false
+  private lastProgressAtMs = 0
 
   constructor(options: SleepConsolidationOptions = {}) {
     this.baseUrl = options.baseUrl ?? process.env.AI_BASE_URL ?? 'http://127.0.0.1:20128/v1'
@@ -241,24 +242,49 @@ export class SleepConsolidationService implements Service {
 
   async consolidateNow(servicesOverride?: ServiceRegistryLike): Promise<{
     readonly groupsProcessed: number
+    readonly groupsFailed: number
+    readonly groupsSkipped: number
     readonly dmsProcessed: number
+    readonly dmsFailed: number
     readonly memoriesSaved: number
     readonly factsSaved: number
     readonly faqCandidatesSaved: number
   }> {
-    if (this.running || !this.isReady) {
-      return { groupsProcessed: 0, dmsProcessed: 0, memoriesSaved: 0, factsSaved: 0, faqCandidatesSaved: 0 }
+    const empty = {
+      groupsProcessed: 0,
+      groupsFailed: 0,
+      groupsSkipped: 0,
+      dmsProcessed: 0,
+      dmsFailed: 0,
+      memoriesSaved: 0,
+      factsSaved: 0,
+      faqCandidatesSaved: 0,
+    }
+    if (this.running) {
+      this.logger?.debug('sleep consolidation pass skipped: previous pass still running')
+      return empty
+    }
+    if (!this.isReady) {
+      this.logger?.warn('sleep consolidation pass skipped: service not ready (no API key and no evaluator)')
+      return empty
     }
     const svcs = servicesOverride ?? this.services
     const ltm = getServiceSafe<AllybotMemoryService>(svcs, 'allybot-memory')
     const stm = getServiceSafe<AiMemoryService>(svcs, 'ai-memory')
     if (!ltm?.isEnabled) {
-      return { groupsProcessed: 0, dmsProcessed: 0, memoriesSaved: 0, factsSaved: 0, faqCandidatesSaved: 0 }
+      this.logger?.warn('sleep consolidation pass skipped: allybot-memory disabled (no Postgres)')
+      return empty
     }
 
     this.running = true
+    const startedAt = Date.now()
     let groupsProcessed = 0
+    let groupsFailed = 0
+    let groupsSkipped = 0
+    let pendingGroups = 0
+    let maxPendingNew = 0
     let dmsProcessed = 0
+    let dmsFailed = 0
     let memoriesSaved = 0
     let factsSaved = 0
     let faqCandidatesSaved = 0
@@ -268,53 +294,72 @@ export class SleepConsolidationService implements Service {
       const groups = await ltm.listArchiveGroups(15)
       for (const groupJid of groups) {
         const scopeKey = hashMemoryKey(groupJid)
-        const lastMs = await ltm.getConsolidationWatermark(scopeKey)
-        const rows = await ltm.getArchiveMessagesSince(groupJid, lastMs, 120)
-        if (rows.length < this.minGroupMessages) continue
-
-        const participantMap = new Map<string, string>()
-        const lines = rows.map((r) => {
-          const b = bareJid(r.senderJid)
-          if (b) participantMap.set(b, r.senderJid)
-          return `[${new Date(r.timestampMs).toISOString()}] ${r.pushName} <${b}>: ${r.text}`
-        })
-        const out = await this.evaluateChunk({
-          scopeType: 'group',
-          transcriptBlock: sanitizeUntrustedTranscript(lines, 50_000),
-          participants: [...participantMap.keys()],
-        })
-
-        const maxTs = rows[rows.length - 1]?.timestampMs ?? Date.now()
-        await ltm.setConsolidationWatermark(scopeKey, 'group', maxTs)
-        groupsProcessed += 1
-
-        if (out.shouldStore && out.summary.trim() && !isSuspiciousMemoryText(out.summary)) {
-          const id = await ltm.saveEpisodicMemory({
-            scopeType: 'group',
-            scopeJid: groupJid,
-            summary: out.summary,
-            importance: out.importance,
-            confidence: 0.85,
-          })
-          if (id) memoriesSaved += 1
-        }
-
-        // Anti-poisoning: only allow safe slot keys for genuine participants present in THIS transcript
-        for (const fact of out.userFacts) {
-          const b = bareJid(fact.senderBareJid)
-          const rawSender = participantMap.get(b)
-          const slotKey = fact.slotKey.trim().toLowerCase()
-          if (!rawSender || !ALLOWED_AGENT_USER_SLOTS.has(slotKey) || isSuspiciousMemoryText(fact.slotValue)) {
+        // M1: try/catch PER GRUP — satu grup yang gagal (model error,
+        // arsip rusak) tidak boleh menggugurkan 14 grup lainnya.
+        try {
+          const lastMs = await ltm.getConsolidationWatermark(scopeKey)
+          // Baseline kemajuan: watermark grup ini adalah bukti terakhir
+          // konsolidasi berhasil untuk scope ini.
+          if (lastMs > this.lastProgressAtMs) this.lastProgressAtMs = lastMs
+          const rows = await ltm.getArchiveMessagesSince(groupJid, lastMs, 120)
+          if (rows.length < this.minGroupMessages) {
+            groupsSkipped += 1
+            if (rows.length > maxPendingNew) maxPendingNew = rows.length
             continue
           }
-          const ok = await ltm.setUserSlot(rawSender, slotKey, fact.slotValue, 'consolidation')
-          if (ok) factsSaved += 1
-        }
+          pendingGroups += 1
 
-        // Anti-poisoning: FAQ candidate ONLY saved to pending review table (NEVER overwrites SOP/canon vault)
-        if (out.faqCandidate?.question && out.faqCandidate.answerHint) {
-          const savedFaq = await ltm.saveFaqCandidate(groupJid, out.faqCandidate.question, out.faqCandidate.answerHint)
-          if (savedFaq) faqCandidatesSaved += 1
+          const participantMap = new Map<string, string>()
+          const lines = rows.map((r) => {
+            const b = bareJid(r.senderJid)
+            if (b) participantMap.set(b, r.senderJid)
+            return `[${new Date(r.timestampMs).toISOString()}] ${r.pushName} <${b}>: ${r.text}`
+          })
+          const out = await this.evaluateChunk({
+            scopeType: 'group',
+            transcriptBlock: sanitizeUntrustedTranscript(lines, 50_000),
+            participants: [...participantMap.keys()],
+          })
+
+          const maxTs = rows[rows.length - 1]?.timestampMs ?? Date.now()
+          await ltm.setConsolidationWatermark(scopeKey, 'group', maxTs)
+          this.lastProgressAtMs = Math.max(this.lastProgressAtMs, maxTs)
+          groupsProcessed += 1
+
+          if (out.shouldStore && out.summary.trim() && !isSuspiciousMemoryText(out.summary)) {
+            const id = await ltm.saveEpisodicMemory({
+              scopeType: 'group',
+              scopeJid: groupJid,
+              summary: out.summary,
+              importance: out.importance,
+              confidence: 0.85,
+            })
+            if (id) memoriesSaved += 1
+          }
+
+          // Anti-poisoning: only allow safe slot keys for genuine participants present in THIS transcript
+          for (const fact of out.userFacts) {
+            const b = bareJid(fact.senderBareJid)
+            const rawSender = participantMap.get(b)
+            const slotKey = fact.slotKey.trim().toLowerCase()
+            if (!rawSender || !ALLOWED_AGENT_USER_SLOTS.has(slotKey) || isSuspiciousMemoryText(fact.slotValue)) {
+              continue
+            }
+            const ok = await ltm.setUserSlot(rawSender, slotKey, fact.slotValue, 'consolidation')
+            if (ok) factsSaved += 1
+          }
+
+          // Anti-poisoning: FAQ candidate ONLY saved to pending review table (NEVER overwrites SOP/canon vault)
+          if (out.faqCandidate?.question && out.faqCandidate.answerHint) {
+            const savedFaq = await ltm.saveFaqCandidate(groupJid, out.faqCandidate.question, out.faqCandidate.answerHint)
+            if (savedFaq) faqCandidatesSaved += 1
+          }
+        } catch (groupErr) {
+          groupsFailed += 1
+          this.logger?.warn(
+            { scope: scopeKey.slice(0, 12), err: groupErr instanceof Error ? groupErr.message : 'UnknownError' },
+            'sleep consolidation group failed; continuing with next group',
+          )
         }
       }
 
@@ -323,51 +368,82 @@ export class SleepConsolidationService implements Service {
         const dmSessions = stm.listActiveSessions().filter((s) => !isGroupJid(s.remoteJid))
         for (const sess of dmSessions) {
           const scopeKey = hashMemoryKey(sess.remoteJid)
-          const lastMs = await ltm.getConsolidationWatermark(scopeKey)
-          const freshTurns = sess.turns.filter((t) => t.at > lastMs)
-          if (freshTurns.length < this.minDmTurns) continue
+          // M1: try/catch PER SESI — satu DM yang gagal tidak menggugurkan DM lain.
+          try {
+            const lastMs = await ltm.getConsolidationWatermark(scopeKey)
+            if (lastMs > this.lastProgressAtMs) this.lastProgressAtMs = lastMs
+            const freshTurns = sess.turns.filter((t) => t.at > lastMs)
+            if (freshTurns.length < this.minDmTurns) continue
 
-          const senderBare = bareJid(sess.senderJid)
-          const lines = freshTurns.map((t) => `[${new Date(t.at).toISOString()}] ${t.role === 'user' ? `<${senderBare}>` : 'Chlona'}: ${t.content}`)
-          const out = await this.evaluateChunk({
-            scopeType: 'dm',
-            transcriptBlock: sanitizeUntrustedTranscript(lines, 40_000),
-            participants: senderBare ? [senderBare] : [],
-          })
-
-          const maxTs = freshTurns[freshTurns.length - 1]?.at ?? Date.now()
-          await ltm.setConsolidationWatermark(scopeKey, 'dm', maxTs)
-          dmsProcessed += 1
-
-          if (out.shouldStore && out.summary.trim() && !isSuspiciousMemoryText(out.summary)) {
-            const id = await ltm.saveEpisodicMemory({
+            const senderBare = bareJid(sess.senderJid)
+            const lines = freshTurns.map((t) => `[${new Date(t.at).toISOString()}] ${t.role === 'user' ? `<${senderBare}>` : 'Chlona'}: ${t.content}`)
+            const out = await this.evaluateChunk({
               scopeType: 'dm',
-              scopeJid: sess.remoteJid,
-              senderJid: sess.senderJid,
-              summary: out.summary,
-              importance: out.importance,
-              confidence: 0.85,
+              transcriptBlock: sanitizeUntrustedTranscript(lines, 40_000),
+              participants: senderBare ? [senderBare] : [],
             })
-            if (id) memoriesSaved += 1
-          }
 
-          for (const fact of out.userFacts) {
-            const b = bareJid(fact.senderBareJid)
-            const slotKey = fact.slotKey.trim().toLowerCase()
-            if (b !== senderBare || !ALLOWED_AGENT_USER_SLOTS.has(slotKey) || isSuspiciousMemoryText(fact.slotValue)) {
-              continue
+            const maxTs = freshTurns[freshTurns.length - 1]?.at ?? Date.now()
+            await ltm.setConsolidationWatermark(scopeKey, 'dm', maxTs)
+            this.lastProgressAtMs = Math.max(this.lastProgressAtMs, maxTs)
+            dmsProcessed += 1
+
+            if (out.shouldStore && out.summary.trim() && !isSuspiciousMemoryText(out.summary)) {
+              const id = await ltm.saveEpisodicMemory({
+                scopeType: 'dm',
+                scopeJid: sess.remoteJid,
+                senderJid: sess.senderJid,
+                summary: out.summary,
+                importance: out.importance,
+                confidence: 0.85,
+              })
+              if (id) memoriesSaved += 1
             }
-            const ok = await ltm.setUserSlot(sess.senderJid, slotKey, fact.slotValue, 'consolidation')
-            if (ok) factsSaved += 1
+
+            for (const fact of out.userFacts) {
+              const b = bareJid(fact.senderBareJid)
+              const slotKey = fact.slotKey.trim().toLowerCase()
+              if (b !== senderBare || !ALLOWED_AGENT_USER_SLOTS.has(slotKey) || isSuspiciousMemoryText(fact.slotValue)) {
+                continue
+              }
+              const ok = await ltm.setUserSlot(sess.senderJid, slotKey, fact.slotValue, 'consolidation')
+              if (ok) factsSaved += 1
+            }
+          } catch (dmErr) {
+            dmsFailed += 1
+            this.logger?.warn(
+              { scope: scopeKey.slice(0, 12), err: dmErr instanceof Error ? dmErr.message : 'UnknownError' },
+              'sleep consolidation DM session failed; continuing with next session',
+            )
           }
         }
       }
     } catch (err) {
+      // Hanya error di luar loop per-grup/DM (mis. listArchiveGroups)
+      // yang sampai ke sini — pass tetap dicatat gagal dengan aman.
       this.logger?.warn({ err: err instanceof Error ? err.message : 'UnknownError' }, 'sleep consolidation pass failed safely')
     } finally {
       this.running = false
     }
 
-    return { groupsProcessed, dmsProcessed, memoriesSaved, factsSaved, faqCandidatesSaved }
+    // M1: ringkasan tiap pass di level info — tanpa ini stall tidak
+    // terlihat (pass sukses diam total; pass sepi disangka macet).
+    const durationMs = Date.now() - startedAt
+    const staleWatermarkMs = this.lastProgressAtMs > 0 ? Date.now() - this.lastProgressAtMs : 0
+    this.logger?.info(
+      { groupsProcessed, groupsFailed, groupsSkipped, pendingGroups, maxPendingNew, dmsProcessed, dmsFailed, memoriesSaved, factsSaved, faqCandidatesSaved, durationMs, staleWatermarkMs },
+      'sleep consolidation pass finished',
+    )
+    if (pendingGroups > 0 && groupsProcessed === 0) {
+      // Ada kerjaan tertunda tapi tidak satu pun grup berhasil — ini
+      // stall yang sebenarnya (bukan malam sepi: malam sepi punya
+      // pendingGroups 0 karena semua grup < 15 pesan baru).
+      this.logger?.warn(
+        { pendingGroups, groupsFailed, staleWatermarkMs },
+        'sleep consolidation made no progress despite pending group work',
+      )
+    }
+
+    return { groupsProcessed, groupsFailed, groupsSkipped, dmsProcessed, dmsFailed, memoriesSaved, factsSaved, faqCandidatesSaved }
   }
 }

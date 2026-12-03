@@ -37,6 +37,19 @@ const AGENT_TIMEOUT_MS = 38_000
 const MAX_AGENT_STEPS = 5
 const MAX_TELEMETRY_RECORDS = 20
 
+// A1: anggaran kumulatif hasil tool per turn (karakter). Cap per panggilan
+// saja tidak cukup — turn 23:27 WIB 3 Des: 3× arsip + 1× riwayat =
+// 157.718 token input. Bila anggaran habis, hasil tool dipotong dengan
+// penanda jujur, bukan diam-diam kosong.
+const TOOL_RESULT_BUDGET_CHARS_PER_TURN = 150_000
+// A2: cap history — 30 turn tanpa cap karakter bisa sepanjang apa pun.
+const HISTORY_MAX_CHARS_PER_TURN = 2_000
+const HISTORY_MAX_TOTAL_CHARS = 40_000
+// A1: perketat pencarian arsip (dulu maks 40 baris × teks utuh s.d. 2.000
+// karakter/pesan — satu panggilan bisa ~80 ribu karakter).
+const ARCHIVE_SEARCH_MAX_ROWS = 20
+const ARCHIVE_SEARCH_MAX_CHARS_PER_MESSAGE = 800
+
 const BLOCKED_COMMANDS_IN_AGENT = new Set([
   'pay', 'transfer', 'tf', 'bank', 'deposit', 'depo', 'withdraw', 'tarik',
   'upgrade', 'tax', 'pajak', 'taxbayar', 'paytax', 'claim', 'klaim',
@@ -199,6 +212,8 @@ export interface AgentTelemetryRecord {
   readonly outputTokens: number
   readonly reasoningTokens: number
   readonly toolsCalled: readonly string[]
+  readonly toolResultChars: number
+  readonly toolBudgetTruncated: boolean
   readonly contextPolicy: string
 }
 
@@ -234,6 +249,28 @@ export interface AllysseaAgentServiceOptions {
   readonly dailyTokenBudget?: number
   readonly archiveTokenBudget?: number
   readonly logger?: Logger
+}
+
+// A2: cap history per turn (2.000 karakter) dan total (40.000 karakter).
+// 30 turn tanpa cap bisa sepanjang apa pun pesan user/bot itu —
+// history mentah adalah salah satu jalur kebocoran konteks (§7.2 audit).
+export function capHistoryMessages(
+  history: readonly { readonly role: 'user' | 'assistant'; readonly content: string }[],
+): Array<{ role: 'user' | 'assistant'; content: string }> {
+  const perTurn = history.slice(-30).map((h) => {
+    const content =
+      h.content.length > HISTORY_MAX_CHARS_PER_TURN
+        ? `${h.content.slice(0, HISTORY_MAX_CHARS_PER_TURN)}\n[…riwayat dipotong: turn ini melewati ${HISTORY_MAX_CHARS_PER_TURN} karakter]`
+        : h.content
+    return { role: h.role, content }
+  })
+  let total = perTurn.reduce((n, m) => n + m.content.length, 0)
+  let start = 0
+  while (total > HISTORY_MAX_TOTAL_CHARS && start < perTurn.length) {
+    total -= perTurn[start]!.content.length
+    start += 1
+  }
+  return perTurn.slice(start)
 }
 
 export function sanitizeUntrustedTranscript(lines: readonly string[], maxChars: number): string {
@@ -506,6 +543,27 @@ export class AllysseaAgentService implements Service {
     const toolsCalled: string[] = []
     let mediaToolDispatches = 0
 
+    // A1: anggaran kumulatif hasil tool per turn (karakter). Cap per
+    // panggilan saja tidak cukup — turn 23:27 WIB 3 Des mencapai 157.718
+    // token input dari 3× arsip + 1× riwayat. Bila anggaran habis, hasil
+    // tool dipotong dengan penanda jujur, bukan diam-diam kosong.
+    let toolResultCharsUsed = 0
+    let toolBudgetTruncated = false
+    const applyTurnToolBudget = (text: string, toolName: string): string => {
+      if (toolResultCharsUsed >= TOOL_RESULT_BUDGET_CHARS_PER_TURN) {
+        toolBudgetTruncated = true
+        return `[Anggaran hasil tool turn ini habis (${TOOL_RESULT_BUDGET_CHARS_PER_TURN.toLocaleString('id-ID')} karakter). Hasil ${toolName} tidak ditampilkan — jawab dari data yang sudah ada.]`
+      }
+      const remaining = TOOL_RESULT_BUDGET_CHARS_PER_TURN - toolResultCharsUsed
+      if (text.length > remaining) {
+        toolResultCharsUsed = TOOL_RESULT_BUDGET_CHARS_PER_TURN
+        toolBudgetTruncated = true
+        return `${text.slice(0, remaining)}\n[TERPOTONG: anggaran hasil tool turn ini tercapai — ${(text.length - remaining).toLocaleString('id-ID')} karakter berikutnya tidak ditampilkan. Jawab dari data yang sudah ada.]`
+      }
+      toolResultCharsUsed += text.length
+      return text
+    }
+
     const agentTools = {
       read_group_history: tool({
         description: 'Baca riwayat obrolan grup ini — pesan terbaru, atau pesan pada tanggal/periode tertentu bila user menyebutnya (isi `date`, mis. "30 Nov" / "kemarin" / "2026-11-30"). Hasil memuat tanggal tiap pesan beserta rentang `from`/`to` — periksa tanggalnya sebelum merangkum.',
@@ -568,7 +626,7 @@ export class AllysseaAgentService implements Service {
               from,
               to,
               partial: inRange.length >= limit,
-              transcript: sanitizeUntrustedTranscript(lines, archiveBudgetChars),
+              transcript: applyTurnToolBudget(sanitizeUntrustedTranscript(lines, archiveBudgetChars), 'read_group_history'),
             }
           }
 
@@ -583,7 +641,7 @@ export class AllysseaAgentService implements Service {
                 count: rows.length,
                 from,
                 to,
-                transcript: sanitizeUntrustedTranscript(lines, archiveBudgetChars),
+                transcript: applyTurnToolBudget(sanitizeUntrustedTranscript(lines, archiveBudgetChars), 'read_group_history'),
               }
             }
           }
@@ -597,7 +655,7 @@ export class AllysseaAgentService implements Service {
             count: entries.length,
             from,
             to,
-            transcript: sanitizeUntrustedTranscript(lines, archiveBudgetChars),
+            transcript: applyTurnToolBudget(sanitizeUntrustedTranscript(lines, archiveBudgetChars), 'read_group_history'),
           }
         },
       }),
@@ -607,7 +665,7 @@ export class AllysseaAgentService implements Service {
         inputSchema: z.object({
           query: z.string().min(2).max(120).describe('Kata kunci topik, nama karakter, atau nama member yang dicari'),
           groupName: z.string().min(2).max(80).optional().describe('Nama grup Allyssea yang arsipnya dicari (mis. "Holzishire", "OOC"). Kosongkan bila mencari di semua grup publik.'),
-          limit: z.number().int().min(5).max(40).default(20),
+          limit: z.number().int().min(5).max(ARCHIVE_SEARCH_MAX_ROWS).default(20),
         }),
         execute: async ({ query, limit, groupName }) => {
           toolsCalled.push('search_cross_group_archive')
@@ -671,8 +729,40 @@ export class AllysseaAgentService implements Service {
             ltmMemory.searchGroupArchive(query, undefined, limit, groupJid),
             ltmMemory.searchPublicCrossGroupEpisodic(undefined, query, 6, groupJid),
           ])
+          // A1: tiap pesan arsip dicap 800 karakter, lalu seluruh hasil
+          // dipotong ke sisa anggaran turn (pesan terurut relevansi —
+          // buang dari akhir) dengan penanda jujur bila terpotong.
+          const mappedSummaries = summaries.map((s) => ({ importance: s.importance, summary: s.summary }))
+          const mappedMessages = messages.map((m) => ({
+            groupName: nameByJid.get(m.groupJid) ?? 'Grup Allyssea',
+            pushName: m.pushName,
+            text: m.text.slice(0, ARCHIVE_SEARCH_MAX_CHARS_PER_MESSAGE),
+            time: new Date(m.timestampMs).toLocaleString('id-ID', { timeZone: 'Asia/Jakarta' }),
+          }))
+          const messageSize = (m: { groupName: string; pushName: string; text: string; time: string }): number =>
+            m.text.length + m.groupName.length + m.pushName.length + m.time.length + 8
+          const summaryChars = mappedSummaries.reduce((n, s) => n + s.summary.length + 8, 0)
+          const remainingBudget = Math.max(0, TOOL_RESULT_BUDGET_CHARS_PER_TURN - toolResultCharsUsed - summaryChars)
+          let keptMessages = mappedMessages
+          let searchBudgetTruncated = false
+          const keptChars = mappedMessages.reduce((n, m) => n + messageSize(m), 0)
+          if (keptChars > remainingBudget) {
+            keptMessages = []
+            let acc = 0
+            for (const m of mappedMessages) {
+              const size = messageSize(m)
+              if (acc + size > remainingBudget) break
+              keptMessages.push(m)
+              acc += size
+            }
+            searchBudgetTruncated = keptMessages.length < mappedMessages.length
+            toolResultCharsUsed += acc + summaryChars
+          } else {
+            toolResultCharsUsed += keptChars + summaryChars
+          }
+          if (searchBudgetTruncated) toolBudgetTruncated = true
           this.logger?.info(
-            { tool: 'search_cross_group_archive', query, group: groupLabel ?? null, hits: messages.length + summaries.length },
+            { tool: 'search_cross_group_archive', query, group: groupLabel ?? null, hits: keptMessages.length + mappedSummaries.length, searchedHits: messages.length + summaries.length, budgetTruncated: searchBudgetTruncated },
             'archive search',
           )
           return {
@@ -681,13 +771,11 @@ export class AllysseaAgentService implements Service {
             since: '2026-11-26',
             searchedQuery: query,
             ...(groupLabel ? { group: groupLabel } : {}),
-            summaries: summaries.map((s) => ({ importance: s.importance, summary: s.summary })),
-            messages: messages.map((m) => ({
-              groupName: nameByJid.get(m.groupJid) ?? 'Grup Allyssea',
-              pushName: m.pushName,
-              text: m.text,
-              time: new Date(m.timestampMs).toLocaleString('id-ID', { timeZone: 'Asia/Jakarta' }),
-            })),
+            summaries: mappedSummaries,
+            messages: keptMessages,
+            ...(searchBudgetTruncated
+              ? { budgetTruncated: true, budgetNote: 'Hasil arsip dipotong karena anggaran hasil tool turn ini tercapai — jawab dari pesan yang ditampilkan, jangan mengarang sisanya.' }
+              : {}),
           }
         },
       }),
@@ -888,7 +976,7 @@ export class AllysseaAgentService implements Service {
           // tidak membanjiri konteks turn.
           const MAX_SKILL_CHARS = 12_000
           const capped = content.length > MAX_SKILL_CHARS
-          return { found: true, skillId, content: capped ? content.slice(0, MAX_SKILL_CHARS) : content, truncated: capped }
+          return { found: true, skillId, content: applyTurnToolBudget(capped ? content.slice(0, MAX_SKILL_CHARS) : content, 'load_writing_skill'), truncated: capped }
         },
       }),
 
@@ -983,7 +1071,7 @@ export class AllysseaAgentService implements Service {
               .replace(/\s+/g, ' ')
               .trim()
               .slice(0, 8_000)
-            return { ok: true, url, excerpt: plain }
+            return { ok: true, url, excerpt: applyTurnToolBudget(plain, 'fetch_webpage') }
           } catch (err) {
             return { ok: false, error: err instanceof Error ? err.message : 'Fetch failed' }
           }
@@ -1301,8 +1389,11 @@ export class AllysseaAgentService implements Service {
       apiKey: this.apiKey,
     })
 
+    // A2: history dicap per turn (2.000 karakter) dan total (40.000
+    // karakter) sebelum masuk prompt — 30 turn tanpa cap bisa sepanjang
+    // apa pun pesan user/bot itu.
     const messages = [
-      ...input.history.slice(-30).map((h) => ({ role: h.role, content: h.content })),
+      ...capHistoryMessages(input.history),
       { role: 'user' as const, content: input.instruction },
     ]
 
@@ -1375,6 +1466,8 @@ export class AllysseaAgentService implements Service {
       outputTokens: usage.outputTokens ?? 0,
       reasoningTokens: usage.outputTokenDetails?.reasoningTokens ?? 0,
       toolsCalled: [...toolsCalled],
+      toolResultChars: toolResultCharsUsed,
+      toolBudgetTruncated,
       contextPolicy: input.contextPolicy,
     }
 
