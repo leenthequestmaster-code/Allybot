@@ -176,8 +176,30 @@ async function main(): Promise<void> {
   whatsapp.onMessage(async (msg) => {
     await chatHistoryService.recordMessage(msg)
   })
+  // T6: direktori member — upsert saat ada yang join, tandai keluar saat leave.
+  whatsapp.onGroupParticipantUpdate(async (event) => {
+    if (!allybotMemory.isEnabled) return
+    try {
+      if (event.action === 'add') {
+        for (const jid of event.participantJids) {
+          const name = event.participantNames?.get(jid) ?? ''
+          await allybotMemory.upsertGroupMember(event.groupJid, jid, name || jid.split('@')[0] || jid, event.at)
+        }
+      } else if (event.action === 'remove') {
+        for (const jid of event.participantJids) {
+          await allybotMemory.markGroupMemberLeft(event.groupJid, jid)
+        }
+      }
+    } catch {
+      // fail-soft: direktori member tidak boleh mengganggu pesan
+    }
+  })
   const gatekeeperService = new GatekeeperService(config.DATABASE_PATH, logger, config.BOT_OWNER_JID, { whatsapp, redis })
   framework.registerService(gatekeeperService)
+  // T7: rekam pemetaan LID -> nomor telepon setiap kali transport memetakannya.
+  whatsapp.onIdentityResolved = (lidJid, phoneJid) => {
+    gatekeeperService.recordIdentity(lidJid, phoneJid)
+  }
   framework.registerService(
     new LivingModeratorService({
       databasePath: config.DATABASE_PATH,

@@ -253,6 +253,28 @@ export class GatekeeperService implements Service {
     return [...out]
   }
 
+  /**
+   * T7: penulis identity_map — dipanggil setiap kali transport berhasil
+   * memetakan LID -> nomor telepon, supaya peserta LID bisa dicocokkan
+   * lewat nomor. Skip bila pasangan sudah dikenal (murah: cek Map dulu).
+   */
+  public recordIdentity(lidJid: string, phoneJid: string): void {
+    const lid = lidJid.trim().toLowerCase()
+    const phone = phoneJid.trim().toLowerCase()
+    if (!lid.endsWith('@lid') || !phone.endsWith('@s.whatsapp.net')) return
+    if (this.lidToPhoneMap.get(lid) === phone) return
+    this.lidToPhoneMap.set(lid, phone)
+    this.phoneToLidMap.set(phone, lid)
+    if (!this.db?.open) return
+    try {
+      this.db
+        .prepare('INSERT OR REPLACE INTO identity_map (lid_jid, phone_jid, updated_at) VALUES (?, ?, unixepoch())')
+        .run(lid, phone)
+    } catch {
+      // fail-soft: peta in-memory tetap berlaku untuk proses ini
+    }
+  }
+
   public isOwner(jid?: string): boolean {
     if (!jid || !this.ownerJid) return false
     const cleanId = (val: string): string => {

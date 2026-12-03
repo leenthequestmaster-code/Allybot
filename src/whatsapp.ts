@@ -400,6 +400,8 @@ export class SendGate {
 export class WhatsAppConnection implements WhatsAppPort, NativeQuickReplyTransport {
   socket: WASocket | undefined = undefined
   lastSentMessageId?: string = undefined
+  /** T7: dipanggil setiap kali sebuah LID berhasil dipetakan ke nomor telepon. */
+  onIdentityResolved?: (lidJid: string, phoneJid: string) => void
   private reconnectTimer: NodeJS.Timeout | undefined
   private starting = false
   private stopping = false
@@ -439,8 +441,20 @@ export class WhatsAppConnection implements WhatsAppPort, NativeQuickReplyTranspo
     return socket
   }
 
-  private resolvePnForLid = (lid: string): Promise<string | null> => {
-    return this.socket?.signalRepository.lidMapping.getPNForLID(lid) ?? Promise.resolve(null)
+  private resolvePnForLid = async (lid: string): Promise<string | null> => {
+    const phoneJid = (await this.socket?.signalRepository.lidMapping.getPNForLID(lid)) ?? null
+    if (phoneJid) this.noteIdentityMapping(lid, phoneJid)
+    return phoneJid
+  }
+
+  /** T7: teruskan pasangan LID -> nomor ke pencatat identitas (bila ada). */
+  private noteIdentityMapping(lid: string, phoneJid: string | null): void {
+    if (!phoneJid) return
+    try {
+      this.onIdentityResolved?.(lid, phoneJid)
+    } catch {
+      // fail-soft: pemetaan identitas tidak boleh mengganggu pesan
+    }
   }
 
   get currentStatus(): CoreConnectionStatus {
@@ -1089,9 +1103,12 @@ export class WhatsAppConnection implements WhatsAppPort, NativeQuickReplyTranspo
     const resolvePnForLid = async (lid: string) => {
       const normLid = jidNormalizedUser(lid)
       if (ownLid && ownPn && (normLid === jidNormalizedUser(ownLid) || normLid.split(':')[0] === ownLid.split(':')[0])) {
+        this.noteIdentityMapping(normLid, ownPn)
         return ownPn
       }
-      return socket.signalRepository.lidMapping.getPNForLID(lid)
+      const phoneJid = await socket.signalRepository.lidMapping.getPNForLID(lid)
+      if (phoneJid) this.noteIdentityMapping(normLid, phoneJid)
+      return phoneJid
     }
     const participants = await Promise.all(metadata.participants.map(async (participant) => {
       const jid = await normalizeContactJid(participant.phoneNumber ?? participant.id, resolvePnForLid)

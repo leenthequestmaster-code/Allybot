@@ -37,6 +37,14 @@ export interface ArchiveChatRow {
   readonly timestampMs: number
 }
 
+export interface GroupMemberName {
+  readonly senderJid: string
+  readonly pushName: string
+  /** Nama panggilan (slot `nickname`) dan nama karakter RP (`nametag`) bila ada. */
+  readonly aliases: readonly string[]
+  readonly lastSeenMs: number
+}
+
 export interface AllybotMemoryServiceOptions {
   readonly postgresUrl?: string
   readonly knowledgeDir?: string
@@ -167,6 +175,14 @@ export class AllybotMemoryService implements Service {
       onnotice: () => {},
     })
     await this.ensureSchema()
+    // T6: isi direktori member dari arsip yang sudah ada. Aman diulang
+    // (upsert + ON CONFLICT); fail-soft bila gagal.
+    try {
+      const backfilled = await this.backfillGroupMembers()
+      if (backfilled > 0) this.logger?.info({ backfilled }, 'Group member directory backfilled from archive')
+    } catch {
+      // fail-soft: direktori tetap terisi dari pesan yang masuk
+    }
     await this.syncKnowledgeVault()
     this.logger?.info('AllybotMemoryService initialized (schema: allybot_memory)')
   }
@@ -372,6 +388,21 @@ export class AllybotMemoryService implements Service {
         group_jid TEXT PRIMARY KEY,
         last_locked_at_ms BIGINT NOT NULL
       );
+
+      -- T6: direktori member persisten (nama panggilan per grup).
+      -- Diisi dari arsip (backfill) + setiap pesan yang diarsipkan + event
+      -- join/leave. Hanya dibaca untuk grup yang sama dengan pesan yang
+      -- sedang diproses, jadi tier (publik/pillar/ops) tetap terpisah.
+      CREATE TABLE IF NOT EXISTS allybot_memory.group_members (
+        group_jid TEXT NOT NULL,
+        sender_jid TEXT NOT NULL,
+        push_name TEXT NOT NULL,
+        last_seen_ms BIGINT NOT NULL DEFAULT 0,
+        is_member BOOLEAN NOT NULL DEFAULT TRUE,
+        updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+        PRIMARY KEY (group_jid, sender_jid)
+      );
+      CREATE INDEX IF NOT EXISTS idx_allybot_grp_mem_group ON allybot_memory.group_members (group_jid, last_seen_ms DESC);
 
       CREATE TABLE IF NOT EXISTS allybot_memory.consolidation_state (
         scope_key TEXT PRIMARY KEY,
@@ -764,6 +795,120 @@ export class AllybotMemoryService implements Service {
     } catch (err) {
       this.logger?.debug({ err: err instanceof Error ? err.message : 'UnknownError' }, 'failed to archive group message to PG')
     }
+    // T6: segarkan direktori member dari pesan yang sama.
+    void this.upsertGroupMember(entry.groupJid, entry.senderJid, entry.pushName, entry.timestampMs)
+  }
+
+  /**
+   * T6: direktori member persisten — upsert dari pesan yang diarsipkan.
+   * Nama terbaru menang (berdasarkan last_seen_ms); member yang kembali
+   * setelah leave ditandai is_member=TRUE lagi.
+   */
+  async upsertGroupMember(
+    groupJid: string,
+    senderJid: string,
+    pushName: string,
+    timestampMs: number,
+  ): Promise<void> {
+    if (!this.sql) return
+    const cleanName = pushName.trim().slice(0, 50)
+    if (!cleanName) return
+    try {
+      await this.sql`
+        INSERT INTO allybot_memory.group_members (group_jid, sender_jid, push_name, last_seen_ms, is_member, updated_at)
+        VALUES (${groupJid}, ${senderJid}, ${cleanName}, ${timestampMs}, TRUE, now())
+        ON CONFLICT (group_jid, sender_jid) DO UPDATE SET
+          push_name = CASE WHEN EXCLUDED.last_seen_ms >= allybot_memory.group_members.last_seen_ms THEN EXCLUDED.push_name ELSE allybot_memory.group_members.push_name END,
+          last_seen_ms = GREATEST(allybot_memory.group_members.last_seen_ms, EXCLUDED.last_seen_ms),
+          is_member = TRUE,
+          updated_at = now()
+      `
+    } catch (err) {
+      this.logger?.debug({ err: err instanceof Error ? err.message : 'UnknownError' }, 'failed to upsert group member')
+    }
+  }
+
+  async markGroupMemberLeft(groupJid: string, senderJid: string): Promise<void> {
+    if (!this.sql) return
+    try {
+      await this.sql`
+        UPDATE allybot_memory.group_members
+        SET is_member = FALSE, updated_at = now()
+        WHERE group_jid = ${groupJid} AND sender_jid = ${senderJid}
+      `
+    } catch (err) {
+      this.logger?.debug({ err: err instanceof Error ? err.message : 'UnknownError' }, 'failed to mark group member left')
+    }
+  }
+
+  /**
+   * T6: isi direktori dari arsip yang sudah ada (ketiga tabel tier).
+   * Dipanggil sekali saat startup; aman diulang karena upsert.
+   */
+  async backfillGroupMembers(): Promise<number> {
+    if (!this.sql) return 0
+    let total = 0
+    for (const tbl of [
+      'allybot_memory.public_group_chat_archive',
+      'allybot_memory.pillar_group_chat_archive',
+      'allybot_memory.ops_group_chat_archive',
+    ]) {
+      try {
+        const rows = await this.sql`
+          INSERT INTO allybot_memory.group_members (group_jid, sender_jid, push_name, last_seen_ms, is_member, updated_at)
+          SELECT DISTINCT ON (group_jid, sender_jid) group_jid, sender_jid, push_name, timestamp_ms, TRUE, now()
+          FROM ${this.sql(tbl)}
+          ORDER BY group_jid, sender_jid, timestamp_ms DESC
+          ON CONFLICT (group_jid, sender_jid) DO UPDATE SET
+            push_name = CASE WHEN EXCLUDED.last_seen_ms >= allybot_memory.group_members.last_seen_ms THEN EXCLUDED.push_name ELSE allybot_memory.group_members.push_name END,
+            last_seen_ms = GREATEST(allybot_memory.group_members.last_seen_ms, EXCLUDED.last_seen_ms),
+            is_member = TRUE,
+            updated_at = now()
+          RETURNING sender_jid
+        `
+        total += rows.length
+      } catch (err) {
+        this.logger?.warn({ err: err instanceof Error ? err.message : 'UnknownError', tbl }, 'group member backfill failed for table')
+      }
+    }
+    return total
+  }
+
+  /**
+   * T1 + nama panggilan: nama-nama yang dikenal di SATU grup ini saja
+   * (direktori member persisten), lengkap dengan alias nama panggilan
+   * (slot `nickname`) dan nama karakter RP (`nametag`) bila ada.
+   * Tidak pernah membaca direktori grup lain — tier tetap terpisah.
+   */
+  async getGroupMemberNames(groupJid: string): Promise<readonly GroupMemberName[]> {
+    if (!this.sql) return []
+    const rows = await this.sql`
+      SELECT sender_jid, push_name, last_seen_ms
+      FROM allybot_memory.group_members
+      WHERE group_jid = ${groupJid} AND is_member = TRUE
+      ORDER BY last_seen_ms DESC
+      LIMIT 1000
+    `
+    if (rows.length === 0) return []
+    const keys = rows.map((r) => hashMemoryKey(String(r.sender_jid)))
+    const aliasRows = await this.sql`
+      SELECT sender_key, slot_key, slot_value
+      FROM allybot_memory.user_memory_slots
+      WHERE slot_key IN ('nickname', 'nametag') AND sender_key = ANY(${keys})
+    `
+    const aliasByKey = new Map<string, string[]>()
+    for (const a of aliasRows) {
+      const list = aliasByKey.get(String(a.sender_key)) ?? []
+      const val = String(a.slot_value).trim()
+      if (val && !list.includes(val)) list.push(val)
+      aliasByKey.set(String(a.sender_key), list)
+    }
+    return rows.map((r) => ({
+      senderJid: String(r.sender_jid),
+      pushName: String(r.push_name),
+      aliases: aliasByKey.get(hashMemoryKey(String(r.sender_jid))) ?? [],
+      lastSeenMs: Number(r.last_seen_ms),
+    }))
   }
 
   async searchGroupArchive(
