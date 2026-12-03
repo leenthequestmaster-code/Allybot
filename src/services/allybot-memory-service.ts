@@ -613,20 +613,10 @@ export class AllybotMemoryService implements Service {
         createdAt: new Date(String(r.created_at)).toISOString(),
       }))
     }
-    const fallbackRows = await this.sql`
-      SELECT id, scope_type, summary, importance, created_at
-      FROM ${this.sql(tbl)}
-      WHERE scope_key = ${scopeKey}
-      ORDER BY importance DESC, last_reinforced_at DESC
-      LIMIT ${Math.min(cappedLimit, 2)}
-    `
-    return fallbackRows.map((r) => ({
-      id: String(r.id),
-      scopeType: String(r.scope_type),
-      summary: String(r.summary),
-      importance: Number(r.importance),
-      createdAt: new Date(String(r.created_at)).toISOString(),
-    }))
+    // P2.8: tidak ada fallback "2 teratas by importance" — bila tidak ada
+    // memori yang cocok dengan query, kembalikan kosong supaya model tidak
+    // mendapat konteks episodik yang tidak relevan.
+    return []
   }
 
   async saveEpisodicMemory(entry: {

@@ -26,6 +26,7 @@ import {
   type AiTransport,
 } from '../../ai-handler.js'
 import { isSameJid } from '../../permissions.js'
+import { classifyAiError, formatRateLimitWait } from '../../services/rate-limit-gate.js'
 import { isGroupJid } from '../validation.js'
 import { GroupConfigurationService } from '../../services/group-configuration-service.js'
 import { AiMemoryService } from '../../services/ai-memory-service.js'
@@ -151,8 +152,15 @@ function pipeInput(context: CommandContext): { target: string; text: string } | 
 }
 
 function safeFailureMessage(error: unknown): string {
-  if (error instanceof AiHandlerError && error.code === 'invalid_input') return error.message
-  if (error instanceof AiHandlerError && error.code === 'missing_api_key') return 'Fitur AI belum siap dipakai nih, colek owner ya~ 🙏'
+  if (error instanceof AiHandlerError) {
+    if (error.code === 'invalid_input') return error.message
+    if (error.code === 'missing_api_key') return 'Fitur AI belum siap dipakai nih, colek owner ya~ 🙏'
+    if (error.code === 'rate_limited' || error.code === 'timeout' || error.code === 'empty_response') return error.message
+  }
+  const classified = classifyAiError(error)
+  if (classified.kind === 'rate_limit') return 'Kuota AI lagi habis, coba lagi ' + formatRateLimitWait(classified.resetMs ?? 60_000) + ' ya~ 🙏'
+  if (classified.kind === 'timeout') return 'Koneksi AI timeout nih, coba tanya lagi sebentar ya~ 🙏'
+  if (classified.kind === 'empty') return 'AI mengembalikan jawaban kosong, coba tanya lagi ya~ 🙏'
   return 'Lagi pusing nih, coba tanya lagi beberapa saat ya~ 🤖🙏'
 }
 

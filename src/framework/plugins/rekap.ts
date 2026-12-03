@@ -6,6 +6,7 @@ import {
   type AiTransport,
 } from '../../ai-handler.js'
 import type { ChatHistoryService } from '../../services/chat-history-service.js'
+import { classifyAiError, formatRateLimitWait } from '../../services/rate-limit-gate.js'
 
 const REKAP_COMMAND_COOLDOWN_MS = 20_000
 
@@ -30,9 +31,18 @@ const REKAP_SYSTEM_PROMPT = [
 ].join(' ')
 
 function safeFailureMessage(error: unknown): string {
-  if (error instanceof AiHandlerError && error.code === 'missing_api_key') {
-    return 'Fitur AI belum dikonfigurasi, hubungi pengurus bot ya.'
+  if (error instanceof AiHandlerError) {
+    if (error.code === 'missing_api_key') {
+      return 'Fitur AI belum dikonfigurasi, hubungi pengurus bot ya.'
+    }
+    if (error.code === 'rate_limited' || error.code === 'timeout' || error.code === 'empty_response') {
+      return error.message
+    }
   }
+  const classified = classifyAiError(error)
+  if (classified.kind === 'rate_limit') return 'Kuota AI lagi habis, coba lagi ' + formatRateLimitWait(classified.resetMs ?? 60_000) + ' ya~ 🙏'
+  if (classified.kind === 'timeout') return 'Koneksi AI timeout nih, coba beberapa saat lagi ya~ 🙏'
+  if (classified.kind === 'empty') return 'AI mengembalikan jawaban kosong, coba beberapa saat lagi ya~ 🙏'
   return 'Lagi pusing nih, coba beberapa saat lagi ya~ 🤖🙏'
 }
 
@@ -75,7 +85,12 @@ export function createRekapPlugin(whatsapp: any, options: RekapPluginOptions = {
           const count = Number.isInteger(argNum) ? Math.min(Math.max(argNum, 10), 100) : 30
 
           const chatHistoryService = getChatHistory()
-          const messages = await chatHistoryService.getRecentMessages(commandContext.message.remoteJid, count)
+          let messages = await chatHistoryService.getRecentMessages(commandContext.message.remoteJid, count)
+          // P3.7: jangan gagal di grup aktif — potong transkrip tertua
+          // sampai muat di batas input AI (25.000 karakter), bukan ditolak.
+          const transcriptChars = (msgs: readonly { pushName: string; text: string }[]): number =>
+            msgs.map((m) => m.pushName + ': ' + m.text).join('\n').length
+          while (messages.length > 5 && transcriptChars(messages) > 24_000) messages = messages.slice(1)
 
           if (messages.length < 5) {
             await commandContext.reply(

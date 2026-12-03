@@ -121,6 +121,10 @@ export function bareJid(jid: string | undefined): string {
   return jid.trim().toLowerCase().replace(/:\d+(?=@)/u, '')
 }
 
+// P3.9: helper ini saat ini tidak dipakai di mana pun (dead code) —
+// moderator TIDAK auto-scan tiap pesan; ia hanya jalan via tool agent
+// saat ada laporan. Dipertahankan sebagai utilitas; jangan dianggap
+// sebagai pemicu moderasi otomatis.
 export function isModerationReportIntent(text: string): boolean {
   const clean = text.trim()
   if (!clean) return false

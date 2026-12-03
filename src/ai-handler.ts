@@ -1,6 +1,7 @@
 import { generateFlowImage } from './services/flow-image-service.js'
 import OpenAI from 'openai'
 import { buildPersonaSystemPrompt, DEFAULT_ALLY_PERSONA } from './services/ai-persona-engine.js'
+import { classifyAiError, formatRateLimitWait, isRateLimitError, noteRateLimit, parseRateLimitResetMs, sleep, waitForRateLimitGate } from './services/rate-limit-gate.js'
 
 /**
  * Generic OpenAI-compatible AI provider.
@@ -72,13 +73,30 @@ export interface AiHandlerOptions {
   readonly preserveNewlines?: boolean
 }
 
-export type AiErrorCode = 'missing_api_key' | 'invalid_input' | 'provider_unavailable'
+export type AiErrorCode = 'missing_api_key' | 'invalid_input' | 'provider_unavailable' | 'rate_limited' | 'timeout' | 'empty_response'
 
 export class AiHandlerError extends Error {
   constructor(readonly code: AiErrorCode, message: string) {
     super(message)
     this.name = 'AiHandlerError'
   }
+}
+
+function toHonestAiError(error: unknown, otherError?: unknown): AiHandlerError {
+  const classified = classifyAiError(error)
+  if (classified.kind === 'rate_limit') {
+    return new AiHandlerError('rate_limited', 'Kuota AI lagi habis, coba lagi ' + formatRateLimitWait(classified.resetMs ?? 60_000) + ' ya~')
+  }
+  if (classified.kind === 'timeout') {
+    return new AiHandlerError('timeout', 'Koneksi AI timeout nih, coba tanya lagi sebentar ya~')
+  }
+  if (classified.kind === 'empty') {
+    return new AiHandlerError('empty_response', 'AI mengembalikan jawaban kosong, coba tanya lagi ya~')
+  }
+  if (otherError !== undefined && classifyAiError(otherError).kind !== 'provider') {
+    return toHonestAiError(otherError)
+  }
+  return new AiHandlerError('provider_unavailable', 'AI provider tidak tersedia.')
 }
 
 function normalizeInput(message: string, preserveNewlines = false): string {
@@ -126,16 +144,37 @@ export function createOpenAiCompatibleTransport(options: { apiKey: string; baseU
       role: entry.role,
       content: entry.content,
     }))
-    const response = await client.chat.completions.create({
-      model,
-      messages: [
-        { role: 'system', content: activeSystemPrompt },
-        ...historyMessages,
-        { role: 'user', content: userMessage },
-      ],
-      max_tokens: maxTokens,
-      stream: false,
-    })
+    await waitForRateLimitGate()
+    const callOnce = () =>
+      client.chat.completions.create({
+        model,
+        messages: [
+          { role: 'system', content: activeSystemPrompt },
+          ...historyMessages,
+          { role: 'user', content: userMessage },
+        ],
+        max_tokens: maxTokens,
+        stream: false,
+      })
+    let response: Awaited<ReturnType<typeof callOnce>>
+    try {
+      response = await callOnce()
+    } catch (error) {
+      // P2.7: 429 dengan reset singkat ditunggu sekali lalu dicoba ulang;
+      // reset lama langsung dilempar supaya pemanggil bisa menjawab jujur.
+      if (isRateLimitError(error)) {
+        const resetMs = parseRateLimitResetMs(error)
+        if (resetMs !== undefined) noteRateLimit(resetMs)
+        if (resetMs !== undefined && resetMs <= 30_000) {
+          await sleep(resetMs + 250)
+          response = await callOnce()
+        } else {
+          throw error
+        }
+      } else {
+        throw error
+      }
+    }
     return { content: response.choices[0]?.message?.content }
   }
 }
@@ -184,7 +223,7 @@ export function createAiHandler(options: AiHandlerOptions = {}): (message: strin
     }
     options.logger?.warn({ attempt: 'primary' satisfies AiAttempt, errorName: safeErrorName(primaryError), status: safeErrorStatus(primaryError) }, 'AI provider attempt failed')
 
-    if (!fallbackEnabled) throw new AiHandlerError('provider_unavailable', 'AI provider tidak tersedia.')
+    if (!fallbackEnabled) throw toHonestAiError(primaryError)
 
     try {
       const fallback = boundedOutput((await fallbackTransport!({ model: fallbackModel, userMessage: input, ...extraPayload })).content ?? '')
@@ -195,7 +234,7 @@ export function createAiHandler(options: AiHandlerOptions = {}): (message: strin
         throw fallbackError
       }
       options.logger?.warn({ attempt: 'fallback' satisfies AiAttempt, errorName: safeErrorName(fallbackError), status: safeErrorStatus(fallbackError) }, 'AI provider fallback failed')
-      throw new AiHandlerError('provider_unavailable', 'AI provider tidak tersedia.')
+      throw toHonestAiError(fallbackError, primaryError)
     }
   }
 }
