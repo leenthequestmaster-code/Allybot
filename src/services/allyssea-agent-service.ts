@@ -18,7 +18,7 @@ import { isSameJid } from '../permissions.js'
 import { buildPersonaSystemPrompt, DEFAULT_CHLONA_PERSONA, type PersonaProfile } from './ai-persona-engine.js'
 import type { AiTurn } from './ai-memory-service.js'
 import type { ChatHistoryService } from './chat-history-service.js'
-import { isAllowedAgentSlotKey, isSuspiciousMemoryText, type AllybotMemoryService } from './allybot-memory-service.js'
+import { classifyGroupTier, isAllowedAgentSlotKey, isSuspiciousMemoryText, type AllybotMemoryService } from './allybot-memory-service.js'
 import type { AllysseaRpBridgeService } from './allyssea-rp-bridge.js'
 import type { LivingModeratorService } from './living-moderator-service.js'
 import type { SandboxComputeService } from './sandbox-compute-service.js'
@@ -415,7 +415,7 @@ export class AllysseaAgentService implements Service {
         'ATURAN WAJIB PEMANGGILAN TOOL (JANGAN MENOLAK JIKA TOOL TERSEDIA):',
         '- Bila user meminta sesuatu yang dikerjakan salah satu command bot di [DAFTAR COMMAND BOT] di bawah, WAJIB panggil `dispatch_bot_tool` dengan `commandName` persis nama command itu dan `argsText` = argumennya. Contoh: cari gambar Pinterest -> `commandName: "pin", argsText: "<kata kunci>"`; putar lagu -> `commandName: "play", argsText: "<judul lagu>"`; cari gambar biasa -> `commandName: "image", argsText: "<kata kunci>"`; cek cuaca -> `commandName: "cuaca", argsText: "<kota>"`; cari di Wikipedia -> `commandName: "wiki", argsText: "<topik>"`; lirik lagu -> `commandName: "lirik", argsText: "<judul lagu>"`; buat stiker -> `commandName: "s"` atau `"brat"` atau `"smeme"`; jadwal sholat -> `commandName: "sholat", argsText: "<kota>"`; terjemahan -> `commandName: "translate"`; ringkas teks -> `commandName: "ringkas"`; QR code -> `commandName: "qr"`; voice note -> `commandName: "tts"`. Daftar itu LENGKAP — kalau yang diminta ada di daftar, tool-nya PASTI ada: JANGAN menolak, JANGAN menyuruh user mengetik command manual, JANGAN menjawab dengan teks biasa. (Pengecualian: di grup OOC mode terbatas, command media/musik/download hanya boleh di Voice & Bot Room / DM — arahkan ke sana.)',
         '- Buat/edit gambar atau video AI di Bot Room / DM: panggil `flow_studio`.',
-        '- Baca/cari obrolan atau kejadian di grup lain (lintas grup publik Allyssea): WAJIB panggil `search_cross_group_archive` dengan 1-2 kata kunci saja (BUKAN kalimat) dan `groupName` bila user menyebut grup tertentu; jika butuh konteks lebih panjang di grup yang sedang aktif, panggil `read_group_history`. Bila hasil arsip kosong, JANGAN jawab "tidak bisa mengakses arsip" — sebutkan kata kunci yang kamu pakai dan cakupannya (grup publik saja, sejak 26 Nov 2026), lalu tawarkan kata kunci lain.',
+        '- Baca/cari obrolan atau kejadian di grup lain (lintas grup publik Allyssea): WAJIB panggil `search_cross_group_archive` dengan 1-2 kata kunci saja (BUKAN kalimat) dan `groupName` bila user menyebut grup tertentu; jika butuh konteks lebih panjang di grup yang sedang aktif, panggil `read_group_history`. Bila hasil arsip kosong, JANGAN jawab "tidak bisa mengakses arsip" — sebutkan kata kunci yang kamu pakai dan cakupannya (grup publik saja, sejak 26 Nov 2026), lalu tawarkan kata kunci lain. Bila tool mengembalikan `isStaffGroup`, sampaikan dengan jujur bahwa arsip grup tersebut bersifat internal (grup staff) dan tidak bisa diakses dari sini — bukan "tidak ditemukan".',
         '- Info dunia/lore/panduan Allyssea atau cek Sona/karakter: panggil `search_knowledge_vault` / tool Sona.',
         '- Lapor spam/toxic/pelanggaran UU OOC atau minta mute/warn: panggil `run_moderation_triage`.',
         '- Tag/ping member tertentu di grup: panggil `resolve_group_mentions` lalu tulis `@<nomor>` persis seperti token hasil tool (maks 5 orang). Jika Admin/Owner minta `@semua`/`@all`/tagall, panggil `tag_all_group_members`.',
@@ -486,7 +486,7 @@ export class AllysseaAgentService implements Service {
       }),
 
       search_cross_group_archive: tool({
-        description: 'Cari arsip chat dan ringkasan episodik lintas grup PUBLIK Allyssea (OOC, RP, Guide, Database Update, Announcement, Voice & Bot Room). Tabel publik terpisah secara fisik dari tabel Pillar/Ops/DM sehingga info internal Pillar tidak mungkin bocor. `query` HARUS 1-2 kata kunci, BUKAN kalimat. Isi `groupName` bila user menyebut grup tertentu — pencarian dibatasi ke grup itu saja. Bila hasil kosong, JANGAN jawab "tidak bisa mengakses arsip": sebutkan kata kunci yang dipakai dan cakupannya (grup publik saja, sejak 26 Nov 2026), lalu tawarkan kata kunci lain.',
+        description: 'Cari arsip chat dan ringkasan episodik lintas grup PUBLIK Allyssea (OOC, RP, Guide, Database Update, Announcement, Voice & Bot Room). Tabel publik terpisah secara fisik dari tabel Pillar/Ops/DM sehingga info internal Pillar tidak mungkin bocor. `query` HARUS 1-2 kata kunci, BUKAN kalimat. Isi `groupName` bila user menyebut grup tertentu — pencarian dibatasi ke grup itu saja. Bila hasil kosong, JANGAN jawab "tidak bisa mengakses arsip": sebutkan kata kunci yang dipakai dan cakupannya (grup publik saja, sejak 26 Nov 2026), lalu tawarkan kata kunci lain. Bila `groupName` merujuk ke grup staff (Pillar/Ops), tool mengembalikan penanda `isStaffGroup` — sampaikan apa adanya: arsip grup itu bersifat internal (grup staff) dan tidak bisa diakses dari sini; JANGAN jawab "tidak ditemukan".',
         inputSchema: z.object({
           query: z.string().min(2).max(120).describe('Kata kunci topik, nama karakter, atau nama member yang dicari'),
           groupName: z.string().min(2).max(80).optional().describe('Nama grup Allyssea yang arsipnya dicari (mis. "Holzishire", "OOC"). Kosongkan bila mencari di semua grup publik.'),
@@ -503,6 +503,7 @@ export class AllysseaAgentService implements Service {
           let groupJid: string | undefined
           let groupLabel: string | undefined
           let groupNotFound: string | undefined
+          let staffGroup: { name: string; tier: 'pillar' | 'ops' } | undefined
           if (groupName?.trim()) {
             const needle = groupName.trim().toLowerCase()
             const match = rawGroups.find((g) => g.name.toLowerCase() === needle)
@@ -510,6 +511,9 @@ export class AllysseaAgentService implements Service {
             if (match) {
               groupJid = match.jid
               groupLabel = match.name
+              // P0-3: arsip grup staff (Pillar/Ops) bersifat internal — tidak dibuka ke pencarian publik.
+              const tier = classifyGroupTier(match.jid)
+              if (tier === 'pillar' || tier === 'ops') staffGroup = { name: match.name, tier }
             } else {
               groupNotFound = groupName.trim()
             }
@@ -522,9 +526,23 @@ export class AllysseaAgentService implements Service {
               since: '2026-11-26',
               searchedQuery: query,
               groupNotFound,
-              availablePublicGroups: rawGroups.map((g) => g.name),
+              availablePublicGroups: rawGroups.filter((g) => classifyGroupTier(g.jid) === 'public').map((g) => g.name),
               summaries: [],
               messages: [],
+            }
+          }
+          if (staffGroup) {
+            this.logger?.debug({ tool: 'search_cross_group_archive', query, group: staffGroup.name, tier: staffGroup.tier, hits: 0 }, 'archive search')
+            return {
+              allowed: true,
+              scope: 'public_only',
+              since: '2026-11-26',
+              searchedQuery: query,
+              isStaffGroup: true,
+              staffGroupName: staffGroup.name,
+              staffGroupTier: staffGroup.tier,
+              messages: [],
+              summaries: [],
             }
           }
           const [messages, summaries] = await Promise.all([
