@@ -14,6 +14,7 @@ import type {
 import { isGroupJid } from '../framework/validation.js'
 import { initSqliteDatabase, type DatabaseInstance } from '../storage-helpers.js'
 import { AGENT_PRIMARY_MODEL, sanitizeUntrustedTranscript } from './allyssea-agent-service.js'
+import { sanitizeAiOutput } from './output-sanitizer.js'
 import type { AllybotMemoryService } from './allybot-memory-service.js'
 import type { ChatHistoryService } from './chat-history-service.js'
 import type { GroupSafetyService } from './group-safety-service.js'
@@ -920,8 +921,17 @@ export class LivingModeratorService implements Service {
     // If reported via DM/PC, send neutral SOP action notice to OOC group & confirm to reporter privately
     if (!isGroup) {
       const groupNotice = replyWithMention || `🛡️ Tindakan moderasi otomatis dijalankan berdasarkan aturan UU OOC (${validAppliedFindings.map((f) => f.sopId).join(', ')}).`
+      // Anti-bocor: groupNotice berisi teks hasil model (verdict.publicReply)
+      // yang dikirim langsung ke grup publik — sanitasi dulu. Log hanya hitungan.
+      const sanitizedNotice = sanitizeAiOutput(groupNotice)
+      if (sanitizedNotice.redactedCount > 0) {
+        this.logger?.warn(
+          { redacted: sanitizedNotice.redactedCount, kinds: sanitizedNotice.redactedKinds },
+          'output sanitizer redacted internal patterns from moderator notice',
+        )
+      }
       try {
-        await whatsapp.sendText(targetGroupJid, groupNotice, {
+        await whatsapp.sendText(targetGroupJid, sanitizedNotice.text, {
           ...(targetMentions.length > 0 ? { mentions: targetMentions } : {}),
         })
       } catch {}

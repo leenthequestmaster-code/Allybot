@@ -7,6 +7,7 @@ import {
 } from '../../ai-handler.js'
 import type { ChatHistoryService } from '../../services/chat-history-service.js'
 import { classifyAiError, formatRateLimitWait } from '../../services/rate-limit-gate.js'
+import { sanitizeAiOutput } from '../../services/output-sanitizer.js'
 
 const REKAP_COMMAND_COOLDOWN_MS = 20_000
 
@@ -32,6 +33,12 @@ const REKAP_SYSTEM_PROMPT = [
 
 function safeFailureMessage(error: unknown): string {
   if (error instanceof AiHandlerError) {
+    // Anti-bocor: jangan kembalikan error.message mentah (bisa memuat detail
+    // internal seperti batas konteks/token dari transport).
+    if (error.code === 'invalid_input') {
+      if (/^Pesan AI kosong/.test(error.message)) return 'Pesan AI kosong.'
+      return 'Pesan atau konteksnya kepanjangan nih, coba dipersingkat ya~'
+    }
     if (error.code === 'missing_api_key') {
       return 'Fitur AI belum dikonfigurasi, hubungi pengurus bot ya.'
     }
@@ -123,6 +130,13 @@ export function createRekapPlugin(whatsapp: any, options: RekapPluginOptions = {
 
           try {
             const summary = await aiHandler(prompt)
+            const sanitizedSummary = sanitizeAiOutput(summary)
+            if (sanitizedSummary.redactedCount > 0) {
+              commandContext.logger.warn(
+                { redacted: sanitizedSummary.redactedCount, kinds: sanitizedSummary.redactedKinds },
+                'output sanitizer redacted internal patterns from rekap summary',
+              )
+            }
 
             const formatted = [
               '*Allybot Rekap*',
@@ -130,7 +144,7 @@ export function createRekapPlugin(whatsapp: any, options: RekapPluginOptions = {
               `• Periode    : ${messages.length} pesan (${firstTime} - ${lastTime} WIB)`,
               `• Partisipan : ${participants.length} anggota (${participants.slice(0, 4).join(', ')}${participants.length > 4 ? '...' : ''})`,
               '────────────────────────',
-              summary.trim(),
+              sanitizedSummary.text.trim(),
               '────────────────────────',
               '*© Allyssea Roleplay Community*',
             ].join('\n')

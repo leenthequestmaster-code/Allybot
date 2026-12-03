@@ -41,6 +41,7 @@ import {
   DEFAULT_ALLY_PERSONA,
   formatToWhatsApp,
 } from '../../services/ai-persona-engine.js'
+import { sanitizeAiOutput } from '../../services/output-sanitizer.js'
 
 const AI_COMMAND_COOLDOWN_MS = 3_000
 
@@ -153,7 +154,13 @@ function pipeInput(context: CommandContext): { target: string; text: string } | 
 
 function safeFailureMessage(error: unknown): string {
   if (error instanceof AiHandlerError) {
-    if (error.code === 'invalid_input') return error.message
+    // Anti-bocor: JANGAN kembalikan error.message mentah — pesan invalid_input
+    // dari transport bisa memuat detail internal (mis. batas konteks/token).
+    // Hanya pesan kosong yang dipakai ulang; sisanya jadi pesan generik.
+    if (error.code === 'invalid_input') {
+      if (/^Pesan AI kosong/.test(error.message)) return 'Pesan AI kosong.'
+      return 'Pesan atau konteksnya kepanjangan nih, coba dipersingkat ya~ ✍️'
+    }
     if (error.code === 'missing_api_key') return 'Fitur AI belum siap dipakai nih, colek owner ya~ 🙏'
     if (error.code === 'rate_limited' || error.code === 'timeout' || error.code === 'empty_response') return error.message
   }
@@ -162,6 +169,22 @@ function safeFailureMessage(error: unknown): string {
   if (classified.kind === 'timeout') return 'Koneksi AI timeout nih, coba tanya lagi sebentar ya~ 🙏'
   if (classified.kind === 'empty') return 'AI mengembalikan jawaban kosong, coba tanya lagi ya~ 🙏'
   return 'Lagi pusing nih, coba tanya lagi beberapa saat ya~ 🤖🙏'
+}
+
+// Anti-bocor: sanitasi balasan AI sebelum dikirim ke user. Log hanya
+// hitungan + jenis pola yang di-redact, TANPA nilai yang dihapus.
+function sanitizeReply(
+  text: string,
+  logger?: { warn: (...args: any[]) => void },
+): string {
+  const sanitized = sanitizeAiOutput(text)
+  if (sanitized.redactedCount > 0) {
+    logger?.warn(
+      { redacted: sanitized.redactedCount, kinds: sanitized.redactedKinds },
+      'output sanitizer redacted internal patterns',
+    )
+  }
+  return sanitized.text
 }
 
 function extractImageSourceFromMessage(message: CoreMessage): { descriptor: any; source: 'direct' | 'quoted' } | undefined {
@@ -580,7 +603,7 @@ export function createAiPlugin(options: AiPluginOptions = {}): Plugin {
 
               const prompt = rawPrompt || (quotedText ? `Perhatikan gambar ini berdasarkan konteks berikut:\n"${quotedText}"` : undefined)
               const result = await describeImageWithAi(dataUrl, prompt)
-              const formattedResult = formatToWhatsApp(result)
+              const formattedResult = formatToWhatsApp(sanitizeReply(result, commandContext.logger))
               await memory?.appendExchange(commandContext.message.remoteJid, senderJid, prompt ?? '[Kirim Gambar]', formattedResult)
               await commandContext.reply(formattedResult)
             } catch (error) {
@@ -664,7 +687,7 @@ export function createAiPlugin(options: AiPluginOptions = {}): Plugin {
               }
             }
 
-            const formattedReply = formatToWhatsApp(rawReply)
+            const formattedReply = formatToWhatsApp(sanitizeReply(rawReply, commandContext.logger))
             const typingDelayMs =
               options.humanTypingDelayMs !== undefined
                 ? options.humanTypingDelayMs
@@ -911,7 +934,7 @@ export function createAiPlugin(options: AiPluginOptions = {}): Plugin {
               const dataUrl = `data:${mime};base64,${base64}`
               const visionPrompt = instruction || (message.quotedText ? `Perhatikan gambar ini berdasarkan konteks: "${message.quotedText}"` : undefined)
               const result = await describeImageWithAi(dataUrl, visionPrompt)
-              const formattedResult = formatToWhatsApp(result)
+              const formattedResult = formatToWhatsApp(sanitizeReply(result, context.logger))
               await memory?.appendExchange(message.remoteJid, senderJid, visionPrompt ?? '[Gambar]', formattedResult)
               await whatsapp.sendText(message.remoteJid, formattedResult)
             } catch (error) {
@@ -984,7 +1007,7 @@ export function createAiPlugin(options: AiPluginOptions = {}): Plugin {
             }
           }
 
-          const formattedReply = formatToWhatsApp(rawReply)
+          const formattedReply = formatToWhatsApp(sanitizeReply(rawReply, context.logger))
           const typingDelayMs =
             options.humanTypingDelayMs !== undefined
               ? options.humanTypingDelayMs
@@ -1053,7 +1076,7 @@ export function createAiPlugin(options: AiPluginOptions = {}): Plugin {
           }
           try {
             const response = await handler(`Terjemahkan teks berikut ke bahasa ${input.target}. Pertahankan makna dan jangan menambahkan penjelasan:\n${input.text}`)
-            await commandContext.reply(`🌐 *Terjemahan*\n${formatToWhatsApp(response)}`)
+            await commandContext.reply(`🌐 *Terjemahan*\n${formatToWhatsApp(sanitizeReply(response, commandContext.logger))}`)
           } catch (error) {
             commandContext.logger.warn({ errorName: error instanceof Error ? error.name : 'UnknownError' }, 'translate command failed safely')
             await commandContext.reply(safeFailureMessage(error))
@@ -1078,7 +1101,7 @@ export function createAiPlugin(options: AiPluginOptions = {}): Plugin {
           }
           try {
             const response = await handler(`Ringkas teks berikut menjadi beberapa kalimat singkat dalam bahasa Indonesia. Jangan menambahkan fakta baru:\n${text}`)
-            await commandContext.reply(`📝 *Ringkasan*\n${formatToWhatsApp(response)}`)
+            await commandContext.reply(`📝 *Ringkasan*\n${formatToWhatsApp(sanitizeReply(response, commandContext.logger))}`)
           } catch (error) {
             commandContext.logger.warn({ errorName: error instanceof Error ? error.name : 'UnknownError' }, 'summarize command failed safely')
             await commandContext.reply(safeFailureMessage(error))
@@ -1107,7 +1130,7 @@ export function createAiPlugin(options: AiPluginOptions = {}): Plugin {
           }
           try {
             const response = await handler(`Analisis teks berikut dan tentukan apakah ditulis oleh AI atau manusia. Berikan skor kepercayaan 0-100% dan alasan singkat:\n\n${text}`)
-            await commandContext.reply(`🔍 *AI Detection*\n${formatToWhatsApp(response)}`)
+            await commandContext.reply(`🔍 *AI Detection*\n${formatToWhatsApp(sanitizeReply(response, commandContext.logger))}`)
           } catch (error) {
             commandContext.logger.warn({ errorName: error instanceof Error ? error.name : 'UnknownError' }, 'AI detection failed safely')
             await commandContext.reply(safeFailureMessage(error))
