@@ -43,6 +43,15 @@ import {
 
 const AI_COMMAND_COOLDOWN_MS = 3_000
 
+// P1.3 — anti-loop untuk mention handler:
+// (a) in-flight dedupe: pesan yang sama (chat + id) hanya diproses sekali
+//     dalam 60 detik. Entri dipertahankan selama TTL (bukan dihapus di
+//     finally) supaya pengiriman ganda/redelivery Baileys ikut tertahan.
+// (b) cooldown per (chat, sender): samakan dengan !ai (3 detik).
+const MENTION_IN_FLIGHT_TTL_MS = 60_000
+const mentionInFlight = new Map<string, number>()
+const mentionCooldown = new Map<string, number>()
+
 export function isVoiceResponseRequested(prompt: string, incomingAudio = false): boolean {
   const p = prompt.toLowerCase()
 
@@ -662,6 +671,8 @@ export function createAiPlugin(options: AiPluginOptions = {}): Plugin {
             await memory?.appendExchange(commandContext.message.remoteJid, senderJid, finalPrompt, formattedReply)
 
             const wantsVoice = isVoiceResponseRequested(rawPrompt)
+            // P1.4 (a) VN ATAU teks — bila VN berhasil terkirim, teks tidak dikirim lagi.
+            let voiceReplySent = false
             if (wantsVoice && commandContext.whatsapp.sendMedia) {
               try {
                 if (commandContext.sendPresence) await commandContext.sendPresence('recording')
@@ -675,12 +686,13 @@ export function createAiPlugin(options: AiPluginOptions = {}): Plugin {
                   durationSeconds: speech.durationSeconds,
                   ptt: true,
                 })
+                voiceReplySent = true
               } catch (err) {
                 commandContext.logger.warn({ err }, 'failed generating voice reply for !ai')
               }
             }
 
-            await commandContext.reply(formattedReply)
+            if (!voiceReplySent) await commandContext.reply(formattedReply)
           } catch (error) {
             commandContext.logger.warn({ errorName: error instanceof Error ? error.name : 'UnknownError' }, 'AI command failed safely')
             await commandContext.reply(safeFailureMessage(error))
@@ -691,6 +703,17 @@ export function createAiPlugin(options: AiPluginOptions = {}): Plugin {
       // 1C. Natural @Allybot Mention, Reply-Chain & Smart !menu Command Router
       context.events.on('message.received', async (message: CoreMessage) => {
         if (message.fromMe) return
+        // P1.3 (a) in-flight dedupe — di-set sebelum await pertama.
+        // Hanya bila message.id ada, supaya pesan tanpa id tidak saling menahan.
+        if (message.id) {
+          const mentionKey = `${message.remoteJid}::${message.id}`
+          const mentionNow = Date.now()
+          for (const [key, ts] of mentionInFlight) {
+            if (mentionNow - ts > MENTION_IN_FLIGHT_TTL_MS) mentionInFlight.delete(key)
+          }
+          if (mentionInFlight.has(mentionKey)) return
+          mentionInFlight.set(mentionKey, mentionNow)
+        }
         const whatsapp = options.whatsapp
         if (!whatsapp) return
 
@@ -721,6 +744,16 @@ export function createAiPlugin(options: AiPluginOptions = {}): Plugin {
         if (!detection.triggered) return
 
         const senderJid = message.senderJid ?? message.remoteJid
+        // P1.3 (b) cooldown per (chat, sender) — samakan dengan !ai (3 detik).
+        // Dicatat saat run dimulai; pesan wake kedua dalam 3 detik ditahan.
+        const cooldownKey = `${message.remoteJid}::${senderJid}`
+        const cooldownNow = Date.now()
+        for (const [key, ts] of mentionCooldown) {
+          if (cooldownNow - ts > MENTION_IN_FLIGHT_TTL_MS) mentionCooldown.delete(key)
+        }
+        const lastMentionRun = mentionCooldown.get(cooldownKey)
+        if (lastMentionRun !== undefined && cooldownNow - lastMentionRun < AI_COMMAND_COOLDOWN_MS) return
+        mentionCooldown.set(cooldownKey, cooldownNow)
         if (isGroupJid(message.remoteJid) && typeof context.services?.has === 'function' && context.services.has('gatekeeper')) {
           const gk = context.services.get('gatekeeper') as {
             isOwner?: (jid: string) => boolean
@@ -958,6 +991,8 @@ export function createAiPlugin(options: AiPluginOptions = {}): Plugin {
           await memory?.appendExchange(message.remoteJid, senderJid, boundedInstruction, formattedReply)
 
           const wantsVoice = isVoiceResponseRequested(boundedInstruction, isAudio)
+          // P1.4 (a) VN ATAU teks — bila VN berhasil terkirim, teks tidak dikirim lagi.
+          let voiceReplySent = false
           if (wantsVoice && whatsapp.sendMedia) {
             try {
               await sendPresence('recording')
@@ -971,16 +1006,19 @@ export function createAiPlugin(options: AiPluginOptions = {}): Plugin {
                 durationSeconds: speech.durationSeconds,
                 ptt: true,
               })
+              voiceReplySent = true
             } catch (err) {
               context.logger.warn({ err }, 'failed generating voice reply for mention')
             }
           }
 
-          await whatsapp.sendText(
-            message.remoteJid,
-            formattedReply,
-            agentMentions.length > 0 ? { mentions: [...agentMentions] } : undefined,
-          )
+          if (!voiceReplySent) {
+            await whatsapp.sendText(
+              message.remoteJid,
+              formattedReply,
+              agentMentions.length > 0 ? { mentions: [...agentMentions] } : undefined,
+            )
+          }
         } catch (error) {
           context.logger.warn({ errorName: error instanceof Error ? error.name : 'UnknownError' }, 'AI mention handler failed safely')
           await whatsapp.sendText(message.remoteJid, safeFailureMessage(error)).catch(() => {})

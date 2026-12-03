@@ -27,6 +27,11 @@ export function detectChlonaWake(
   const isAudio = message.media?.kind === 'audio'
   const isGroup = isGroupJid(message.remoteJid)
 
+  // P1.3 (c) defense-in-depth: pesan dari bot sendiri tidak pernah wake.
+  if (message.fromMe) {
+    return { triggered: false, cleanText: rawText, triggerKind: 'none', reason: 'own_message', mentionsBotToken: false }
+  }
+
   const botJid = whatsapp?.userJid
   const botLid = whatsapp?.userLid
   const botPhone = botJid?.split('@')[0]?.split(':')[0]
@@ -70,7 +75,10 @@ export function detectChlonaWake(
     Boolean(quotedSender) &&
     ((Boolean(botJid) && isSameJid(quotedSender, botJid)) || (Boolean(botLid) && isSameJid(quotedSender, botLid)))
   const quotedLooksLikeAi = Boolean(
-    message.quotedText && /(?:Chlona|Allybot|\bAI\b|^🤖)/i.test(message.quotedText.trim()),
+    // P1.3 (d) heuristik reply diketatkan: quoted text harus DIAWALI
+    // signature bot (nama Chlona/Allybot, opsional didahului 🤖) — bukan
+    // sekadar mengandung kata "AI"/"Chlona" di tengah kalimat.
+    message.quotedText && /^(?:🤖\s*)?(?:Chlona|Allybot)\b/i.test(message.quotedText.trim()),
   )
   if (repliedToBotJid || (!quotedSender && quotedLooksLikeAi)) {
     return {

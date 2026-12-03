@@ -1030,6 +1030,8 @@ export function createVerifyPlugin(whatsapp: WhatsAppPort): Plugin {
 
       // ── URL interceptor (existing, tidak diubah) ──────────────────────────
       context.events.on('message.received', async (message: CoreMessage) => {
+        // P1.3 (c) defense-in-depth: pesan dari bot sendiri tidak pernah diproses.
+        if (message.fromMe) return
         const text = message.text?.trim()
         if (!text) return
         if (!URL_REGEX.test(text)) return
