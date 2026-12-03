@@ -29,6 +29,8 @@ import type { AfkService } from './afk-service.js'
 import type { ChessService } from './chess-service.js'
 import { parseNaturalTimeIndonesian, parseRecapDateRange, formatWibDateTime } from './natural-time.js'
 import { getJadwal } from './sholat-api.js'
+import Database from 'better-sqlite3'
+import { initSqliteDatabase } from '../storage-helpers.js'
 
 export const AGENT_PRIMARY_MODEL = 'ag/gemini-4-hydrogen-medium'
 export const DEFAULT_DAILY_TOKEN_BUDGET = 40_000
@@ -49,6 +51,46 @@ const HISTORY_MAX_TOTAL_CHARS = 40_000
 // karakter/pesan — satu panggilan bisa ~80 ribu karakter).
 const ARCHIVE_SEARCH_MAX_ROWS = 20
 const ARCHIVE_SEARCH_MAX_CHARS_PER_MESSAGE = 800
+
+// P1 (akuntansi biaya harian): batas pemakaian harian kumulatif (token
+// input+output). Default 8 juta — pemakaian nyata 24 jam terakhir
+// (2026-12-03): 221 turn, total ~4,93 juta token, jadi ambang ini memberi
+// ~60% ruang sebelum alert 100%. Ambang peringatan: 80% dan 100%.
+export const DEFAULT_DAILY_USAGE_LIMIT_TOKENS = 8_000_000
+const DAILY_USAGE_WARN_PCT = 80
+
+export interface DailyUsageSummary {
+  readonly date: string
+  readonly inputTokens: number
+  readonly outputTokens: number
+  readonly turns: number
+  readonly totalTokens: number
+  readonly limitTokens: number
+  readonly usagePct: number
+}
+
+const WIB_OFFSET_MS = 7 * 60 * 60 * 1000
+export function wibDateString(nowMs: number = Date.now()): string {
+  return new Date(nowMs + WIB_OFFSET_MS).toISOString().slice(0, 10)
+}
+
+function emptyDailyUsage(date: string, limitTokens: number): DailyUsageSummary {
+  return { date, inputTokens: 0, outputTokens: 0, turns: 0, totalTokens: 0, limitTokens, usagePct: 0 }
+}
+
+// Helper cek admin grup (dipakai tag_all + schedule_group_message —
+// pola yang sama, diekstrak supaya bisa diuji). Owner dicek terpisah
+// oleh pemanggil (isOwner).
+export function isSenderGroupAdmin(
+  participants: readonly { readonly jid: string; readonly role?: string }[],
+  senderAliases: readonly string[],
+): boolean {
+  return participants.some(
+    (p) =>
+      (p.role === 'admin' || p.role === 'superadmin') &&
+      senderAliases.some((a) => isSameJid(p.jid, a)),
+  )
+}
 
 const BLOCKED_COMMANDS_IN_AGENT = new Set([
   'pay', 'transfer', 'tf', 'bank', 'deposit', 'depo', 'withdraw', 'tarik',
@@ -248,6 +290,8 @@ export interface AllysseaAgentServiceOptions {
   readonly fallbackEnabled?: boolean
   readonly dailyTokenBudget?: number
   readonly archiveTokenBudget?: number
+  readonly dailyUsageLimitTokens?: number
+  readonly dailyUsageDbPath?: string
   readonly logger?: Logger
 }
 
@@ -335,6 +379,13 @@ export class AllysseaAgentService implements Service {
   private readonly fallbackEnabled: boolean
   private readonly dailyTokenBudget: number
   private readonly archiveTokenBudget: number
+  private readonly dailyUsageLimitTokens: number
+  private readonly dailyUsageDbPath?: string
+  private usageDb: Database.Database | null = null
+  private usageDbFailed = false
+  private readonly usageMemory = new Map<string, { inputTokens: number; outputTokens: number; turns: number }>()
+  private usageWarned80For = ''
+  private usageWarned100For = ''
   private readonly telemetryLog: AgentTelemetryRecord[] = []
 
   constructor(options: AllysseaAgentServiceOptions = {}) {
@@ -347,6 +398,11 @@ export class AllysseaAgentService implements Service {
     this.fallbackEnabled = options.fallbackEnabled ?? process.env.AI_FALLBACK_ENABLED === 'true'
     this.dailyTokenBudget = options.dailyTokenBudget ?? DEFAULT_DAILY_TOKEN_BUDGET
     this.archiveTokenBudget = options.archiveTokenBudget ?? DEFAULT_ARCHIVE_TOKEN_BUDGET
+    const envLimit = Number(process.env.AI_DAILY_USAGE_LIMIT_TOKENS)
+    this.dailyUsageLimitTokens =
+      options.dailyUsageLimitTokens ??
+      (Number.isFinite(envLimit) && envLimit > 0 ? envLimit : DEFAULT_DAILY_USAGE_LIMIT_TOKENS)
+    this.dailyUsageDbPath = options.dailyUsageDbPath
     this.logger = options.logger
   }
 
@@ -358,6 +414,113 @@ export class AllysseaAgentService implements Service {
     return [...this.telemetryLog]
   }
 
+  // --- Akuntansi biaya harian (P1) ---
+  // Penghitung kumulatif token per hari (WIB). Disimpan di SQLite bila
+  // dailyUsageDbPath tersedia (tahan restart), bila tidak in-memory.
+  // Ambang 80%/100% dicatat sekali per hari sebagai warn di journal.
+  private ensureUsageDb(): Database.Database | null {
+    if (this.usageDb) return this.usageDb
+    if (this.usageDbFailed || !this.dailyUsageDbPath) return null
+    try {
+      const db = initSqliteDatabase(this.dailyUsageDbPath)
+      db.exec(`
+        CREATE TABLE IF NOT EXISTS agent_daily_usage (
+          date TEXT PRIMARY KEY,
+          input_tokens INTEGER NOT NULL DEFAULT 0,
+          output_tokens INTEGER NOT NULL DEFAULT 0,
+          turns INTEGER NOT NULL DEFAULT 0,
+          updated_at INTEGER NOT NULL
+        );
+      `)
+      this.usageDb = db
+      return db
+    } catch (err) {
+      this.usageDbFailed = true
+      this.logger?.warn({ err }, 'Daily usage DB unavailable; falling back to in-memory accounting')
+      return null
+    }
+  }
+
+  private summarizeUsage(
+    date: string,
+    row: { inputTokens: number; outputTokens: number; turns: number },
+  ): DailyUsageSummary {
+    const totalTokens = row.inputTokens + row.outputTokens
+    return {
+      date,
+      inputTokens: row.inputTokens,
+      outputTokens: row.outputTokens,
+      turns: row.turns,
+      totalTokens,
+      limitTokens: this.dailyUsageLimitTokens,
+      usagePct: this.dailyUsageLimitTokens > 0 ? Math.round((totalTokens / this.dailyUsageLimitTokens) * 100) : 0,
+    }
+  }
+
+  recordDailyUsage(inputTokens: number, outputTokens: number, dateWib: string = wibDateString()): DailyUsageSummary {
+    const db = this.ensureUsageDb()
+    let row: { inputTokens: number; outputTokens: number; turns: number }
+    if (db) {
+      db.prepare(`
+        INSERT INTO agent_daily_usage (date, input_tokens, output_tokens, turns, updated_at)
+        VALUES (@date, @inputTokens, @outputTokens, 1, @now)
+        ON CONFLICT(date) DO UPDATE SET
+          input_tokens = input_tokens + excluded.input_tokens,
+          output_tokens = output_tokens + excluded.output_tokens,
+          turns = turns + 1,
+          updated_at = excluded.updated_at
+      `).run({ date: dateWib, inputTokens, outputTokens, now: Date.now() })
+      const found = db
+        .prepare('SELECT input_tokens AS inputTokens, output_tokens AS outputTokens, turns FROM agent_daily_usage WHERE date = ?')
+        .get(dateWib) as { inputTokens: number; outputTokens: number; turns: number }
+      row = found
+    } else {
+      const prev = this.usageMemory.get(dateWib) ?? { inputTokens: 0, outputTokens: 0, turns: 0 }
+      row = { inputTokens: prev.inputTokens + inputTokens, outputTokens: prev.outputTokens + outputTokens, turns: prev.turns + 1 }
+      this.usageMemory.set(dateWib, row)
+    }
+    const summary = this.summarizeUsage(dateWib, row)
+    if (summary.usagePct >= 100 && this.usageWarned100For !== dateWib) {
+      this.usageWarned100For = dateWib
+      this.logger?.warn(
+        { date: dateWib, totalTokens: summary.totalTokens, limitTokens: summary.limitTokens },
+        'Daily AI usage limit reached (100%)',
+      )
+    } else if (summary.usagePct >= DAILY_USAGE_WARN_PCT && this.usageWarned80For !== dateWib) {
+      this.usageWarned80For = dateWib
+      this.logger?.warn(
+        { date: dateWib, totalTokens: summary.totalTokens, limitTokens: summary.limitTokens, pct: summary.usagePct },
+        'Daily AI usage reached 80% of limit',
+      )
+    }
+    return summary
+  }
+
+  getDailyUsage(dateWib: string = wibDateString()): DailyUsageSummary {
+    const db = this.ensureUsageDb()
+    if (db) {
+      const found = db
+        .prepare('SELECT input_tokens AS inputTokens, output_tokens AS outputTokens, turns FROM agent_daily_usage WHERE date = ?')
+        .get(dateWib) as { inputTokens: number; outputTokens: number; turns: number } | undefined
+      return this.summarizeUsage(dateWib, found ?? { inputTokens: 0, outputTokens: 0, turns: 0 })
+    }
+    return this.summarizeUsage(dateWib, this.usageMemory.get(dateWib) ?? { inputTokens: 0, outputTokens: 0, turns: 0 })
+  }
+
+  getRecentDailyUsage(days = 7): DailyUsageSummary[] {
+    const db = this.ensureUsageDb()
+    if (db) {
+      const rows = db
+        .prepare('SELECT date, input_tokens AS inputTokens, output_tokens AS outputTokens, turns FROM agent_daily_usage ORDER BY date DESC LIMIT ?')
+        .all(days) as Array<{ date: string; inputTokens: number; outputTokens: number; turns: number }>
+      return rows.map((r) => this.summarizeUsage(r.date, r))
+    }
+    return [...this.usageMemory.entries()]
+      .sort((a, b) => b[0].localeCompare(a[0]))
+      .slice(0, days)
+      .map(([date, row]) => this.summarizeUsage(date, row))
+  }
+
   initialize(context?: ServiceContext): void {
     if (context?.logger) this.logger = context.logger
     this.logger?.info(
@@ -365,6 +528,7 @@ export class AllysseaAgentService implements Service {
         model: this.modelId,
         dailyTokenBudget: this.dailyTokenBudget,
         archiveTokenBudget: this.archiveTokenBudget,
+        dailyUsageLimitTokens: this.dailyUsageLimitTokens,
       },
       'AllysseaAgentService initialized (single-model Vercel AI SDK)',
     )
@@ -372,6 +536,12 @@ export class AllysseaAgentService implements Service {
 
   shutdown(): void {
     this.telemetryLog.length = 0
+    if (this.usageDb) {
+      try {
+        this.usageDb.close()
+      } catch {}
+      this.usageDb = null
+    }
   }
 
   async runMemberAgent(input: AgentRunInput): Promise<AgentRunResult> {
@@ -901,9 +1071,7 @@ export class AllysseaAgentService implements Service {
           }
           const meta = await input.whatsapp.getGroupMetadata(input.message.remoteJid)
           const senderAliases = gatekeeper?.getIdentityAliases?.(senderJid) ?? [senderJid]
-          const isGroupAdmin = meta.participants.some(
-            (p) => (p.role === 'admin' || p.role === 'superadmin') && senderAliases.some((a) => isSameJid(p.jid, a)),
-          )
+          const isGroupAdmin = isSenderGroupAdmin(meta.participants, senderAliases)
           if (!isOwner && !isGroupAdmin) {
             return { ok: false, reason: 'Maaf, hanya Admin grup atau Owner yang boleh tag semua member (@semua / @all).' }
           }
@@ -1156,7 +1324,7 @@ export class AllysseaAgentService implements Service {
       }),
 
       schedule_group_message: tool({
-        description: 'Jadwalkan pesan atau pengumuman otomatis di chat ini untuk dikirim tepat pada waktu yang diminta (10 menit hingga 14 hari ke depan).',
+        description: 'Jadwalkan pesan atau pengumuman otomatis di chat ini untuk dikirim tepat pada waktu yang diminta (10 menit hingga 14 hari ke depan). DI GRUP: hanya Admin grup atau Owner yang boleh menjadwalkan pesan ke grup; tolak bila pengirim bukan admin/owner.',
         inputSchema: z.object({
           whenText: z.string().min(2).max(120).describe('Waktu jadwal dalam bahasa Indonesia, misal: besok jam 8 malam, 30 menit lagi'),
           messageText: z.string().min(1).max(1000).describe('Isi pesan yang akan dikirim otomatis'),
@@ -1173,6 +1341,19 @@ export class AllysseaAgentService implements Service {
           const maxAt = Date.now() + 14 * 24 * 60 * 60_000
           if (dueAt < minAt || dueAt > maxAt) {
             return { ok: false, reason: 'Jadwal pesan hanya didukung antara 10 menit sampai 14 hari ke depan.' }
+          }
+          // P1 (G1): primitif broadcast tanpa otorisasi — di grup, hanya
+          // admin/owner yang boleh menjadwalkan pesan bot ke grup. Di DM,
+          // pengirim menjadwalkan ke chat-nya sendiri (seperti reminder).
+          if (isGroup) {
+            if (!input.whatsapp?.getGroupMetadata) {
+              return { ok: false, reason: 'Tidak bisa memverifikasi admin grup saat ini.' }
+            }
+            const meta = await input.whatsapp.getGroupMetadata(input.message.remoteJid)
+            const senderAliases = gatekeeper?.getIdentityAliases?.(senderJid) ?? [senderJid]
+            if (!isOwner && !isSenderGroupAdmin(meta.participants, senderAliases)) {
+              return { ok: false, reason: 'Maaf, hanya Admin grup atau Owner yang boleh menjadwalkan pesan ke grup ini.' }
+            }
           }
           const created = reminderSvc.createReminder(senderJid, input.message.remoteJid, messageText, dueAt, 'scheduled_message')
           return {
@@ -1475,7 +1656,13 @@ export class AllysseaAgentService implements Service {
     if (this.telemetryLog.length > MAX_TELEMETRY_RECORDS) {
       this.telemetryLog.shift()
     }
-    this.logger?.info({ agentTelemetry: telemetry }, 'Chlona agentic turn completed')
+    // P1: akuntansi biaya harian — catat token turn ini ke penghitung
+    // kumulatif hari ini (SQLite bila tersedia, bila tidak in-memory).
+    const dailyUsage = this.recordDailyUsage(usage.inputTokens ?? 0, usage.outputTokens ?? 0)
+    this.logger?.info(
+      { agentTelemetry: telemetry, dailyTotalTokens: dailyUsage.totalTokens },
+      'Chlona agentic turn completed',
+    )
 
     let finalText = text.trim() || 'Ada yang bisa aku bantu cek lagi?'
     // T3: bila model menulis `@Nama` (bukan `@<nomor>`), tulis ulang menjadi

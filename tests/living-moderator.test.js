@@ -485,3 +485,100 @@ test('LivingModerator enforces anti-abuse cooldown (2x false reports in 10m -> 1
     rmSync(dir, { recursive: true, force: true })
   }
 })
+
+test('LivingModerator records executed sanctions + verdict in the moderation audit chain (P1/G2)', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'living-mod-audit-'))
+  try {
+    const env = createTestEnv(dir)
+    await env.chatHistory.recordMessage({
+      id: 'MSG-REAL-OFFENDER',
+      remoteJid: env.groupJid,
+      senderJid: env.offenderJid,
+      pushName: 'Offender',
+      text: 'join server sebelah https://bit.ly/abc',
+      timestamp: env.clock() - 1000,
+      fromMe: false,
+    })
+    const mod = new LivingModeratorService({
+      databasePath: env.dbPath,
+      whatsapp: env.whatsapp,
+      botOwnerJid: env.ownerJid,
+      clock: env.clock,
+      logger,
+      verdictEvaluator: async () => ({
+        valid: true,
+        findings: [{
+          sopId: 'SOP-03',
+          targetJid: env.offenderJid,
+          messageIds: ['MSG-REAL-OFFENDER'],
+          reason: 'Promosi link server lain',
+        }],
+        publicReply: 'Pelanggaran promosi oleh pelaku ditindak.',
+      }),
+    })
+    await mod.initialize({ logger, services: env.services, commands: {}, events: {}, messageGates: {}, config: {} })
+    const before = env.suite.verifyAuditChain(env.groupJid).totalEvents
+    const res = await mod.handleReport({
+      message: {
+        id: 'rep-audit-1',
+        remoteJid: env.groupJid,
+        senderJid: env.reporterJid,
+        text: 'Chlona ada yang promosi',
+        timestamp: env.clock(),
+        fromMe: false,
+      },
+      instruction: 'ada yang promosi link luar',
+      services: env.services,
+    })
+    assert.equal(res.handled, true)
+    assert.equal(res.valid, true)
+    const after = env.suite.verifyAuditChain(env.groupJid)
+    assert.equal(after.valid, true)
+    // 1 baris sanksi (SOP-03) + 1 baris putusan — keduanya harus tercatat.
+    assert.ok(after.totalEvents >= before + 2, `audit chain harus bertambah >=2 (sanksi + putusan), sebelum=${before} sesudah=${after.totalEvents}`)
+    mod.shutdown()
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('LivingModerator records a verdict row when no violation is found (P1/G2)', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'living-mod-audit-noviolation-'))
+  try {
+    const env = createTestEnv(dir)
+    const mod = new LivingModeratorService({
+      databasePath: env.dbPath,
+      whatsapp: env.whatsapp,
+      botOwnerJid: env.ownerJid,
+      clock: env.clock,
+      logger,
+      verdictEvaluator: async () => ({
+        valid: false,
+        findings: [],
+        publicReply: 'Tidak ada pelanggaran.',
+      }),
+    })
+    await mod.initialize({ logger, services: env.services, commands: {}, events: {}, messageGates: {}, config: {} })
+    const before = env.suite.verifyAuditChain(env.groupJid).totalEvents
+    const res = await mod.handleReport({
+      message: {
+        id: 'rep-audit-2',
+        remoteJid: env.groupJid,
+        senderJid: env.reporterJid,
+        text: 'Chlona cek dong',
+        timestamp: env.clock(),
+        fromMe: false,
+      },
+      instruction: 'tolong cek ada yang spam',
+      services: env.services,
+    })
+    assert.equal(res.handled, true)
+    assert.equal(res.valid, false)
+    const after = env.suite.verifyAuditChain(env.groupJid)
+    assert.equal(after.valid, true)
+    assert.ok(after.totalEvents >= before + 1, `audit chain harus bertambah >=1 (putusan), sebelum=${before} sesudah=${after.totalEvents}`)
+    mod.shutdown()
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})

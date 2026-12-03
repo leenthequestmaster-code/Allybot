@@ -22,6 +22,9 @@ import {
   rewriteMentionNameTokens,
   buildDispatchCatalog,
   capHistoryMessages,
+  AllysseaAgentService,
+  isSenderGroupAdmin,
+  wibDateString,
 } from '../dist/services/allyssea-agent-service.js'
 import {
   classifyGroupTier,
@@ -344,6 +347,35 @@ golden('fallback', 'model fallback ada dan berbeda dari primary', (t) => {
 golden('fallback', 'kunci fallback tersedia (hanya diperiksa keberadaannya)', (t) => {
   if (!process.env.AI_FALLBACK_API_KEY) t.skip('AI_FALLBACK_API_KEY tidak ada di env')
   assert.ok(process.env.AI_FALLBACK_API_KEY.length > 10)
+})
+
+// ================= anggaran harian + admin broadcast (P1) =================
+golden('anggaran', 'penghitung harian mengakumulasi token per hari (in-memory)', () => {
+  const svc = new AllysseaAgentService({ apiKey: 'test-key', dailyUsageLimitTokens: 1_000_000 })
+  const d = wibDateString()
+  svc.recordDailyUsage(100, 20, d)
+  svc.recordDailyUsage(50, 10, d)
+  const got = svc.getDailyUsage(d)
+  assert.equal(got.turns, 2)
+  assert.equal(got.totalTokens, 180)
+  assert.equal(got.limitTokens, 1_000_000)
+})
+
+golden('anggaran', 'cek admin grup: admin/superadmin diizinkan, member ditolak', () => {
+  const participants = [
+    { jid: '628111000999@s.whatsapp.net', role: 'admin' },
+    { jid: '6283197859955@s.whatsapp.net', role: 'superadmin' },
+    { jid: '628111000333@s.whatsapp.net', role: 'member' },
+  ]
+  assert.equal(isSenderGroupAdmin(participants, ['628111000999@s.whatsapp.net']), true)
+  assert.equal(isSenderGroupAdmin(participants, ['6283197859955@s.whatsapp.net']), true)
+  assert.equal(isSenderGroupAdmin(participants, ['628111000333@s.whatsapp.net']), false)
+  assert.equal(isSenderGroupAdmin(participants, ['628999999999@s.whatsapp.net']), false)
+})
+
+golden('anggaran', 'model vision bukan kanal mati ag/gemini-3.8-flash', (t) => {
+  if (!process.env.AI_VISION_MODEL) t.skip('AI_VISION_MODEL tidak ada di env')
+  assert.notEqual(process.env.AI_VISION_MODEL, 'ag/gemini-3.8-flash')
 })
 
 // ================= konteks (A1/A2) =================

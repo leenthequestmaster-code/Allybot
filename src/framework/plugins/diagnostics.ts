@@ -1,6 +1,8 @@
 import { monitorEventLoopDelay } from 'node:perf_hooks'
 import type { CommandContext, Plugin } from '../contracts.js'
 import { isGroupJid } from '../validation.js'
+import { isSameJid } from '../../permissions.js'
+import type { AllysseaAgentService } from '../../services/allyssea-agent-service.js'
 
 const elHistogram = monitorEventLoopDelay({ resolution: 20 })
 elHistogram.enable()
@@ -84,6 +86,37 @@ export const diagnosticsPlugin: Plugin = {
       cooldownMs: 3000,
       handler: async (commandContext) => {
         await commandContext.reply(detailedDiagnostics(commandContext))
+      },
+    })
+
+    context.commands.register({
+      name: 'usage',
+      description: 'Show daily AI token usage (owner only)',
+      category: 'tools',
+      menuOrder: 7,
+      cooldownMs: 3000,
+      hidden: true,
+      handler: async (commandContext) => {
+        if (!commandContext.config.botOwnerJid || !isSameJid(commandContext.message.senderJid, commandContext.config.botOwnerJid)) {
+          await commandContext.reply('Perintah ini hanya untuk Owner.')
+          return
+        }
+        if (!commandContext.services.has('allyssea-agent')) {
+          await commandContext.reply('Agent service tidak tersedia.')
+          return
+        }
+        const agent = commandContext.services.get<AllysseaAgentService>('allyssea-agent')
+        const today = agent.getDailyUsage()
+        const recent = agent.getRecentDailyUsage(7)
+        const fmt = (n: number): string => n.toLocaleString('en-US')
+        const lines = [
+          `Pemakaian AI hari ini (${today.date} WIB)`,
+          `turn: ${today.turns} | input: ${fmt(today.inputTokens)} | output: ${fmt(today.outputTokens)}`,
+          `total: ${fmt(today.totalTokens)} token (${today.usagePct}% dari batas ${fmt(today.limitTokens)})`,
+          '7 hari terakhir:',
+          ...recent.map((d) => `${d.date}: ${fmt(d.totalTokens)} token (${d.turns} turn)`),
+        ]
+        await commandContext.reply(lines.join('\n'))
       },
     })
   },

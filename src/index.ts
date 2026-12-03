@@ -152,6 +152,8 @@ async function main(): Promise<void> {
       modelId: config.AI_MODEL,
       dailyTokenBudget: config.AI_DAILY_BUDGET_TOKENS,
       archiveTokenBudget: config.AI_ARCHIVE_BUDGET_TOKENS,
+      dailyUsageLimitTokens: config.AI_DAILY_USAGE_LIMIT_TOKENS,
+      dailyUsageDbPath: config.DATABASE_PATH,
       logger,
     }),
   )

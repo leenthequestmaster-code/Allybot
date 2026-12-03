@@ -47,6 +47,7 @@ const envSchema = z.object({
   AI_FALLBACK_MODEL: z.string().min(1).max(200).optional(),
   AI_MAX_CONTEXT_TOKENS: boundedInt(1_000, 1_000_000).default(800_000),
   AI_DAILY_BUDGET_TOKENS: boundedInt(1_000, 500_000).default(40_000),
+  AI_DAILY_USAGE_LIMIT_TOKENS: boundedInt(100_000, 100_000_000).default(8_000_000),
   AI_ARCHIVE_BUDGET_TOKENS: boundedInt(1_000, 800_000).default(180_000),
   VIDEO_ENABLED: booleanFromEnv.default(false),
   FLOW_PROJECT_URL: z.string().url().default('https://flow.google.com/project/3cab9aef-ddc7-4d9b-bc81-e79de3726581'),

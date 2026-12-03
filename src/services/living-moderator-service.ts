@@ -353,6 +353,27 @@ export class LivingModeratorService implements Service {
     return until > now ? until : 0
   }
 
+  // P1 (G2): jejak audit putusan moderator — tiap putusan LLM (valid,
+  // tidak ada pelanggaran, tersaring guardrail, sanksi dieksekusi) dicatat
+  // ke rantai audit moderation-suite (hash-chain, append-only). Gagal
+  // mencatat audit tidak boleh menggagalkan moderasi (fail-open untuk
+  // pencatatan; sanksi sendiri tetap fail-closed di jalurnya).
+  private recordModerationAudit(
+    suiteSvc: GroupModerationSuiteService | undefined,
+    groupJid: string,
+    actorJid: string,
+    action: string,
+    targetJid: string | undefined,
+    payload: Record<string, unknown>,
+  ): void {
+    if (!suiteSvc) return
+    try {
+      suiteSvc.recordAudit(groupJid, actorJid, action, targetJid, JSON.stringify(payload))
+    } catch (err) {
+      this.logger?.warn({ err, action, groupJid }, 'failed to record moderation audit trail')
+    }
+  }
+
   private recordFalseReport(groupJid: string, reporterBare: string, now: number): number {
     if (!this.db || !reporterBare) return 0
     const row = this.db
@@ -668,6 +689,13 @@ export class LivingModeratorService implements Service {
       ? `(${input.message.quotedMessageId}) <${bareJid(input.message.quotedSenderJid)}>: ${input.message.quotedText ?? '[Media]'}`
       : undefined
 
+    // Layanan pendukung diambil di sini (bukan setelah verdict) supaya
+    // jejak audit (P1/G2) bisa dicatat di semua jalur putusan.
+    const safetySvc = getServiceSafe<GroupSafetyService>(input.services, 'group-safety')
+    const suiteSvc = getServiceSafe<GroupModerationSuiteService>(input.services, 'group-moderation-suite')
+    const suggestSvc = getServiceSafe<SuggestionService>(input.services, 'suggestion')
+    const actorJid = whatsapp.userJid ?? '6285181696890@s.whatsapp.net'
+
     const verdict = await this.evaluateWithLlm({
       sopMarkdown: this.loadSopMarkdown(),
       transcriptBlock: this.formatTranscriptBlock(transcriptRecords),
@@ -684,6 +712,11 @@ export class LivingModeratorService implements Service {
     if (!verdict.valid || activeFindings.length === 0) {
       this.recordFalseReport(targetGroupJid, reporterBare, now)
       if (!isGroup && OFF_GROUP_HINT_REGEX.test(input.instruction)) {
+        this.recordModerationAudit(suiteSvc, targetGroupJid, actorJid, 'living_moderator_verdict', reporterJid, {
+          valid: false,
+          reason: 'off_group_zona_merah_redirect',
+          reporterBare,
+        })
         return {
           handled: true,
           valid: false,
@@ -693,6 +726,11 @@ export class LivingModeratorService implements Service {
           reason: 'off_group_zona_merah_redirect',
         }
       }
+      this.recordModerationAudit(suiteSvc, targetGroupJid, actorJid, 'living_moderator_verdict', reporterJid, {
+        valid: false,
+        reason: 'no_violation_found',
+        reporterBare,
+      })
       return {
         handled: true,
         valid: false,
@@ -721,6 +759,11 @@ export class LivingModeratorService implements Service {
       }
     } catch (err) {
       this.logger?.warn({ err, groupJid: targetGroupJid }, 'failed to fetch metadata for immunity check; aborting sanctions safely')
+      this.recordModerationAudit(suiteSvc, targetGroupJid, actorJid, 'living_moderator_verdict', reporterJid, {
+        valid: false,
+        reason: 'metadata_unavailable_fail_closed',
+        reporterBare,
+      })
       return {
         handled: true,
         valid: false,
@@ -729,11 +772,6 @@ export class LivingModeratorService implements Service {
         reason: 'metadata_unavailable_fail_closed',
       }
     }
-
-    const safetySvc = getServiceSafe<GroupSafetyService>(input.services, 'group-safety')
-    const suiteSvc = getServiceSafe<GroupModerationSuiteService>(input.services, 'group-moderation-suite')
-    const suggestSvc = getServiceSafe<SuggestionService>(input.services, 'suggestion')
-    const actorJid = whatsapp.userJid ?? '6285181696890@s.whatsapp.net'
 
     const executedActions: string[] = []
     const validAppliedFindings: Array<{
@@ -783,6 +821,12 @@ export class LivingModeratorService implements Service {
 
     if (validAppliedFindings.length === 0) {
       this.recordFalseReport(targetGroupJid, reporterBare, now)
+      this.recordModerationAudit(suiteSvc, targetGroupJid, actorJid, 'living_moderator_verdict', reporterJid, {
+        valid: false,
+        reason: 'all_findings_filtered_by_guardrails',
+        reporterBare,
+        findings: activeFindings.length,
+      })
       return {
         handled: true,
         valid: false,
@@ -905,6 +949,36 @@ export class LivingModeratorService implements Service {
     }
 
     await Promise.all(parallelOps)
+
+    // P1 (G2): catat sanksi yang dieksekusi + putusan ke rantai audit.
+    // Payload hanya berisi SOP, alasan singkat, hitungan bukti, dan JID
+    // pelaku/pelapor (audit lokal, bukan balasan user).
+    {
+      const lockEntry = executedActions.find((a) => a.startsWith('lock_group:'))
+      if (lockEntry) {
+        this.recordModerationAudit(suiteSvc, targetGroupJid, actorJid, 'living_moderator_lock', undefined, {
+          sopId: lockEntry.split(':')[1] ?? '',
+          reporterBare,
+        })
+      }
+      for (const f of validAppliedFindings) {
+        const safeTargetJid = f.rawTargetJid.includes('@') ? f.rawTargetJid : `${f.targetBare}@s.whatsapp.net`
+        this.recordModerationAudit(suiteSvc, targetGroupJid, actorJid, 'living_moderator_sanction', safeTargetJid, {
+          sopId: f.sopId,
+          reason: f.reason,
+          verifiedMessageCount: f.verifiedMessageIds.length,
+          reporterBare,
+          actions: executedActions.filter((a) => a.includes(f.targetBare)),
+        })
+      }
+      this.recordModerationAudit(suiteSvc, targetGroupJid, actorJid, 'living_moderator_verdict', reporterJid, {
+        valid: true,
+        reason: 'executed_sop',
+        reporterBare,
+        sops: [...new Set(validAppliedFindings.map((f) => f.sopId))],
+        targets: [...new Set(validAppliedFindings.map((f) => f.targetBare))],
+      })
+    }
 
     const targetMentions = [...new Set(validAppliedFindings.map((f) =>
       f.rawTargetJid.includes('@') ? f.rawTargetJid : `${f.targetBare}@s.whatsapp.net`,
