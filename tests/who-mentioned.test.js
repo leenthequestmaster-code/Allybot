@@ -219,7 +219,7 @@ test('D5 cakupan: kosong -> empty; sejak sebelum jendela -> out_of_window; di da
   assert.equal(assessMentionCoverage(100, T0, T0 - 24 * 60 * 60_000), 'out_of_window')
   assert.equal(assessMentionCoverage(100, T0, T0 + 60_000), 'in_window')
   assert.equal(assessMentionCoverage(100, T0, null), 'in_window')
-  assert.equal(MENTION_BUFFER_LIMIT, 400)
+  assert.equal(MENTION_BUFFER_LIMIT, 5000)
 })
 
 test('D5 sensor: token target jadi @Nama, token lain @[tag], tanpa digit/JID bocor', () => {
