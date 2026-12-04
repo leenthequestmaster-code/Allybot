@@ -133,37 +133,45 @@ test('Fase 3 telemetri: per tool — nama + sukses/gagal + hitungan + karakter h
   assert.equal(toolResultCharsOf({ a: 1 }), JSON.stringify({ a: 1 }).length)
 })
 
-test('Fase 3 prompt: 7 resep komposisi, total <= ~1.200 karakter', (t) => {
-  assert.equal(AGENT_TOOL_RECIPES.length, 7)
+test('Fase 3 prompt: 8 resep komposisi, total <= ~1.200 karakter', (t) => {
+  assert.equal(AGENT_TOOL_RECIPES.length, 8)
   const total = AGENT_TOOL_RECIPES.reduce((n, r) => n + r.length, 0)
-  t.diagnostic(`total karakter 7 resep: ${total} (anggaran <= ~1.200)`)
+  t.diagnostic(`total karakter 8 resep: ${total} (anggaran <= ~1.200)`)
   assert.ok(total <= 1200, `total resep ${total} melebihi anggaran ~1.200`)
-  assert.equal(total, 735)
-  // Resep memakai singkatan D1/D2/D3 (legendanya ada di bullet resep di
-  // blok aturan tool); nama lengkap tool diperiksa di test blok di bawah.
+  assert.equal(total, 859)
+  // Resep memakai singkatan D1/D2/D3/D4 (legendanya ada di bullet resep
+  // di blok aturan tool); nama lengkap tool diperiksa di test blok di
+  // bawah.
   const joined = AGENT_TOOL_RECIPES.join('\n')
   assert.match(joined, /D2 groupBy=hour/)
   assert.match(joined, /D1 date sama/)
-  assert.match(joined, /D3 list_directory kind=members/)
+  assert.match(joined, /D3 kind=members/)
+  assert.match(joined, /D4 lookup_person/)
   assert.match(joined, /resolve_group_mentions/)
   assert.match(joined, /run_moderation_triage/)
-  // Resep 6: "siapa X?" lewat direktori dulu; resep 7: "saat ini" lewat
-  // log tanggal hari ini, bukan relevansi tanpa tanggal.
+  // Resep 6 (integrasi direktori staff): "siapa X?" lewat D4
+  // lookup_person dulu, baru D3 lalu D2; resep 7: "saat ini" lewat log
+  // tanggal hari ini, bukan relevansi tanpa tanggal; resep 8: CST.
+  assert.match(AGENT_TOOL_RECIPES[5], /D4 lookup_person dulu/)
   assert.match(AGENT_TOOL_RECIPES[5], /kind=members/)
   assert.match(AGENT_TOOL_RECIPES[5], /groupBy=sender/)
   assert.match(AGENT_TOOL_RECIPES[6], /sort=chronological/)
   assert.match(AGENT_TOOL_RECIPES[6], /JANGAN pakai pencarian relevansi tanpa tanggal/)
+  assert.match(AGENT_TOOL_RECIPES[7], /lookup_person "CST"/)
 })
 
 test('Fase 3 prompt: blok aturan tool memuat resep + rencana + cap baru', () => {
   const block = buildAgentToolRulesBlock()
   assert.match(block, /ATURAN WAJIB PEMANGGILAN TOOL/)
-  // Legenda singkatan D1/D2/D3 memakai nama tool persis skema.
-  assert.match(block, /D1=`search_cross_group_archive`, D2=`archive_aggregate`, D3=`list_directory`/)
-  // Semua 7 resep ada di prompt (bukan hanya di konstanta).
+  // Legenda singkatan D1/D2/D3/D4 memakai nama tool persis skema.
+  assert.match(block, /D1=`search_cross_group_archive`, D2=`archive_aggregate`, D3=`list_directory`, D4=`lookup_person`/)
+  // Semua 8 resep ada di prompt (bukan hanya di konstanta).
   for (const recipe of AGENT_TOOL_RECIPES) {
     assert.ok(block.includes(recipe), `resep hilang dari prompt: ${recipe.slice(0, 40)}`)
   }
+  // Aturan nama (integrasi direktori staff): nama utama; alias sebagai
+  // alias; Papa/Mama/mom bukan nama.
+  assert.match(block, /Panggil member dengan nama utama; alias boleh disebut sebagai alias; Papa\/Mama\/mom bukan nama\./)
   // Instruksi scratchpad ada di prompt.
   assert.match(block, /RENCANA:/)
   assert.match(block, /maks ~200 karakter/)

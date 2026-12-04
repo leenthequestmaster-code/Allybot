@@ -739,17 +739,20 @@ export function buildLookupPersonResult(name: string, groupName?: string): Looku
 }
 
 // Fase 3: peta pack + resep komposisi di blok aturan tool.
-// 7 resep total 735 karakter (anggaran <= ~1.200) — pendek, tanpa contoh
-// panjang, tanpa menduplikasi blok kanonik anti-bocor. D1/D2/D3 adalah
+// 8 resep total 859 karakter (anggaran <= ~1.200) — pendek, tanpa contoh
+// panjang, tanpa menduplikasi blok kanonik anti-bocor. D1/D2/D3/D4 adalah
 // singkatan lokal yang didefinisikan di bullet resep di bawah.
+// Integrasi direktori staff: resep 6 diperbarui lewat D4 lookup_person
+// (dulu D3 dulu), resep 8 baru untuk CST.
 export const AGENT_TOOL_RECIPES: readonly string[] = [
   '"sepi kah?" → D2 groupBy=hour lalu D1 date sama, limit 50; jawab dari angka + contoh pesan.',
   'top sender → D2 groupBy=sender saja; jangan baca semua pesan.',
   'bandingkan 2 grup → D2 dua kali (satu per grup, rentang sama); bandingkan totalCount.',
   'tag orang paling aktif → D2 groupBy=sender → resolve_group_mentions → tag; jangan tebak nama.',
   'laporkan pelanggaran → D1/D2 kumpulkan bukti dulu → run_moderation_triage → sampaikan putusan yang diusulkan.',
-  '"siapa X?" → D3 list_directory kind=members dulu (cari namanya), lalu D2 groupBy=sender untuk bukti aktivitas; jangan hanya cari vault.',
+  '"siapa X?" → D4 lookup_person dulu (nama/alias/digit/jabatan), lalu D3 kind=members, lalu D2 groupBy=sender; jangan hanya cari vault.',
   '"cek grup saat ini / baik-baik saja?" → D1 date=tanggal hari ini, sort=chronological, limit 50 + D2 groupBy=hour; JANGAN pakai pencarian relevansi tanpa tanggal.',
+  '"guidernya mana / siapa CST?" → D4 lookup_person "CST" (daftar 7 CST + catatan piket) atau D3 kind=members + saring peran CST.',
 ]
 
 export function buildAgentToolRulesBlock(): string {
@@ -762,8 +765,9 @@ export function buildAgentToolRulesBlock(): string {
     '- Bila user bertanya seberapa ramai/aktif/sepi sebuah grup pada tanggal tertentu, atau siapa paling aktif di grup itu: panggil `archive_aggregate` dengan `groupName` + `date` (dan `endDate` bila rentang, maks 7 hari) + `groupBy` (`hour` untuk sepi/ramai per jam, `day` untuk per hari, `sender` untuk siapa paling aktif). Hasilnya hanya hitungan tanpa teks pesan; periksa amplop bukti (`totalCount`, `from`/`to`, `truncated`) sebelum menjawab, dan JANGAN menyajikan hitungan seluruh arsip (tanpa `date`) sebagai hitungan tanggal tertentu.',
     '- Bila user bertanya grup apa saja yang bisa dicari, atau siapa saja member sebuah grup: panggil `list_directory` (`kind: "groups"` untuk daftar grup publik; `kind: "members"` + `groupName` untuk daftar member, hasilnya nama saja tanpa nomor).',
     '- Rencana per turn: di langkah pertamamu, tulis rencana 1 baris diawali `RENCANA:` (maks ~200 karakter, mis. `RENCANA: total per jam → contoh pesan → jawab`), lalu panggil tool pertama sesuai rencana. Rencana itu dibawa ke langkah berikut dan dibuang setelah turn — JANGAN tampilkan di jawaban akhir.',
-    '- Resep komposisi (D1=`search_cross_group_archive`, D2=`archive_aggregate`, D3=`list_directory` — ikuti pola ini, jangan improvisasi tool):\n' +
+    '- Resep komposisi (D1=`search_cross_group_archive`, D2=`archive_aggregate`, D3=`list_directory`, D4=`lookup_person` — ikuti pola ini, jangan improvisasi tool):\n' +
       AGENT_TOOL_RECIPES.map((r, i) => `  ${i + 1}. ${r}`).join('\n'),
+    '- Panggil member dengan nama utama; alias boleh disebut sebagai alias; Papa/Mama/mom bukan nama.',
     '- Rekap grup INI: panggil `read_group_history` (limit 150–300) lalu rangkum dari transkrip itu; JANGAN panggil `search_cross_group_archive` untuk grup tempat kamu berada. Ingat: 50 pesan terakhir grup ini sudah ada di konteksmu; bila rapat baru saja selesai, rangkum langsung dari situ. Bila user menyebut tanggal/periode (mis. "tanggal 30", "kemarin", "30 Nov"), isi `date` dengan tanggal itu (dan `endDate` bila rentang beberapa hari) — JANGAN memanggil tanpa `date` lalu merangkum pesan terbaru sebagai tanggal yang diminta.',
     '- Info dunia/lore/panduan Allyssea atau cek Sona/karakter: panggil `search_knowledge_vault` / tool Sona.',
     '- Lapor spam/toxic/pelanggaran UU OOC atau minta mute/warn: panggil `run_moderation_triage`.',
