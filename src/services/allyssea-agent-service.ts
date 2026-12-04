@@ -770,6 +770,9 @@ export class AllysseaAgentService implements Service {
         '- Buat/edit gambar atau video AI di Bot Room / DM: panggil `flow_studio`.',
         '- Baca/cari obrolan atau kejadian di grup lain (lintas grup publik Allyssea): WAJIB panggil `search_cross_group_archive` dengan 1-2 kata kunci saja (BUKAN kalimat) dan `groupName` bila user menyebut grup tertentu; jika butuh konteks lebih panjang di grup yang sedang aktif, panggil `read_group_history`. Bila hasil arsip kosong, JANGAN jawab "tidak bisa mengakses arsip" — sebutkan kata kunci yang kamu pakai dan cakupannya (grup publik saja, sejak 26 Nov 2026), lalu tawarkan kata kunci lain. Bila hasil tool menandai grup itu sebagai grup staff (internal) DAN kamu TIDAK sedang berada di grup itu, sampaikan dengan jujur bahwa arsip grup tersebut bersifat internal (grup staff) dan tidak bisa diakses dari sini — bukan "tidak ditemukan". Bila kamu sedang berada DI DALAM grup itu, arsipnya boleh dibaca untuk member di sana — itu BUKAN bocor. Bila user menyebut tanggal DAN grup lain, WAJIB isi `groupName` DAN `date` (dan `endDate` bila rentang, `sender` bila menyebut seseorang) — tool ini mendukung filter tanggal; JANGAN panggil tanpa `date` lalu merangkum pesan terbaru sebagai tanggal yang diminta.',
         '- Periksa amplop bukti hasil `search_cross_group_archive` (`dateFilterApplied`, `requestedDate`, `from`/`to`, `totalCount`, `partial`) SEBELUM menjawab. Bila `dateFilterApplied: false` padahal user minta tanggal, katakan kamu tidak bisa memfilter tanggal itu dan tanyakan klarifikasi — JANGAN menyajikan pesan tanggal lain sebagai tanggal yang diminta. Bila `totalCount: 0` pada tanggal diminta, jawab jujur "tidak ada pesan di tanggal itu". Bila `partial: true`, sebutkan total pesan hari itu dan bahwa yang ditampilkan hanya sebagian, lalu tawarkan penyempitan (kata kunci / rentang lebih pendek).',
+        '- Bila user bertanya seberapa ramai/aktif/sepi sebuah grup pada tanggal tertentu, atau siapa paling aktif di grup itu: panggil `archive_aggregate` dengan `groupName` + `date` (dan `endDate` bila rentang, maks 7 hari) + `groupBy` (`hour` untuk sepi/ramai per jam, `day` untuk per hari, `sender` untuk siapa paling aktif) — hasilnya hanya hitungan tanpa teks pesan; periksa amplop bukti (`totalCount`, `from`/`to`, `truncated`) sebelum menjawab, dan JANGAN menyajikan hitungan seluruh arsip (tanpa `date`) sebagai hitungan tanggal tertentu.',
+        '- Bila user bertanya grup apa saja yang bisa dicari, atau siapa saja member sebuah grup: panggil `list_directory` (`kind: "groups"` untuk daftar grup publik; `kind: "members"` + `groupName` untuk daftar member — hasilnya nama saja, tanpa nomor).',
+        '- Resep "sepi kah?": panggil `archive_aggregate` (`groupBy: "hour"`) dulu untuk angka per jam, lalu `search_cross_group_archive` dengan `date` yang sama untuk 1–2 contoh pesan — jawab dari angka, bukan kesan.',
         '- Bila user minta rekap/ringkasan obrolan grup INI (rapat, diskusi, kejadian), panggil `read_group_history` (limit 150–300) lalu rangkum dari transkrip itu. JANGAN panggil `search_cross_group_archive` untuk grup tempat kamu sedang berada — tool itu hanya untuk grup LAIN. Ingat: 50 pesan terakhir grup ini sudah ada di konteksmu; bila rapatnya baru saja selesai, rangkum langsung dari situ. Bila user menyebut tanggal/periode tertentu (mis. "tanggal 30", "kemarin", "30 Nov"), isi parameter `date` dengan tanggal itu (dan `endDate` bila rentang beberapa hari) — JANGAN memanggil tanpa `date` lalu merangkum pesan terbaru sebagai tanggal yang diminta.',
         '- Info dunia/lore/panduan Allyssea atau cek Sona/karakter: panggil `search_knowledge_vault` / tool Sona.',
         '- Lapor spam/toxic/pelanggaran UU OOC atau minta mute/warn: panggil `run_moderation_triage`.',
@@ -1359,6 +1362,113 @@ export class AllysseaAgentService implements Service {
             totalCount: total,
             buckets: buckets.map((b) => ({ key: b.key, count: b.count })),
             truncated,
+          }
+        },
+      }),
+
+      list_directory: tool({
+        description: 'Lihat direktori Allyssea: daftar grup publik yang bisa dicari (`kind: "groups"`), atau daftar member sebuah grup (`kind: "members"` + `groupName`). Hasil member hanya nama (displayName) + terakhir aktif — TANPA nomor/JID. `kind: "members"` wajib disertai `groupName`. Nama grup staff tidak pernah muncul di daftar grup; member grup staff hanya boleh dilihat dari dalam grup itu sendiri.',
+        inputSchema: z.object({
+          kind: z.enum(['groups', 'members']).describe('Jenis direktori: "groups" = daftar grup publik; "members" = daftar member satu grup (wajib `groupName`).'),
+          groupName: z.string().min(2).max(80).optional().describe('Nama grup Allyssea bila `kind` = "members" (mis. "Guide").'),
+          limit: z.number().int().min(1).max(200).optional().describe('Maks entri dikembalikan (default 50, maks 200).'),
+        }),
+        execute: async ({ kind, groupName, limit }) => {
+          toolsCalled.push('list_directory')
+          const rawGroups = gatekeeper?.listOfficialGroups?.() ?? []
+          const capped = Math.min(Math.max(limit ?? 50, 1), 200)
+          if (kind === 'groups') {
+            const names = listPublicGroupNames(rawGroups)
+            const entries = names.slice(0, capped).map((name) => ({ name }))
+            this.logger?.info({ tool: 'list_directory', kind, totalCount: names.length, returnedCount: entries.length }, 'directory list')
+            return {
+              kind: 'groups',
+              group: null,
+              totalCount: names.length,
+              returnedCount: entries.length,
+              partial: entries.length < names.length,
+              entries,
+              scope: 'public_only',
+            }
+          }
+          // kind=members: groupName wajib.
+          if (!groupName?.trim()) {
+            return {
+              kind: 'members',
+              group: null,
+              totalCount: 0,
+              returnedCount: 0,
+              partial: false,
+              entries: [],
+              scope: 'public_only',
+              error: 'Sebutkan dulu nama grupnya — mis. "siapa saja member Guide?".',
+            }
+          }
+          const resolved = resolveArchiveGroup(rawGroups, groupName, input.message.remoteJid)
+          if (resolved.groupNotFound) {
+            this.logger?.info({ tool: 'list_directory', kind, group: resolved.groupNotFound, hits: 0 }, 'directory list')
+            return {
+              kind: 'members',
+              group: null,
+              totalCount: 0,
+              returnedCount: 0,
+              partial: false,
+              entries: [],
+              scope: 'public_only',
+              groupNotFound: resolved.groupNotFound,
+              availablePublicGroups: resolved.availablePublicGroups,
+            }
+          }
+          if (resolved.staffGroup) {
+            this.logger?.info({ tool: 'list_directory', kind, group: resolved.staffGroup.name, tier: resolved.staffGroup.tier, hits: 0 }, 'directory list')
+            return {
+              kind: 'members',
+              group: resolved.staffGroup.name,
+              totalCount: 0,
+              returnedCount: 0,
+              partial: false,
+              entries: [],
+              scope: 'public_only',
+              isStaffGroup: true,
+              staffGroupName: resolved.staffGroup.name,
+              staffGroupTier: resolved.staffGroup.tier,
+            }
+          }
+          if (!resolved.groupJid) {
+            return {
+              kind: 'members',
+              group: null,
+              totalCount: 0,
+              returnedCount: 0,
+              partial: false,
+              entries: [],
+              scope: 'public_only',
+              error: 'Sebutkan dulu nama grupnya — mis. "siapa saja member Guide?".',
+            }
+          }
+          if (!ltmMemory?.isEnabled) {
+            return {
+              kind: 'members',
+              group: resolved.groupLabel ?? null,
+              totalCount: 0,
+              returnedCount: 0,
+              partial: false,
+              entries: [],
+              scope: resolved.isOwnGroup ? 'own_group' : 'public_only',
+              reason: 'PostgreSQL memory tidak aktif',
+            }
+          }
+          const { total, members } = await ltmMemory.listDirectoryMembers(resolved.groupJid, capped)
+          const entries = members.map((m) => ({ displayName: m.displayName, lastSeen: m.lastSeen }))
+          this.logger?.info({ tool: 'list_directory', kind, group: resolved.groupLabel ?? null, totalCount: total, returnedCount: entries.length }, 'directory list')
+          return {
+            kind: 'members',
+            group: resolved.groupLabel ?? null,
+            totalCount: total,
+            returnedCount: entries.length,
+            partial: entries.length < total,
+            entries,
+            scope: resolved.isOwnGroup ? 'own_group' : 'public_only',
           }
         },
       }),

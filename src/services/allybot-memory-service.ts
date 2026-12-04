@@ -911,6 +911,49 @@ export class AllybotMemoryService implements Service {
     }))
   }
 
+  /**
+   * D3 (Fase 2): direktori member SATU grup — daftar push_name + last_seen
+   * dari tabel group_members, TANPA sender_jid di hasil (metode ini tidak
+   * pernah mengembalikan JID, supaya output tool tidak bisa bocor JID
+   * mentah). Field output dinamai `displayName` sebagai titik sambung
+   * mapping nama panggilan nanti: sampai mapping ada, displayName =
+   * push_name. Member yang tidak pernah bicara tetap muncul (berbeda
+   * dengan arsip yang hanya berisi pengirim). Read-only.
+   */
+  async listDirectoryMembers(
+    groupJid: string,
+    limit = 50,
+  ): Promise<{
+    total: number
+    members: readonly { displayName: string; lastSeen: string | null }[]
+  }> {
+    if (!this.sql) return { total: 0, members: [] }
+    const capped = Math.min(Math.max(limit, 1), 200)
+    const countRows = await this.sql`
+      SELECT COUNT(*)::int AS total
+      FROM allybot_memory.group_members
+      WHERE group_jid = ${groupJid} AND is_member = TRUE
+    `
+    const total = Number(countRows[0]?.total ?? 0)
+    if (total === 0) return { total: 0, members: [] }
+    const rows = await this.sql`
+      SELECT push_name, last_seen_ms
+      FROM allybot_memory.group_members
+      WHERE group_jid = ${groupJid} AND is_member = TRUE
+      ORDER BY last_seen_ms DESC
+      LIMIT ${capped}
+    `
+    return {
+      total,
+      members: rows.map((r) => ({
+        displayName: String(r.push_name),
+        lastSeen: r.last_seen_ms == null || Number(r.last_seen_ms) <= 0
+          ? null
+          : new Date(Number(r.last_seen_ms)).toISOString(),
+      })),
+    }
+  }
+
   async searchGroupArchive(
     query: string,
     _allowedGroupJids?: readonly string[],
