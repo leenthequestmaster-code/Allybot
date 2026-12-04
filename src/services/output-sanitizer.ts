@@ -64,6 +64,7 @@ const TOOL_NAMES = [
   'search_cross_group_archive',
   'run_moderation_triage',
   'resolve_group_mentions',
+  'who_mentioned',
   'tag_all_group_members',
   'recall_user_memory',
   'save_user_fact',

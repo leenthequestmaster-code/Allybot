@@ -62,9 +62,10 @@ test('db tables and redis keys are redacted', () => {
 })
 
 test('internal tool names and tool-meta fields are redacted', () => {
-  const r = sanitizeAiOutput('panggil dispatch_bot_tool lalu search_cross_group_archive, hasilnya isStaffGroup true dan searchedCandidates 160')
+  const r = sanitizeAiOutput('panggil dispatch_bot_tool lalu search_cross_group_archive dan who_mentioned, hasilnya isStaffGroup true dan searchedCandidates 160')
   assert.ok(!r.text.includes('dispatch_bot_tool'))
   assert.ok(!r.text.includes('search_cross_group_archive'))
+  assert.ok(!r.text.includes('who_mentioned'))
   assert.ok(!r.text.includes('isStaffGroup'))
   assert.ok(!r.text.includes('searchedCandidates'))
   assert.ok(r.redactedKinds.includes('tool_name'))
