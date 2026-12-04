@@ -1040,6 +1040,106 @@ export class AllybotMemoryService implements Service {
     }))
   }
 
+  /**
+   * D1 (Fase 1): pesan arsip SATU grup dalam rentang [startMs, endMs)
+   * (WIB; endMs eksklusif — ujung rentang dari parseRecapDateRange).
+   * COUNT(*) terpisah + SELECT; keyword opsional (token dari
+   * normalizeArchiveTokens — bila query hanya stopword, perlakukan
+   * sebagai tanpa keyword), sender opsional (sender_jid persis),
+   * sort 'chronological' (timestamp ASC, default mode tanggal) atau
+   * 'relevance' (rank DESC bila ada keyword, timestamp DESC bila tidak).
+   * Read-only; semua nilai di-parameterize oleh driver postgres.js.
+   * Tabel lewat archiveTableFor(groupJid) — tier-aware, sama seperti
+   * searchGroupArchive / getArchiveMessages.
+   */
+  async getArchiveMessagesInRange(
+    groupJid: string,
+    startMs: number,
+    endMs: number,
+    limit = 50,
+    keywordTokens?: readonly string[],
+    senderJid?: string,
+    sort: 'chronological' | 'relevance' = 'chronological',
+  ): Promise<{ total: number; rows: readonly ArchiveChatRow[] }> {
+    if (!this.sql) return { total: 0, rows: [] }
+    const tbl = this.archiveTableFor(groupJid)
+    const capped = Math.min(Math.max(limit, 1), 150)
+    const tokens = keywordTokens ?? []
+    // tsquery OR: null bila tidak ada token (tanpa keyword) — to_tsquery(NULL)
+    // aman dan menghasilkan NULL sehingga klausa FTS tidak cocok; penjaga
+    // `${tsQuery}::text IS NULL` membuat filter keyword lolos seluruhnya.
+    const tsQuery = tokens.length > 0 ? tokens.join(' | ') : null
+    const tokenPatterns = tokens.map((t) => `%${t}%`)
+    const sender = senderJid ?? null
+    const countRows = await this.sql`
+      SELECT COUNT(*)::int AS total
+      FROM ${this.sql(tbl)}
+      WHERE group_jid = ${groupJid}
+        AND timestamp_ms >= ${startMs} AND timestamp_ms < ${endMs}
+        AND (${sender}::text IS NULL OR sender_jid = ${sender})
+        AND (${tsQuery}::text IS NULL OR (
+          fts_vector @@ to_tsquery('simple', ${tsQuery})
+          OR text ILIKE ANY (${tokenPatterns})
+          OR push_name ILIKE ANY (${tokenPatterns})
+        ))
+    `
+    const total = Number(countRows[0]?.total ?? 0)
+    if (total === 0) return { total: 0, rows: [] }
+    const hasKeyword = tokens.length > 0
+    const rows = sort === 'relevance' && hasKeyword
+      ? await this.sql`
+          SELECT group_jid, message_id, sender_jid, push_name, text, quoted_message_id, timestamp_ms,
+                 ts_rank_cd(fts_vector, to_tsquery('simple', ${tsQuery})) AS rank
+          FROM ${this.sql(tbl)}
+          WHERE group_jid = ${groupJid}
+            AND timestamp_ms >= ${startMs} AND timestamp_ms < ${endMs}
+            AND (${sender}::text IS NULL OR sender_jid = ${sender})
+            AND (
+              fts_vector @@ to_tsquery('simple', ${tsQuery})
+              OR text ILIKE ANY (${tokenPatterns})
+              OR push_name ILIKE ANY (${tokenPatterns})
+            )
+          ORDER BY rank DESC, timestamp_ms DESC
+          LIMIT ${capped}
+        `
+      : sort === 'relevance'
+        ? await this.sql`
+            SELECT group_jid, message_id, sender_jid, push_name, text, quoted_message_id, timestamp_ms
+            FROM ${this.sql(tbl)}
+            WHERE group_jid = ${groupJid}
+              AND timestamp_ms >= ${startMs} AND timestamp_ms < ${endMs}
+              AND (${sender}::text IS NULL OR sender_jid = ${sender})
+            ORDER BY timestamp_ms DESC
+            LIMIT ${capped}
+          `
+        : await this.sql`
+            SELECT group_jid, message_id, sender_jid, push_name, text, quoted_message_id, timestamp_ms
+            FROM ${this.sql(tbl)}
+            WHERE group_jid = ${groupJid}
+              AND timestamp_ms >= ${startMs} AND timestamp_ms < ${endMs}
+              AND (${sender}::text IS NULL OR sender_jid = ${sender})
+              AND (${tsQuery}::text IS NULL OR (
+                fts_vector @@ to_tsquery('simple', ${tsQuery})
+                OR text ILIKE ANY (${tokenPatterns})
+                OR push_name ILIKE ANY (${tokenPatterns})
+              ))
+            ORDER BY timestamp_ms ASC
+            LIMIT ${capped}
+          `
+    return {
+      total,
+      rows: rows.map((r) => ({
+        groupJid: String(r.group_jid),
+        messageId: String(r.message_id),
+        senderJid: String(r.sender_jid),
+        pushName: String(r.push_name),
+        text: String(r.text),
+        ...(r.quoted_message_id ? { quotedMessageId: String(r.quoted_message_id) } : {}),
+        timestampMs: Number(r.timestamp_ms),
+      })),
+    }
+  }
+
   async logWakeCorpus(groupJid: string, senderJid: string, messageText: string, decision: string, reason: string): Promise<void> {
     if (!this.sql) return
     try {

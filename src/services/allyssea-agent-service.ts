@@ -20,7 +20,7 @@ import { isRateLimitError, noteRateLimit, parseRateLimitResetMs, RateLimitError,
 import { sanitizeAiOutput } from './output-sanitizer.js'
 import type { AiTurn } from './ai-memory-service.js'
 import type { ChatHistoryService } from './chat-history-service.js'
-import { classifyGroupTier, isAllowedAgentSlotKey, isSuspiciousMemoryText, type AllybotMemoryService } from './allybot-memory-service.js'
+import { classifyGroupTier, isAllowedAgentSlotKey, isSuspiciousMemoryText, normalizeArchiveTokens, type AllybotMemoryService } from './allybot-memory-service.js'
 import type { AllysseaRpBridgeService } from './allyssea-rp-bridge.js'
 import type { LivingModeratorService } from './living-moderator-service.js'
 import type { SandboxComputeService } from './sandbox-compute-service.js'
@@ -49,8 +49,44 @@ const HISTORY_MAX_CHARS_PER_TURN = 2_000
 const HISTORY_MAX_TOTAL_CHARS = 40_000
 // A1: perketat pencarian arsip (dulu maks 40 baris × teks utuh s.d. 2.000
 // karakter/pesan — satu panggilan bisa ~80 ribu karakter).
-const ARCHIVE_SEARCH_MAX_ROWS = 20
+const ARCHIVE_QUERY_MAX_LIMIT = 150
+const ARCHIVE_DATE_QUERY_DEFAULT_LIMIT = 50
+const ARCHIVE_RELEVANCE_DEFAULT_LIMIT = 20
+export const ARCHIVE_QUERY_MAX_RANGE_DAYS = 7
 const ARCHIVE_SEARCH_MAX_CHARS_PER_MESSAGE = 800
+
+/**
+ * D1 (Fase 1): validasi rentang tanggal untuk search_cross_group_archive.
+ * Dipakai tool execute + test S7. Aturan: date harus bisa diparse,
+ * endDate (bila ada) harus bisa diparse, rentang tidak terbalik, dan
+ * panjang rentang maks 7 hari (endMs - startMs <= 7 x 24 jam).
+ */
+export function parseArchiveQueryRange(
+  date: string,
+  endDate?: string,
+): { ok: true; startMs: number; endMs: number; requestedLabel: string } | { ok: false; error: string } {
+  const start = parseRecapDateRange(date)
+  if (!start) {
+    return { ok: false, error: `Tanggal "${date}" tidak dapat dipahami. Minta user menyebut tanggal dengan jelas (mis. "4 Des", "30 Nov", atau "2026-12-04").` }
+  }
+  let endMs = start.endMs
+  let endLabel = start.label
+  if (endDate) {
+    const end = parseRecapDateRange(endDate)
+    if (!end) {
+      return { ok: false, error: `Tanggal akhir "${endDate}" tidak dapat dipahami.` }
+    }
+    if (end.endMs <= start.startMs) {
+      return { ok: false, error: `Rentang tanggal terbalik: "${date}" sampai "${endDate}".` }
+    }
+    endMs = end.endMs
+    endLabel = end.label
+  }
+  if (endMs - start.startMs > ARCHIVE_QUERY_MAX_RANGE_DAYS * 24 * 60 * 60 * 1000) {
+    return { ok: false, error: `Rentang tanggal lebih dari ${ARCHIVE_QUERY_MAX_RANGE_DAYS} hari ("${date}" sampai "${endDate ?? date}"). Minta rentang yang lebih pendek (maks ${ARCHIVE_QUERY_MAX_RANGE_DAYS} hari).` }
+  }
+  return { ok: true, startMs: start.startMs, endMs, requestedLabel: endDate ? `${start.label} - ${endLabel}` : start.label }
+}
 
 // P1 (akuntansi biaya harian): batas pemakaian harian kumulatif (token
 // input+output). Default 8 juta — pemakaian nyata 24 jam terakhir
@@ -686,7 +722,8 @@ export class AllysseaAgentService implements Service {
         'ATURAN WAJIB PEMANGGILAN TOOL (JANGAN MENOLAK JIKA TOOL TERSEDIA):',
         '- Bila user meminta sesuatu yang dikerjakan salah satu command bot di [DAFTAR COMMAND BOT] di bawah, WAJIB panggil `dispatch_bot_tool` dengan `commandName` persis nama command itu dan `argsText` = argumennya. Contoh: cari gambar Pinterest -> `commandName: "pin", argsText: "<kata kunci>"`; putar lagu -> `commandName: "play", argsText: "<judul lagu>"`; cari gambar biasa -> `commandName: "image", argsText: "<kata kunci>"`; cek cuaca -> `commandName: "cuaca", argsText: "<kota>"`; cari di Wikipedia -> `commandName: "wiki", argsText: "<topik>"`; lirik lagu -> `commandName: "lirik", argsText: "<judul lagu>"`; buat stiker -> `commandName: "s"` atau `"brat"` atau `"smeme"`; jadwal sholat -> `commandName: "sholat", argsText: "<kota>"`; terjemahan -> `commandName: "translate"`; ringkas teks -> `commandName: "ringkas"`; QR code -> `commandName: "qr"`; voice note -> `commandName: "tts"`. Daftar itu LENGKAP — kalau yang diminta ada di daftar, tool-nya PASTI ada: JANGAN menolak, JANGAN menyuruh user mengetik command manual, JANGAN menjawab dengan teks biasa. (Pengecualian: di grup OOC mode terbatas, command media/musik/download hanya boleh di Voice & Bot Room / DM — arahkan ke sana.)',
         '- Buat/edit gambar atau video AI di Bot Room / DM: panggil `flow_studio`.',
-        '- Baca/cari obrolan atau kejadian di grup lain (lintas grup publik Allyssea): WAJIB panggil `search_cross_group_archive` dengan 1-2 kata kunci saja (BUKAN kalimat) dan `groupName` bila user menyebut grup tertentu; jika butuh konteks lebih panjang di grup yang sedang aktif, panggil `read_group_history`. Bila hasil arsip kosong, JANGAN jawab "tidak bisa mengakses arsip" — sebutkan kata kunci yang kamu pakai dan cakupannya (grup publik saja, sejak 26 Nov 2026), lalu tawarkan kata kunci lain. Bila hasil tool menandai grup itu sebagai grup staff (internal) DAN kamu TIDAK sedang berada di grup itu, sampaikan dengan jujur bahwa arsip grup tersebut bersifat internal (grup staff) dan tidak bisa diakses dari sini — bukan "tidak ditemukan". Bila kamu sedang berada DI DALAM grup itu, arsipnya boleh dibaca untuk member di sana — itu BUKAN bocor.',
+        '- Baca/cari obrolan atau kejadian di grup lain (lintas grup publik Allyssea): WAJIB panggil `search_cross_group_archive` dengan 1-2 kata kunci saja (BUKAN kalimat) dan `groupName` bila user menyebut grup tertentu; jika butuh konteks lebih panjang di grup yang sedang aktif, panggil `read_group_history`. Bila hasil arsip kosong, JANGAN jawab "tidak bisa mengakses arsip" — sebutkan kata kunci yang kamu pakai dan cakupannya (grup publik saja, sejak 26 Nov 2026), lalu tawarkan kata kunci lain. Bila hasil tool menandai grup itu sebagai grup staff (internal) DAN kamu TIDAK sedang berada di grup itu, sampaikan dengan jujur bahwa arsip grup tersebut bersifat internal (grup staff) dan tidak bisa diakses dari sini — bukan "tidak ditemukan". Bila kamu sedang berada DI DALAM grup itu, arsipnya boleh dibaca untuk member di sana — itu BUKAN bocor. Bila user menyebut tanggal DAN grup lain, WAJIB isi `groupName` DAN `date` (dan `endDate` bila rentang, `sender` bila menyebut seseorang) — tool ini mendukung filter tanggal; JANGAN panggil tanpa `date` lalu merangkum pesan terbaru sebagai tanggal yang diminta.',
+        '- Periksa amplop bukti hasil `search_cross_group_archive` (`dateFilterApplied`, `requestedDate`, `from`/`to`, `totalCount`, `partial`) SEBELUM menjawab. Bila `dateFilterApplied: false` padahal user minta tanggal, katakan kamu tidak bisa memfilter tanggal itu dan tanyakan klarifikasi — JANGAN menyajikan pesan tanggal lain sebagai tanggal yang diminta. Bila `totalCount: 0` pada tanggal diminta, jawab jujur "tidak ada pesan di tanggal itu". Bila `partial: true`, sebutkan total pesan hari itu dan bahwa yang ditampilkan hanya sebagian, lalu tawarkan penyempitan (kata kunci / rentang lebih pendek).',
         '- Bila user minta rekap/ringkasan obrolan grup INI (rapat, diskusi, kejadian), panggil `read_group_history` (limit 150–300) lalu rangkum dari transkrip itu. JANGAN panggil `search_cross_group_archive` untuk grup tempat kamu sedang berada — tool itu hanya untuk grup LAIN. Ingat: 50 pesan terakhir grup ini sudah ada di konteksmu; bila rapatnya baru saja selesai, rangkum langsung dari situ. Bila user menyebut tanggal/periode tertentu (mis. "tanggal 30", "kemarin", "30 Nov"), isi parameter `date` dengan tanggal itu (dan `endDate` bila rentang beberapa hari) — JANGAN memanggil tanpa `date` lalu merangkum pesan terbaru sebagai tanggal yang diminta.',
         '- Info dunia/lore/panduan Allyssea atau cek Sona/karakter: panggil `search_knowledge_vault` / tool Sona.',
         '- Lapor spam/toxic/pelanggaran UU OOC atau minta mute/warn: panggil `run_moderation_triage`.',
@@ -831,13 +868,17 @@ export class AllysseaAgentService implements Service {
       }),
 
       search_cross_group_archive: tool({
-        description: 'Cari arsip chat dan ringkasan episodik lintas grup PUBLIK Allyssea (OOC, RP, Guide, Database Update, Announcement, Voice & Bot Room). Hanya arsip grup publik yang bisa dicari — arsip grup staff tidak termasuk. `query` HARUS 1-2 kata kunci, BUKAN kalimat. Isi `groupName` bila user menyebut grup tertentu — pencarian dibatasi ke grup itu saja. Bila hasil kosong, JANGAN jawab "tidak bisa mengakses arsip": sebutkan kata kunci yang dipakai dan cakupannya (grup publik saja, sejak 26 Nov 2026), lalu tawarkan kata kunci lain. Bila grup yang diminta adalah grup staff DAN kamu TIDAK sedang berada di grup itu, sampaikan apa adanya: arsip grup itu bersifat internal (grup staff) dan tidak bisa diakses dari sini; JANGAN jawab "tidak ditemukan". Bila kamu sedang berada DI DALAM grup staff itu sendiri, arsipnya BOLEH dibaca untuk member di sana — cari seperti biasa di grup itu.',
+        description: 'Cari arsip chat dan ringkasan episodik lintas grup PUBLIK Allyssea (OOC, RP, Guide, Database Update, Announcement, Voice & Bot Room). Hanya arsip grup publik yang bisa dicari — arsip grup staff tidak termasuk. `query` 1-2 kata kunci (BUKAN kalimat), OPSIONAL bila `date` diisi. `date` (mis. "4 Des", "30 Nov", "kemarin", "2026-12-04") + `endDate` opsional (rentang maks 7 hari) mengaktifkan mode log kronologis: pesan tanggal itu diurutkan dari yang terawal, tanpa ringkasan episodik, dan hasil membawa amplop bukti (`dateFilterApplied: true`, `requestedDate`, `from`/`to`, `totalCount`, `partial`). Tanpa `date`, mode relevansi seperti dulu (peringkat relevansi + ringkasan episodik maks 6) dan `dateFilterApplied: false`. `sender` menyaring ke satu pengirim (nama push/alias dari direktori member grup itu); `sort` "chronological" (default mode tanggal) atau "relevance". Log tanggal WAJIB menyebut `groupName` — tanpa nama grup, permintaan tanggal ditolak. Isi `groupName` bila user menyebut grup tertentu — pencarian dibatasi ke grup itu saja. Bila hasil kosong, JANGAN jawab "tidak bisa mengakses arsip": sebutkan kata kunci yang dipakai dan cakupannya (grup publik saja, sejak 26 Nov 2026), lalu tawarkan kata kunci lain. Bila grup yang diminta adalah grup staff DAN kamu TIDAK sedang berada di grup itu, sampaikan apa adanya: arsip grup itu bersifat internal (grup staff) dan tidak bisa diakses dari sini; JANGAN jawab "tidak ditemukan". Bila kamu sedang berada DI DALAM grup staff itu sendiri, arsipnya BOLEH dibaca untuk member di sana — cari seperti biasa di grup itu.',
         inputSchema: z.object({
-          query: z.string().min(2).max(120).describe('Kata kunci topik, nama karakter, atau nama member yang dicari'),
-          groupName: z.string().min(2).max(80).optional().describe('Nama grup Allyssea yang arsipnya dicari (mis. "Holzishire", "OOC"). Kosongkan bila mencari di semua grup publik.'),
-          limit: z.number().int().min(5).max(ARCHIVE_SEARCH_MAX_ROWS).default(20),
+          query: z.string().min(2).max(120).optional().describe('Kata kunci topik, nama karakter, atau nama member yang dicari. Opsional bila `date` diisi (mode log kronologis tanggal itu).'),
+          groupName: z.string().min(2).max(80).optional().describe('Nama grup Allyssea yang arsipnya dicari (mis. "Holzishire", "OOC"). Wajib bila `date` atau `sender` diisi; kosongkan bila mencari di semua grup publik (hanya mode relevansi).'),
+          date: z.string().min(2).max(40).optional().describe('Tanggal yang diminta, mis. "4 Des", "30 Nov", "kemarin", "2026-12-04". Mengaktifkan mode log kronologis (pesan tanggal itu, terurut dari yang terawal). Wajib disertai `groupName`.'),
+          endDate: z.string().min(2).max(40).optional().describe('Akhir rentang (inklusif) bila user meminta beberapa hari, mis. "2 Des". Hanya bila `date` juga diisi; rentang maks 7 hari.'),
+          sender: z.string().min(2).max(80).optional().describe('Nama pengirim yang pesannya dicari (nama push atau alias dari direktori member grup itu). Wajib disertai `groupName`.'),
+          sort: z.enum(['chronological', 'relevance']).optional().describe('Urutan hasil mode tanggal: "chronological" (terawal dulu, default) atau "relevance" (peringkat relevansi dulu bila ada kata kunci, terbaru dulu bila tidak).'),
+          limit: z.number().int().min(5).max(ARCHIVE_QUERY_MAX_LIMIT).optional().describe('Maks pesan dikembalikan (maks 150). Default 50 di mode tanggal, 20 di mode relevansi.'),
         }),
-        execute: async ({ query, limit, groupName }) => {
+        execute: async ({ query, limit, groupName, date, endDate, sender, sort }) => {
           toolsCalled.push('search_cross_group_archive')
           if (!ltmMemory?.isEnabled) {
             return { allowed: true, messages: [], summaries: [], reason: 'PostgreSQL memory tidak aktif' }
@@ -874,7 +915,8 @@ export class AllysseaAgentService implements Service {
               allowed: true,
               scope: 'public_only',
               since: '2026-11-26',
-              searchedQuery: query,
+              searchedQuery: query ?? null,
+              ...(date ? { dateFilterApplied: false } : {}),
               groupNotFound,
               availablePublicGroups: rawGroups.filter((g) => classifyGroupTier(g.jid) === 'public').map((g) => g.name),
               summaries: [],
@@ -887,7 +929,8 @@ export class AllysseaAgentService implements Service {
               allowed: true,
               scope: 'public_only',
               since: '2026-11-26',
-              searchedQuery: query,
+              searchedQuery: query ?? null,
+              ...(date ? { dateFilterApplied: false } : {}),
               isStaffGroup: true,
               staffGroupName: staffGroup.name,
               staffGroupTier: staffGroup.tier,
@@ -895,10 +938,207 @@ export class AllysseaAgentService implements Service {
               summaries: [],
             }
           }
-          const [messages, summaries] = await Promise.all([
-            ltmMemory.searchGroupArchive(query, undefined, limit, groupJid),
-            ltmMemory.searchPublicCrossGroupEpisodic(undefined, query, 6, groupJid),
+          // D1 (Fase 1): validasi mode tanggal SEBELUM query apa pun.
+          const hasDate = Boolean(date?.trim())
+          const hasQuery = Boolean(query?.trim())
+          const hasSender = Boolean(sender?.trim())
+          if (!hasDate && endDate?.trim()) {
+            return {
+              allowed: true,
+              scope: isOwnGroup ? 'own_group' : 'public_only',
+              since: '2026-11-26',
+              searchedQuery: query ?? null,
+              dateFilterApplied: false,
+              totalCount: 0,
+              returnedCount: 0,
+              error: 'Tanggal akhir diisi tanpa tanggal awal — sebutkan tanggalnya dulu (mis. "30 Nov sampai 2 Des").',
+              messages: [],
+              summaries: [],
+            }
+          }
+          if (!hasDate && !hasQuery) {
+            return {
+              allowed: true,
+              scope: isOwnGroup ? 'own_group' : 'public_only',
+              since: '2026-11-26',
+              searchedQuery: query ?? null,
+              ...(groupLabel ? { group: groupLabel } : {}),
+              dateFilterApplied: false,
+              totalCount: 0,
+              returnedCount: 0,
+              error: 'Sebutkan kata kunci atau tanggal dulu — mis. cari "registrasi" di Guide, atau log Guide tanggal 4 Des.',
+              messages: [],
+              summaries: [],
+            }
+          }
+          // Tanggal tanpa groupName DITOLAK (keputusan final 4 Des): log
+          // tanggal hanya untuk satu grup yang disebut namanya — jangan
+          // cari di semua grup publik.
+          if (hasDate && !groupJid) {
+            return {
+              allowed: true,
+              scope: 'public_only',
+              since: '2026-11-26',
+              searchedQuery: query ?? null,
+              dateFilterApplied: false,
+              totalCount: 0,
+              returnedCount: 0,
+              error: 'Untuk log tanggal, sebutkan dulu nama grupnya — mis. "log Guide tanggal 4 Des".',
+              messages: [],
+              summaries: [],
+            }
+          }
+          // Sender tanpa groupName juga ditolak: direktori member hanya
+          // bisa di-resolve bila grupnya diketahui.
+          if (hasSender && !groupJid) {
+            return {
+              allowed: true,
+              scope: 'public_only',
+              since: '2026-11-26',
+              searchedQuery: query ?? null,
+              dateFilterApplied: false,
+              totalCount: 0,
+              returnedCount: 0,
+              error: 'Untuk mencari pesan dari seseorang, sebutkan dulu nama grupnya.',
+              messages: [],
+              summaries: [],
+            }
+          }
+          let range: { startMs: number; endMs: number; requestedLabel: string } | undefined
+          if (hasDate) {
+            const parsed = parseArchiveQueryRange(date!.trim(), endDate?.trim() || undefined)
+            if (!parsed.ok) {
+              return {
+                allowed: true,
+                scope: isOwnGroup ? 'own_group' : 'public_only',
+                since: '2026-11-26',
+                searchedQuery: query ?? null,
+                ...(groupLabel ? { group: groupLabel } : {}),
+                dateFilterApplied: false,
+                requestedDate: date!.trim(),
+                totalCount: 0,
+                returnedCount: 0,
+                error: parsed.error,
+                messages: [],
+                summaries: [],
+              }
+            }
+            range = parsed
+          }
+          // Resolve sender lewat direktori member grup itu (sudah ada) —
+          // pushName dulu persis lalu sebagian, lalu alias (nickname/nametag).
+          let senderJid: string | undefined
+          if (hasSender) {
+            const members = await ltmMemory.getGroupMemberNames(groupJid!).catch(() => [])
+            const needle = sender!.trim().toLowerCase()
+            const hit = members.find((m) => m.pushName.toLowerCase() === needle)
+              ?? members.find((m) => m.pushName.toLowerCase().includes(needle))
+              ?? members.find((m) => m.aliases.some((a) => a.toLowerCase() === needle))
+              ?? members.find((m) => m.aliases.some((a) => a.toLowerCase().includes(needle)))
+            if (!hit) {
+              return {
+                allowed: true,
+                scope: isOwnGroup ? 'own_group' : 'public_only',
+                since: '2026-11-26',
+                searchedQuery: query ?? null,
+                ...(groupLabel ? { group: groupLabel } : {}),
+                dateFilterApplied: false,
+                totalCount: 0,
+                returnedCount: 0,
+                senderNotFound: sender!.trim(),
+                error: `"${sender!.trim()}" tidak ditemukan di direktori member ${groupLabel ?? 'grup itu'}. Periksa ejaannya atau sebutkan nomornya.`,
+                messages: [],
+                summaries: [],
+              }
+            }
+            senderJid = hit.senderJid
+          }
+          // D1: mode tanggal — log kronologis, episodik TIDAK disertakan.
+          if (range) {
+            const tokens = hasQuery ? normalizeArchiveTokens(query!.trim()) : []
+            const effectiveLimit = limit ?? ARCHIVE_DATE_QUERY_DEFAULT_LIMIT
+            const effectiveSort = sort ?? 'chronological'
+            const { total, rows } = await ltmMemory.getArchiveMessagesInRange(
+              groupJid!,
+              range.startMs,
+              range.endMs,
+              effectiveLimit,
+              tokens.length > 0 ? tokens : undefined,
+              senderJid,
+              effectiveSort,
+            )
+            const mappedMessages = rows.map((m) => ({
+              groupName: nameByJid.get(m.groupJid) ?? 'Grup Allyssea',
+              pushName: m.pushName,
+              text: m.text.slice(0, ARCHIVE_SEARCH_MAX_CHARS_PER_MESSAGE),
+              time: new Date(m.timestampMs).toLocaleString('id-ID', { timeZone: 'Asia/Jakarta' }),
+            }))
+            // Anggaran turn yang sama seperti mode relevansi: potong dari
+            // akhir dengan penanda jujur bila terpotong.
+            const messageSize = (m: { groupName: string; pushName: string; text: string; time: string }): number =>
+              m.text.length + m.groupName.length + m.pushName.length + m.time.length + 8
+            const keptChars = mappedMessages.reduce((n, m) => n + messageSize(m), 0)
+            const remainingBudget = Math.max(0, TOOL_RESULT_BUDGET_CHARS_PER_TURN - toolResultCharsUsed)
+            let keptMessages = mappedMessages
+            let searchBudgetTruncated = false
+            if (keptChars > remainingBudget) {
+              keptMessages = []
+              let acc = 0
+              for (const m of mappedMessages) {
+                const size = messageSize(m)
+                if (acc + size > remainingBudget) break
+                keptMessages.push(m)
+                acc += size
+              }
+              searchBudgetTruncated = keptMessages.length < mappedMessages.length
+              toolResultCharsUsed += acc
+            } else {
+              toolResultCharsUsed += keptChars
+            }
+            if (searchBudgetTruncated) toolBudgetTruncated = true
+            // from/to dari min/max timestampMs baris yang dikembalikan
+            // (null bila 0 baris) — bukan dari rentang yang diminta.
+            const keptRows = rows.slice(0, keptMessages.length)
+            let from: string | null = null
+            let to: string | null = null
+            for (const r of keptRows) {
+              if (from === null || r.timestampMs < new Date(from).getTime()) from = new Date(r.timestampMs).toISOString()
+              if (to === null || r.timestampMs > new Date(to).getTime()) to = new Date(r.timestampMs).toISOString()
+            }
+            this.logger?.info(
+              { tool: 'search_cross_group_archive', query: query ?? null, group: groupLabel ?? null, date: range.requestedLabel, sender: sender ?? null, sort: effectiveSort, hits: keptMessages.length, totalCount: total, partial: keptMessages.length < total, budgetTruncated: searchBudgetTruncated },
+              'archive search',
+            )
+            return {
+              allowed: true,
+              scope: isOwnGroup ? 'own_group' : 'public_only',
+              since: '2026-11-26',
+              searchedQuery: query ?? null,
+              ...(groupLabel ? { group: groupLabel } : {}),
+              dateFilterApplied: true,
+              requestedDate: range.requestedLabel,
+              from,
+              to,
+              totalCount: total,
+              returnedCount: keptMessages.length,
+              partial: keptMessages.length < total,
+              messages: keptMessages,
+              summaries: [],
+              ...(searchBudgetTruncated
+                ? { budgetTruncated: true, budgetNote: 'Hasil arsip dipotong karena anggaran hasil tool turn ini tercapai — jawab dari pesan yang ditampilkan, jangan mengarang sisanya.' }
+                : {}),
+            }
+          }
+          const relevanceLimit = limit ?? ARCHIVE_RELEVANCE_DEFAULT_LIMIT
+          const [allMessages, summaries] = await Promise.all([
+            ltmMemory.searchGroupArchive(query!.trim(), undefined, relevanceLimit, groupJid),
+            ltmMemory.searchPublicCrossGroupEpisodic(undefined, query!.trim(), 6, groupJid),
           ])
+          // Sender (bila diminta tanpa tanggal): saring hasil relevansi ke
+          // pengirim itu. Jujur tapi terbatas — baris di luar 20 teratas
+          // tidak terlihat; mode tanggal adalah jalur yang tepat untuk
+          // log lengkap seseorang.
+          const messages = senderJid ? allMessages.filter((m) => m.senderJid === senderJid) : allMessages
           // A1: tiap pesan arsip dicap 800 karakter, lalu seluruh hasil
           // dipotong ke sisa anggaran turn (pesan terurut relevansi —
           // buang dari akhir) dengan penanda jujur bila terpotong.
@@ -932,15 +1172,16 @@ export class AllysseaAgentService implements Service {
           }
           if (searchBudgetTruncated) toolBudgetTruncated = true
           this.logger?.info(
-            { tool: 'search_cross_group_archive', query, group: groupLabel ?? null, hits: keptMessages.length + mappedSummaries.length, searchedHits: messages.length + summaries.length, budgetTruncated: searchBudgetTruncated },
+            { tool: 'search_cross_group_archive', query, group: groupLabel ?? null, hits: keptMessages.length + mappedSummaries.length, searchedHits: messages.length + summaries.length, sender: sender ?? null, budgetTruncated: searchBudgetTruncated },
             'archive search',
           )
           return {
             allowed: true,
             scope: isOwnGroup ? 'own_group' : 'public_only',
             since: '2026-11-26',
-            searchedQuery: query,
+            searchedQuery: query ?? null,
             ...(groupLabel ? { group: groupLabel } : {}),
+            dateFilterApplied: false,
             summaries: mappedSummaries,
             messages: keptMessages,
             ...(searchBudgetTruncated
