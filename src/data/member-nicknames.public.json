@@ -1,0 +1,139 @@
+{
+  "generatedAt": "2026-12-04",
+  "source": "nickname-mapping Guide (hanya confidence tinggi) + Pillar (hanya publikasi_aman)",
+  "entries": [
+    {
+      "digits": "4530",
+      "group": "Guide",
+      "nickname": "Oky",
+      "confidence": "tinggi",
+      "source": "arsip"
+    },
+    {
+      "digits": "0496",
+      "group": "Guide",
+      "nickname": "Konami",
+      "confidence": "tinggi",
+      "source": "arsip"
+    },
+    {
+      "digits": "3813",
+      "group": "Guide",
+      "nickname": "Zean",
+      "confidence": "tinggi",
+      "source": "arsip"
+    },
+    {
+      "digits": "3406",
+      "group": "Guide",
+      "nickname": "Liv",
+      "confidence": "tinggi",
+      "source": "arsip"
+    },
+    {
+      "digits": "5240",
+      "group": "Guide",
+      "nickname": "Zori",
+      "confidence": "tinggi",
+      "source": "arsip"
+    },
+    {
+      "digits": "1805",
+      "group": "Guide",
+      "nickname": "raru",
+      "confidence": "tinggi",
+      "source": "arsip"
+    },
+    {
+      "digits": "1256",
+      "group": "Guide",
+      "nickname": "Diboy",
+      "confidence": "tinggi",
+      "source": "arsip"
+    },
+    {
+      "digits": "8434",
+      "group": "Guide",
+      "nickname": "Simon",
+      "confidence": "tinggi",
+      "source": "arsip"
+    },
+    {
+      "digits": "2392",
+      "group": "Pillar",
+      "nickname": "Vallen",
+      "confidence": "tinggi",
+      "source": "arsip"
+    },
+    {
+      "digits": "2277",
+      "group": "Pillar",
+      "nickname": "Hiro",
+      "confidence": "tinggi",
+      "source": "arsip"
+    },
+    {
+      "digits": "0496",
+      "group": "Pillar",
+      "nickname": "Konami",
+      "confidence": "tinggi",
+      "source": "arsip"
+    },
+    {
+      "digits": "4530",
+      "group": "Pillar",
+      "nickname": "Kiwi",
+      "confidence": "tinggi",
+      "source": "arsip"
+    },
+    {
+      "digits": "3813",
+      "group": "Pillar",
+      "nickname": "Zean",
+      "confidence": "tinggi",
+      "source": "arsip"
+    },
+    {
+      "digits": "8899",
+      "group": "Pillar",
+      "nickname": "Hao",
+      "confidence": "tinggi",
+      "source": "arsip"
+    },
+    {
+      "digits": "7175",
+      "group": "Pillar",
+      "nickname": "Zeta",
+      "confidence": "tinggi",
+      "source": "arsip"
+    },
+    {
+      "digits": "1805",
+      "group": "Pillar",
+      "nickname": "raru",
+      "confidence": "sedang",
+      "source": "arsip"
+    },
+    {
+      "digits": "9247",
+      "group": "Pillar",
+      "nickname": "Lio",
+      "confidence": "tinggi",
+      "source": "arsip"
+    },
+    {
+      "digits": "5240",
+      "group": "Pillar",
+      "nickname": "Zori",
+      "confidence": "tinggi",
+      "source": "arsip"
+    },
+    {
+      "digits": "1015",
+      "group": "Pillar",
+      "nickname": "Rufz",
+      "confidence": "sedang",
+      "source": "arsip"
+    }
+  ]
+}

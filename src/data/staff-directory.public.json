@@ -1,0 +1,518 @@
+{
+  "generatedAt": "2026-12-04",
+  "source": "bagan The Pillar kanon 2026-12-04 + resolusi Vallen",
+  "contextOnlyTerms": [
+    "papa",
+    "mama",
+    "mom"
+  ],
+  "people": [
+    {
+      "digits": "0927",
+      "primaryName": "Aliciaa",
+      "aliases": [
+        "Alicia",
+        "Lice"
+      ],
+      "roles": [
+        "Chief Executive"
+      ],
+      "contextOnly": false,
+      "confidence": "tinggi",
+      "source": "bagan"
+    },
+    {
+      "digits": "2392",
+      "primaryName": "Vallen",
+      "aliases": [
+        "Valen",
+        "Len",
+        "Cyrus",
+        "Cia"
+      ],
+      "roles": [
+        "Chief of Operations",
+        "AltharaX Production Team",
+        "Head of Artificer"
+      ],
+      "contextOnly": true,
+      "confidence": "tinggi",
+      "source": "Vallen"
+    },
+    {
+      "digits": "6494",
+      "primaryName": "Senjani",
+      "aliases": [
+        "Senja",
+        "zio"
+      ],
+      "roles": [
+        "Executive Assistant"
+      ],
+      "contextOnly": false,
+      "confidence": "tinggi",
+      "source": "bagan"
+    },
+    {
+      "digits": "0496",
+      "primaryName": "Konami",
+      "aliases": [
+        "Kon",
+        "saito"
+      ],
+      "roles": [
+        "Community Support Team",
+        "Director of Magi Astrentia"
+      ],
+      "contextOnly": false,
+      "confidence": "tinggi",
+      "source": "bagan"
+    },
+    {
+      "digits": "2379",
+      "primaryName": "Reyhan",
+      "aliases": [
+        "Rey",
+        "Leonhard"
+      ],
+      "roles": [
+        "Community Support Team"
+      ],
+      "contextOnly": false,
+      "confidence": "sedang",
+      "source": "bagan"
+    },
+    {
+      "digits": "6657",
+      "primaryName": "Asteria",
+      "aliases": [
+        "Victoria",
+        "Aster"
+      ],
+      "roles": [
+        "Community Support Team",
+        "Head of Alchemist",
+        "Director of Hospital"
+      ],
+      "contextOnly": false,
+      "confidence": "tinggi",
+      "source": "bagan"
+    },
+    {
+      "digits": "3813",
+      "primaryName": "Zean",
+      "aliases": [],
+      "roles": [
+        "Community Support Team"
+      ],
+      "contextOnly": false,
+      "confidence": "tinggi",
+      "source": "bagan"
+    },
+    {
+      "digits": "8172",
+      "primaryName": "Veyra",
+      "aliases": [
+        "Vivian",
+        "Haruna"
+      ],
+      "roles": [
+        "Community Support Team"
+      ],
+      "contextOnly": false,
+      "confidence": "sedang",
+      "source": "Vallen"
+    },
+    {
+      "digits": "4530",
+      "primaryName": "Kiwi",
+      "aliases": [
+        "Oky"
+      ],
+      "roles": [
+        "Community Support Team"
+      ],
+      "contextOnly": false,
+      "confidence": "tinggi",
+      "source": "bagan"
+    },
+    {
+      "digits": "9247",
+      "primaryName": "Liora",
+      "aliases": [
+        "Lio",
+        "Lyra A. M."
+      ],
+      "roles": [
+        "Community Support Team",
+        "Archon of Orstelch"
+      ],
+      "contextOnly": false,
+      "confidence": "tinggi",
+      "source": "bagan"
+    },
+    {
+      "digits": "8908",
+      "primaryName": "Regina",
+      "aliases": [
+        "Theresia Karenina Maharani Celestial Regina"
+      ],
+      "roles": [
+        "Gameplay Operations Team"
+      ],
+      "contextOnly": false,
+      "confidence": "rendah",
+      "source": "bagan"
+    },
+    {
+      "digits": "0755",
+      "primaryName": "Zathrian",
+      "aliases": [
+        "Zatharian Arka Dirgantara"
+      ],
+      "roles": [
+        "Gameplay Operations Team"
+      ],
+      "contextOnly": false,
+      "confidence": "sedang",
+      "source": "bagan"
+    },
+    {
+      "digits": "5992",
+      "primaryName": "Ray",
+      "aliases": [
+        "Eazthor",
+        "Timur"
+      ],
+      "roles": [
+        "Gameplay Operations Team"
+      ],
+      "contextOnly": false,
+      "confidence": "sedang",
+      "source": "bagan"
+    },
+    {
+      "digits": "5240",
+      "primaryName": "Zori",
+      "aliases": [
+        "Aizori",
+        "Aizori Chan"
+      ],
+      "roles": [
+        "Gameplay Operations Team"
+      ],
+      "contextOnly": false,
+      "confidence": "tinggi",
+      "source": "bagan"
+    },
+    {
+      "digits": "9076",
+      "primaryName": "Renzz",
+      "aliases": [
+        "R."
+      ],
+      "roles": [
+        "Gameplay Operations Team"
+      ],
+      "contextOnly": false,
+      "confidence": "tinggi",
+      "source": "bagan"
+    },
+    {
+      "digits": "4376",
+      "primaryName": "Liliana",
+      "aliases": [
+        "Liliana Nevieus Draegnir",
+        "Syahrul"
+      ],
+      "roles": [
+        "Gameplay Operations Team",
+        "Head of Syndicate"
+      ],
+      "contextOnly": false,
+      "confidence": "sedang",
+      "source": "bagan"
+    },
+    {
+      "digits": "9826",
+      "primaryName": "Samirah",
+      "aliases": [
+        "Samirah AL-Qadirah",
+        "Vethir"
+      ],
+      "roles": [
+        "Gameplay Operations Team",
+        "Archon of Sarakan"
+      ],
+      "contextOnly": false,
+      "confidence": "sedang",
+      "source": "Vallen"
+    },
+    {
+      "digits": "1732",
+      "primaryName": "Ran",
+      "aliases": [
+        "RanV"
+      ],
+      "roles": [
+        "AltharaX Production Team",
+        "Head of Knight"
+      ],
+      "contextOnly": false,
+      "confidence": "tinggi",
+      "source": "bagan"
+    },
+    {
+      "digits": "6377",
+      "primaryName": "Kaiser",
+      "aliases": [
+        "Repan",
+        "Churo",
+        "Wiliam",
+        "William",
+        "Alaric"
+      ],
+      "roles": [
+        "Archon of Velsenza"
+      ],
+      "contextOnly": false,
+      "confidence": "sedang",
+      "source": "Vallen"
+    },
+    {
+      "digits": "0821",
+      "primaryName": "Ceres Fauna",
+      "aliases": [
+        "Sora",
+        "Fauna"
+      ],
+      "roles": [
+        "Archon of Fellydia"
+      ],
+      "contextOnly": false,
+      "confidence": "sedang",
+      "source": "bagan"
+    },
+    {
+      "digits": "8644",
+      "primaryName": "Charlie",
+      "aliases": [
+        "Dharma",
+        "Alaric",
+        "Laurent Von Charles"
+      ],
+      "roles": [
+        "Archon of Zvezdnoye"
+      ],
+      "contextOnly": false,
+      "confidence": "sedang",
+      "source": "bagan"
+    },
+    {
+      "digits": "1805",
+      "primaryName": "Kurenai Reiru",
+      "aliases": [
+        "Reiru",
+        "raru"
+      ],
+      "roles": [
+        "Archon of Isuguro"
+      ],
+      "contextOnly": false,
+      "confidence": "tinggi",
+      "source": "bagan"
+    },
+    {
+      "digits": "9993",
+      "primaryName": "Noyr",
+      "aliases": [],
+      "roles": [
+        "Archon of Aumalumbe"
+      ],
+      "contextOnly": false,
+      "confidence": "sedang",
+      "source": "Vallen"
+    },
+    {
+      "digits": "4561",
+      "primaryName": "Arthur",
+      "aliases": [
+        "Mr.Arthur"
+      ],
+      "roles": [
+        "Head of Clergy"
+      ],
+      "contextOnly": false,
+      "confidence": "tinggi",
+      "source": "bagan"
+    },
+    {
+      "digits": "6109",
+      "primaryName": "Lev",
+      "aliases": [
+        "Lev Comel"
+      ],
+      "roles": [
+        "Head of Magistrate"
+      ],
+      "contextOnly": false,
+      "confidence": "tinggi",
+      "source": "bagan"
+    },
+    {
+      "digits": "7500",
+      "primaryName": "Simon",
+      "aliases": [],
+      "roles": [
+        "Head of Merchant"
+      ],
+      "contextOnly": false,
+      "confidence": "tinggi",
+      "source": "bagan"
+    },
+    {
+      "digits": "1678",
+      "primaryName": "Tachibana Rei",
+      "aliases": [
+        "Rei",
+        "Izuna",
+        "Kanna"
+      ],
+      "roles": [
+        "Head of Adventurer",
+        "Director of Stay & Dine"
+      ],
+      "contextOnly": false,
+      "confidence": "sedang",
+      "source": "Vallen"
+    },
+    {
+      "digits": "4231",
+      "primaryName": "Renss",
+      "aliases": [],
+      "roles": [
+        "Head of Cultist"
+      ],
+      "contextOnly": false,
+      "confidence": "tinggi",
+      "source": "bagan"
+    },
+    {
+      "digits": "0214",
+      "primaryName": "Chloe",
+      "aliases": [
+        "Anzu",
+        "Chloe Aetheria"
+      ],
+      "roles": [
+        "Director of Library"
+      ],
+      "contextOnly": false,
+      "confidence": "sedang",
+      "source": "bagan"
+    },
+    {
+      "digits": "0599",
+      "primaryName": "Aratta",
+      "aliases": [
+        "Hihu",
+        "Raka"
+      ],
+      "roles": [
+        "Director of Blacksmith"
+      ],
+      "contextOnly": false,
+      "confidence": "tinggi",
+      "source": "bagan"
+    },
+    {
+      "digits": "1611",
+      "primaryName": "Rentarou",
+      "aliases": [
+        "rentarroooo"
+      ],
+      "roles": [
+        "Director of Blacksmith"
+      ],
+      "contextOnly": false,
+      "confidence": "sedang",
+      "source": "bagan"
+    },
+    {
+      "digits": "7471",
+      "primaryName": "Won",
+      "aliases": [
+        "Won Sihombing"
+      ],
+      "roles": [
+        "Director of Flower Store"
+      ],
+      "contextOnly": false,
+      "confidence": "tinggi",
+      "source": "bagan"
+    },
+    {
+      "digits": "9125",
+      "primaryName": "ken",
+      "aliases": [
+        "ken kyzen"
+      ],
+      "roles": [
+        "Director of Orphanage"
+      ],
+      "contextOnly": false,
+      "confidence": "tinggi",
+      "source": "bagan"
+    },
+    {
+      "digits": "2277",
+      "primaryName": "Hiro",
+      "aliases": [
+        "HironotHero"
+      ],
+      "roles": [
+        "Director of Fishing"
+      ],
+      "contextOnly": false,
+      "confidence": "tinggi",
+      "source": "bagan"
+    },
+    {
+      "digits": "7175",
+      "primaryName": "Zeta",
+      "aliases": [
+        "Zetaa"
+      ],
+      "roles": [
+        "Director of Pet Shop"
+      ],
+      "contextOnly": false,
+      "confidence": "tinggi",
+      "source": "bagan"
+    },
+    {
+      "digits": "1015",
+      "primaryName": "Rufz",
+      "aliases": [],
+      "roles": [
+        "Director of Entertainment"
+      ],
+      "contextOnly": false,
+      "confidence": "tinggi",
+      "source": "bagan"
+    },
+    {
+      "digits": "3814",
+      "primaryName": "Rexxa",
+      "aliases": [
+        "Rëxxá"
+      ],
+      "roles": [
+        "Director of Underground"
+      ],
+      "contextOnly": false,
+      "confidence": "tinggi",
+      "source": "bagan"
+    }
+  ]
+}

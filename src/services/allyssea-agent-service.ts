@@ -31,6 +31,7 @@ import type { AfkService } from './afk-service.js'
 import type { ChessService } from './chess-service.js'
 import { parseNaturalTimeIndonesian, parseRecapDateRange, formatWibDateTime } from './natural-time.js'
 import { getJadwal } from './sholat-api.js'
+import { getStaffDirectory, type LookupResult } from './staff-directory-service.js'
 import Database from 'better-sqlite3'
 import { initSqliteDatabase } from '../storage-helpers.js'
 
@@ -727,6 +728,14 @@ function getServiceSafe<T extends Service>(services: ServiceRegistryLike, name: 
   } catch {
     return undefined
   }
+}
+
+// D4 (integrasi direktori staff): seam tool `lookup_person` — hasil
+// lookup nama/alias/digit/jabatan dari StaffDirectoryService. Diekspor
+// supaya bisa diuji tanpa menjalankan model (tool aslinya dibangun di
+// dalam runMemberAgent). TIDAK PERNAH mengembalikan JID/nomor.
+export function buildLookupPersonResult(name: string, groupName?: string): LookupResult {
+  return getStaffDirectory().lookup(name, groupName)
 }
 
 // Fase 3: peta pack + resep komposisi di blok aturan tool.
@@ -1757,8 +1766,15 @@ export class AllysseaAgentService implements Service {
               reason: 'PostgreSQL memory tidak aktif',
             }
           }
-          const { total, members } = await ltmMemory.listDirectoryMembers(resolved.groupJid, capped)
-          const entries = members.map((m) => ({ displayName: m.displayName, lastSeen: m.lastSeen }))
+          // Integrasi direktori staff: petakan JID -> nama utama staff /
+          // nickname terkonfirmasi DI SERVER, lalu buang JID sebelum
+          // hasil dikembalikan (entries hanya displayName + lastSeen).
+          const { total, members } = await ltmMemory.listDirectoryMembersWithJids(resolved.groupJid, capped)
+          const resolvedNames = getStaffDirectory(this.logger).resolveGroupMembers(
+            members.map((m) => ({ senderJid: m.senderJid, pushName: m.pushName })),
+            resolved.groupLabel,
+          )
+          const entries = members.map((m, i) => ({ displayName: resolvedNames.members[i]!.displayName, lastSeen: m.lastSeen }))
           this.logger?.info({ tool: 'list_directory', kind, group: resolved.groupLabel ?? null, totalCount: total, returnedCount: entries.length }, 'directory list')
           return {
             kind: 'members',
@@ -1769,6 +1785,20 @@ export class AllysseaAgentService implements Service {
             entries,
             scope: resolved.isOwnGroup ? 'own_group' : 'public_only',
           }
+        },
+      }),
+
+      lookup_person: tool({
+        description: 'Cari siapa seseorang di Allyssea dari nama, alias, 4 digit akhir nomor, atau jabatan (mis. "Konami", "Izuna", "Head of Artificer", "CST"). Hasil: nama utama, alias, jabatan, confidence, sumber (bagan/arsip/Vallen) — TANPA nomor/JID. Bila nama dipakai >1 orang atau hanya sapaan kontekstual (Papa/Mama/mom), hasil menyatakan perlu klarifikasi / bukan nama orang — jangan ditebak.',
+        inputSchema: z.object({
+          name: z.string().min(1).max(80).describe('Nama, alias, 4 digit akhir nomor, atau jabatan yang dicari (mis. "Konami", "Izuna", "CST").'),
+          groupName: z.string().min(2).max(80).optional().describe('Nama grup bila pencarian nickname perlu dibatasi ke satu grup (mis. "Guide"). Opsional.'),
+        }),
+        execute: async ({ name, groupName }) => {
+          toolsCalled.push('lookup_person')
+          const result = buildLookupPersonResult(name, groupName)
+          this.logger?.info({ tool: 'lookup_person', query: name, group: groupName ?? null, kind: result.kind, found: result.found }, 'person lookup')
+          return result
         },
       }),
 
