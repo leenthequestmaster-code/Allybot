@@ -2,6 +2,7 @@ import { existsSync, readFileSync } from 'node:fs'
 import { isIP } from 'node:net'
 import { join } from 'node:path'
 import { streamText, tool, stepCountIs } from 'ai'
+import type { ModelMessage } from 'ai'
 import { createOpenAICompatible } from '@ai-sdk/openai-compatible'
 import { z } from 'zod'
 import type { Logger } from 'pino'
@@ -36,8 +37,13 @@ import { initSqliteDatabase } from '../storage-helpers.js'
 export const AGENT_PRIMARY_MODEL = 'ag/gemini-4-hydrogen-medium'
 export const DEFAULT_DAILY_TOKEN_BUDGET = 40_000
 export const DEFAULT_ARCHIVE_TOKEN_BUDGET = 180_000
-const AGENT_TIMEOUT_MS = 38_000
-const MAX_AGENT_STEPS = 5
+export const AGENT_TIMEOUT_MS = 60_000
+export const MAX_AGENT_STEPS = 10
+// Fase 3: cap pengulangan tool per (tool + argumen) + total per turn.
+export const MAX_SAME_TOOL_ARGS_CALLS = 3
+export const MAX_TOOL_CALLS_PER_TURN = 12
+// Fase 3: scratchpad rencana per turn (~200 karakter, dibuang setelah turn).
+export const SCRATCHPAD_MAX_CHARS = 200
 const MAX_TELEMETRY_RECORDS = 20
 
 // A1: anggaran kumulatif hasil tool per turn (karakter). Cap per panggilan
@@ -465,6 +471,16 @@ const WRITING_SKILL_ROUTING_GUIDE = [
   '3. Mode 2 (audit): tandai fragmen bermasalah pakai [K1..K5] tanpa ubah fakta; hindari vonis biner "AI vs manusia".'
   ].join('\n')
 
+// Fase 3: pemakaian per tool dalam satu turn — nama + sukses/gagal +
+// hitungan + karakter hasil. Masuk log turn lewat AgentTelemetryRecord.
+export interface AgentToolUsage {
+  readonly tool: string
+  readonly calls: number
+  readonly ok: number
+  readonly failed: number
+  readonly resultChars: number
+}
+
 export interface AgentTelemetryRecord {
   readonly at: string
   readonly requestedModel: string
@@ -475,6 +491,7 @@ export interface AgentTelemetryRecord {
   readonly outputTokens: number
   readonly reasoningTokens: number
   readonly toolsCalled: readonly string[]
+  readonly toolUsage: readonly AgentToolUsage[]
   readonly toolResultChars: number
   readonly toolBudgetTruncated: boolean
   readonly contextPolicy: string
@@ -536,6 +553,131 @@ export function capHistoryMessages(
     start += 1
   }
   return perTurn.slice(start)
+}
+
+
+// ---------------------------------------------------------------------------
+// Fase 3 — loop perencana: cap per (tool+args), telemetri per tool, scratchpad.
+// ---------------------------------------------------------------------------
+
+// JSON stabil (kunci diurutkan) supaya argumen yang sama dengan urutan kunci
+// berbeda tetap dikenali sebagai panggilan yang sama.
+function stableStringify(value: unknown): string {
+  if (value === null || typeof value !== 'object') return JSON.stringify(value) ?? 'null'
+  if (Array.isArray(value)) return `[${value.map(stableStringify).join(',')}]`
+  const entries = Object.entries(value as Record<string, unknown>).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
+  return `{${entries.map(([k, v]) => `${JSON.stringify(k)}:${stableStringify(v)}`).join(',')}}`
+}
+
+export function buildToolCallCapKey(toolName: string, args: unknown): string {
+  return `${toolName}\0${stableStringify(args)}`
+}
+
+// Fase 3: rem pengulangan tool. Satu (tool + argumen identik) maksimal 3x
+// (ke-4 ditolak sebagai loop); argumen berbeda diizinkan; total maksimal
+// 12 pemanggilan tool per turn. check() mengembalikan pesan penolakan
+// untuk model, atau null bila panggilan boleh jalan.
+export class ToolCallCap {
+  private readonly counts = new Map<string, number>()
+  private total = 0
+
+  check(toolName: string, args: unknown): string | null {
+    this.total += 1
+    const key = buildToolCallCapKey(toolName, args)
+    const count = (this.counts.get(key) ?? 0) + 1
+    this.counts.set(key, count)
+    if (count > MAX_SAME_TOOL_ARGS_CALLS) {
+      return `Tool ${toolName} dengan argumen yang sama sudah dipanggil ${MAX_SAME_TOOL_ARGS_CALLS}x di turn ini - pakai hasil yang sudah ada dan jawab.`
+    }
+    if (this.total > MAX_TOOL_CALLS_PER_TURN) {
+      return `Sudah ${MAX_TOOL_CALLS_PER_TURN} pemanggilan tool di turn ini - jawab dari hasil yang sudah ada.`
+    }
+    return null
+  }
+
+  get totalCalls(): number {
+    return this.total
+  }
+}
+
+// Karakter hasil tool yang dikembalikan ke model (panjang JSON hasil).
+// Dipakai telemetri — bukan penghitung anggaran (itu toolResultCharsUsed
+// di dalam runMemberAgent, yang hanya disentuh sebagian tool).
+export function toolResultCharsOf(result: unknown): number {
+  try {
+    return JSON.stringify(result)?.length ?? 0
+  } catch {
+    return 0
+  }
+}
+
+export class AgentToolUsageTracker {
+  private readonly usage = new Map<string, AgentToolUsage>()
+
+  record(tool: string, ok: boolean, resultChars: number): void {
+    const prev = this.usage.get(tool) ?? { tool, calls: 0, ok: 0, failed: 0, resultChars: 0 }
+    this.usage.set(tool, {
+      tool,
+      calls: prev.calls + 1,
+      ok: prev.ok + (ok ? 1 : 0),
+      failed: prev.failed + (ok ? 0 : 1),
+      resultChars: prev.resultChars + resultChars,
+    })
+  }
+
+  snapshot(): AgentToolUsage[] {
+    return [...this.usage.values()]
+  }
+
+  get totalResultChars(): number {
+    let total = 0
+    for (const entry of this.usage.values()) total += entry.resultChars
+    return total
+  }
+}
+
+// Scratchpad rencana per turn: model menulis satu baris `RENCANA: ...`
+// di langkah pertama; diekstrak (maks ~200 karakter) dan dibawa sebagai
+// pesan sistem ke langkah berikut; dibuang setelah turn selesai.
+export function extractTurnScratchpad(text: string): string | null {
+  const match = text.match(/^\s*RENCANA:\s*(.+?)\s*$/im)
+  if (!match?.[1]) return null
+  const plan = match[1].trim()
+  if (!plan) return null
+  return plan.slice(0, SCRATCHPAD_MAX_CHARS)
+}
+
+// Rencana adalah catatan internal — jangan sampai terkirim ke user bila
+// model menuliskannya sebagai teks jawaban.
+export function stripTurnScratchpad(text: string): string {
+  return text
+    .split('\n')
+    .filter((line) => !/^\s*RENCANA:/i.test(line))
+    .join('\n')
+}
+
+export class TurnScratchpad {
+  private plan: string | null = null
+  private injected = false
+
+  getPlan(): string | null {
+    return this.plan
+  }
+
+  // Terima teks langkah-langkah sejauh ini + messages saat ini.
+  // Mengembalikan messages dengan pesan rencana ditambahkan (sekali saja),
+  // atau array yang SAMA (referensi identik) bila belum ada rencana /
+  // rencana sudah disuntik — pemanggil memakai perbandingan referensi
+  // untuk tahu apakah ada yang berubah.
+  apply(stepTexts: readonly string[], messages: readonly ModelMessage[]): readonly ModelMessage[] {
+    if (this.injected) return messages
+    if (this.plan === null) {
+      this.plan = extractTurnScratchpad(stepTexts.join('\n'))
+      if (this.plan === null) return messages
+    }
+    this.injected = true
+    return [...messages, { role: 'system', content: `[RENCANA TURN INI: ${this.plan}]` }]
+  }
 }
 
 export function sanitizeUntrustedTranscript(lines: readonly string[], maxChars: number): string {
@@ -930,6 +1072,10 @@ export class AllysseaAgentService implements Service {
       .slice(0, dailyCharCap)
 
     const toolsCalled: string[] = []
+    // Fase 3: telemetri per tool (nama + sukses/gagal + hitungan +
+    // karakter hasil) — dicatat di wrapper tool di bawah, bukan di
+    // tiap execute, supaya semua tool terhitung (D2/D3 sebelumnya 0).
+    const toolUsage = new AgentToolUsageTracker()
     let mediaToolDispatches = 0
 
     // A1: anggaran kumulatif hasil tool per turn (karakter). Cap per
@@ -2184,13 +2330,19 @@ export class AllysseaAgentService implements Service {
       }),
     }
 
-    // P3.3: rem pengulangan tool — satu tool maksimal 3× per turn. Tanpa
-    // ini model lite bisa memanggil tool yang sama 15× dalam 1 turn
-    // (20:40:26 WIB, 74.661 token input) saat hasilnya tidak memuaskannya.
-    // Pemanggilan ke-4+ tidak dieksekusi; model disuruh menjawab dengan
-    // hasil yang sudah ada.
-    const toolCallCounts = new Map<string, number>()
-    const MAX_TOOL_CALLS_PER_TURN = 3
+    // Fase 3 (mengganti P3.3): rem pengulangan tool per (tool + argumen)
+    // + total per turn. Dulu satu tool maksimal 3× per turn per nama —
+    // itu memotong pemanggilan sah dengan argumen berbeda (mis. D1 dua
+    // tanggal berbeda), sementara loop argumen-identik tetap lolos 3×.
+    // Sekarang: argumen identik maksimal 3× (ke-4 ditolak sebagai loop),
+    // argumen berbeda diizinkan, total maksimal 12 panggilan per turn.
+    // Tiap hasil juga dicatat ke telemetri per tool (AgentToolUsageTracker):
+    // nama + sukses/gagal + hitungan + karakter hasil — ini yang
+    // memperbaiki toolResultChars yang sempat 0 padahal tool mengembalikan
+    // hasil (D2/D3 tidak pernah dihitung sebelumnya).
+    const toolCallCap = new ToolCallCap()
+    const isSoftToolFailure = (result: unknown): boolean =>
+      typeof result === 'object' && result !== null && (result as { ok?: unknown }).ok === false
     const cappedAgentTools = Object.fromEntries(
       Object.entries(agentTools).map(([toolName, toolDef]) => {
         const def = toolDef as unknown as {
@@ -2207,11 +2359,12 @@ export class AllysseaAgentService implements Service {
             inputSchema: getSlimInputSchema(toolName, def.inputSchema),
             // eslint-disable-next-line @typescript-eslint/no-explicit-any
             execute: async (args: any) => {
-              const count = (toolCallCounts.get(toolName) ?? 0) + 1
-              toolCallCounts.set(toolName, count)
-              if (count > MAX_TOOL_CALLS_PER_TURN) {
-                this.logger?.warn({ tool: toolName, count }, 'Agent tool repeat cap hit; refusing further calls this turn')
-                return { ok: false, error: 'Tool ' + toolName + ' sudah dipanggil ' + MAX_TOOL_CALLS_PER_TURN + 'x di turn ini - pakai hasil yang sudah ada dan jawab.' }
+              const capError = toolCallCap.check(toolName, args)
+              if (capError) {
+                this.logger?.warn({ tool: toolName, totalCalls: toolCallCap.totalCalls }, 'Agent tool repeat cap hit; refusing further calls this turn')
+                const refused = { ok: false, error: capError }
+                toolUsage.record(toolName, false, toolResultCharsOf(refused))
+                return refused
               }
               // Fase 1 diet (S1): argumen divalidasi terhadap skema Zod
               // asli di sini (helper jsonSchema() AI SDK tidak
@@ -2219,9 +2372,18 @@ export class AllysseaAgentService implements Service {
               // yang menyebut batas asli supaya model memperbaiki sendiri.
               const parsed = def.inputSchema?.safeParse ? def.inputSchema.safeParse(args) : { success: true, data: args }
               if (!parsed.success) {
-                return { ok: false, error: formatZodErrorForLlm(parsed.error, toolName) }
+                const invalid = { ok: false, error: formatZodErrorForLlm(parsed.error, toolName) }
+                toolUsage.record(toolName, false, toolResultCharsOf(invalid))
+                return invalid
               }
-              return def.execute(parsed.data)
+              try {
+                const result = await def.execute(parsed.data)
+                toolUsage.record(toolName, !isSoftToolFailure(result), toolResultCharsOf(result))
+                return result
+              } catch (err) {
+                toolUsage.record(toolName, false, 0)
+                throw err
+              }
             },
           }),
         ] as const
@@ -2257,8 +2419,14 @@ export class AllysseaAgentService implements Service {
       apiKey: this.fallbackApiKey,
     })
 
+    // Fase 3: scratchpad rencana per turn. Model menulis rencana 1 baris
+    // `RENCANA: ...` di langkah pertama (diinstruksikan di prompt);
+    // prepareStep membawanya sebagai pesan sistem ke langkah berikut
+    // (sekali saja, lalu terbawa otomatis) dan dibuang setelah turn —
+    // tidak pernah masuk history DB (messages di sini in-memory).
     const runWithModel = async (targetModelId: string, useFallbackProvider = false, allowRetry = true) => {
       const activeProvider = useFallbackProvider ? fallbackProvider : provider
+      const scratchpad = new TurnScratchpad()
       try {
         const result = streamText({
           model: activeProvider(targetModelId),
@@ -2268,6 +2436,15 @@ export class AllysseaAgentService implements Service {
           tools: cappedAgentTools,
           stopWhen: stepCountIs(MAX_AGENT_STEPS),
           abortSignal: AbortSignal.timeout(AGENT_TIMEOUT_MS),
+          prepareStep: async ({ steps, stepNumber, messages: stepMessages }) => {
+            if (stepNumber === 0) return {}
+            const next = scratchpad.apply(
+              steps.map((s) => s.text),
+              stepMessages,
+            )
+            if (next === stepMessages) return {}
+            return { messages: [...next] }
+          },
         })
         const [text, steps, usage] = await Promise.all([result.text, result.steps, result.usage])
         return { text, steps, usage }
@@ -2320,7 +2497,14 @@ export class AllysseaAgentService implements Service {
       outputTokens: usage.outputTokens ?? 0,
       reasoningTokens: usage.outputTokenDetails?.reasoningTokens ?? 0,
       toolsCalled: [...toolsCalled],
-      toolResultChars: toolResultCharsUsed,
+      // Fase 3: toolResultChars diukur dari hasil tool yang benar-benar
+      // dikembalikan ke model (semua tool, via wrapper) — bukan dari
+      // penghitung anggaran yang hanya disentuh sebagian tool (dulu D2/D3
+      // tidak pernah dihitung sehingga turn D2-only melaporkan 0).
+      // toolResultCharsUsed tetap dipakai apa adanya untuk penegakan
+      // anggaran 150 ribu karakter di dalam execute tool.
+      toolUsage: toolUsage.snapshot(),
+      toolResultChars: toolUsage.totalResultChars,
       toolBudgetTruncated,
       contextPolicy: input.contextPolicy,
     }
@@ -2337,7 +2521,9 @@ export class AllysseaAgentService implements Service {
       'Chlona agentic turn completed',
     )
 
-    let finalText = text.trim() || 'Ada yang bisa aku bantu cek lagi?'
+    // Fase 3: rencana `RENCANA:` adalah catatan internal turn — jangan
+    // sampai terkirim ke user bila model menuliskannya sebagai teks.
+    let finalText = stripTurnScratchpad(text).trim() || 'Ada yang bisa aku bantu cek lagi?'
     // T3: bila model menulis `@Nama` (bukan `@<nomor>`), tulis ulang menjadi
     // token nomor hasil resolve supaya ping tetap terkirim.
     if (resolvedMentions.size > 0) {
