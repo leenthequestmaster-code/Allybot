@@ -18,6 +18,7 @@ import { isSameJid } from '../permissions.js'
 import { buildNowWibHeader, buildPersonaSystemPrompt, CHLONA_CANONICAL_SAFETY_BLOCK, DEFAULT_CHLONA_PERSONA, type PersonaProfile } from './ai-persona-engine.js'
 import { isRateLimitError, noteRateLimit, parseRateLimitResetMs, RateLimitError, rateLimitWaitMs, sleep, waitForRateLimitGate } from './rate-limit-gate.js'
 import { sanitizeAiOutput } from './output-sanitizer.js'
+import { formatZodErrorForLlm, getSlimInputSchema } from './wire-schema-slim.js'
 import type { AiTurn } from './ai-memory-service.js'
 import type { ChatHistoryService } from './chat-history-service.js'
 import { classifyGroupTier, isAllowedAgentSlotKey, isSuspiciousMemoryText, normalizeArchiveTokens, type AllybotMemoryService } from './allybot-memory-service.js'
@@ -2203,7 +2204,7 @@ export class AllysseaAgentService implements Service {
           toolName,
           tool({
             description: def.description ?? '',
-            inputSchema: def.inputSchema,
+            inputSchema: getSlimInputSchema(toolName, def.inputSchema),
             // eslint-disable-next-line @typescript-eslint/no-explicit-any
             execute: async (args: any) => {
               const count = (toolCallCounts.get(toolName) ?? 0) + 1
@@ -2212,7 +2213,15 @@ export class AllysseaAgentService implements Service {
                 this.logger?.warn({ tool: toolName, count }, 'Agent tool repeat cap hit; refusing further calls this turn')
                 return { ok: false, error: 'Tool ' + toolName + ' sudah dipanggil ' + MAX_TOOL_CALLS_PER_TURN + 'x di turn ini - pakai hasil yang sudah ada dan jawab.' }
               }
-              return def.execute(args)
+              // Fase 1 diet (S1): argumen divalidasi terhadap skema Zod
+              // asli di sini (helper jsonSchema() AI SDK tidak
+              // memvalidasi). Bila tidak valid, kembalikan pesan ringkas
+              // yang menyebut batas asli supaya model memperbaiki sendiri.
+              const parsed = def.inputSchema?.safeParse ? def.inputSchema.safeParse(args) : { success: true, data: args }
+              if (!parsed.success) {
+                return { ok: false, error: formatZodErrorForLlm(parsed.error, toolName) }
+              }
+              return def.execute(parsed.data)
             },
           }),
         ] as const
