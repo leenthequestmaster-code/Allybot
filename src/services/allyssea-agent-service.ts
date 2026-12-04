@@ -1497,7 +1497,7 @@ export class AllysseaAgentService implements Service {
       }),
 
       flow_studio: tool({
-        description: 'Buat atau edit gambar (T2I/I2I hingga 4 foto) maupun video (T2V/I2V, durasi 4-10 detik) di Voice & Bot Room atau DM. Dilarang di grup OOC.',
+        description: 'Buat gambar (T2I) maupun video (T2V, durasi 4-10 detik) di Voice & Bot Room atau DM. Dilarang di grup OOC.',
         inputSchema: z.object({
           mode: z.enum(['image', 'video']),
           prompt: z.string().min(3).max(450),

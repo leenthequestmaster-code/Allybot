@@ -17,7 +17,6 @@ import { spawn } from 'node:child_process'
 import { generateWaveform } from './waveform-generator.js'
 
 export const DEFAULT_CHLONA_VOICE_ID = '8ba556e867e0422caf319ead9911b274' // Wanita Santai Berbicara
-export const DEFAULT_FISH_TOKEN = 'd5b5578f-f542-4a1c-8bb7-995e5d8cd880'
 
 const VOICE_CACHE_DIR = join(process.cwd(), 'data', 'cache', 'voice')
 
@@ -131,7 +130,7 @@ export async function synthesizeNaturalSpeech(
   if (!cleanText) throw new Error('Text cannot be empty')
 
   const voiceId = options?.voiceId || process.env.FISH_VOICE_ID || DEFAULT_CHLONA_VOICE_ID
-  const token = options?.token || process.env.FISH_AUDIO_TOKEN || DEFAULT_FISH_TOKEN
+  const token = options?.token || process.env.FISH_AUDIO_TOKEN
   const timeoutMs = options?.timeoutMs ?? 15_000
 
   // 1. Check persistent cache
