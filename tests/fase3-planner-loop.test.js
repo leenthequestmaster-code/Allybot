@@ -133,20 +133,21 @@ test('Fase 3 telemetri: per tool — nama + sukses/gagal + hitungan + karakter h
   assert.equal(toolResultCharsOf({ a: 1 }), JSON.stringify({ a: 1 }).length)
 })
 
-test('Fase 3 prompt: 10 resep komposisi, total <= ~1.200 karakter', (t) => {
-  assert.equal(AGENT_TOOL_RECIPES.length, 10)
+test('Fase 3 prompt: 11 resep komposisi, total <= ~1.200 karakter', (t) => {
+  assert.equal(AGENT_TOOL_RECIPES.length, 11)
   const total = AGENT_TOOL_RECIPES.reduce((n, r) => n + r.length, 0)
-  t.diagnostic(`total karakter 10 resep: ${total} (anggaran <= ~1.200)`)
+  t.diagnostic(`total karakter 11 resep: ${total} (anggaran <= ~1.200)`)
   assert.ok(total <= 1200, `total resep ${total} melebihi anggaran ~1.200`)
-  assert.equal(total, 1041)
-  // Resep memakai singkatan D1/D2/D3/D4 (legendanya ada di bullet resep
-  // di blok aturan tool); nama lengkap tool diperiksa di test blok di
-  // bawah.
+  assert.equal(total, 1154)
+  // Resep memakai singkatan D1/D2/D3/D4/D5 (legendanya ada di bullet
+  // resep di blok aturan tool); nama lengkap tool diperiksa di test
+  // blok di bawah.
   const joined = AGENT_TOOL_RECIPES.join('\n')
   assert.match(joined, /D2 groupBy=hour/)
   assert.match(joined, /D1 date sama/)
   assert.match(joined, /D3 kind=members/)
   assert.match(joined, /D4 lookup_person/)
+  assert.match(joined, /D5 who_mentioned/)
   assert.match(joined, /resolve_group_mentions/)
   assert.match(joined, /run_moderation_triage/)
   // Resep 6 (integrasi direktori staff): "siapa X?" lewat D4
@@ -164,17 +165,24 @@ test('Fase 3 prompt: 10 resep komposisi, total <= ~1.200 karakter', (t) => {
   assert.match(AGENT_TOOL_RECIPES[8], /D4 lookup_person nama\/jabatan itu/)
   assert.match(AGENT_TOOL_RECIPES[8], /dari pesan \+ jawaban sebelumnya/)
   assert.match(AGENT_TOOL_RECIPES[9], /resolve_group_mentions nama-nama dari jawaban sebelumnya/)
+  // Resep 11 (Opsi A mention live): "siapa yang nge-tag/mention X?"
+  // lewat D5 who_mentioned — JANGAN read_group_history saja.
+  assert.match(AGENT_TOOL_RECIPES[10], /D5 who_mentioned/)
+  assert.match(AGENT_TOOL_RECIPES[10], /JANGAN read_group_history saja/)
 })
 
 test('Fase 3 prompt: blok aturan tool memuat resep + rencana + cap baru', () => {
   const block = buildAgentToolRulesBlock()
   assert.match(block, /ATURAN WAJIB PEMANGGILAN TOOL/)
-  // Legenda singkatan D1/D2/D3/D4 memakai nama tool persis skema.
-  assert.match(block, /D1=`search_cross_group_archive`, D2=`archive_aggregate`, D3=`list_directory`, D4=`lookup_person`/)
-  // Semua 10 resep ada di prompt (bukan hanya di konstanta).
+  // Legenda singkatan D1/D2/D3/D4/D5 memakai nama tool persis skema.
+  assert.match(block, /D1=`search_cross_group_archive`, D2=`archive_aggregate`, D3=`list_directory`, D4=`lookup_person`, D5=`who_mentioned`/)
+  // Semua 11 resep ada di prompt (bukan hanya di konstanta).
   for (const recipe of AGENT_TOOL_RECIPES) {
     assert.ok(block.includes(recipe), `resep hilang dari prompt: ${recipe.slice(0, 40)}`)
   }
+  // Aturan out_of_window (D5): di luar jangkauan dikatakan jujur,
+  // bukan "tidak ada".
+  assert.match(block, /who_mentioned.*di luar jangkauan.*jangan jawab "tidak ada"/)
   // Aturan nama (integrasi direktori staff): nama utama; alias sebagai
   // alias; Papa/Mama/mom bukan nama.
   assert.match(block, /Panggil member dengan nama utama; alias boleh disebut sebagai alias; Papa\/Mama\/mom bukan nama\./)
