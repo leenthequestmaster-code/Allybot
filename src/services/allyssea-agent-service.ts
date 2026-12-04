@@ -366,6 +366,280 @@ export function rewriteMentionOpaqueTokens(
   return out
 }
 
+// D5 (Opsi A — lookup live mention, 2026-12-04): "siapa yang nge-tag /
+// mention X?" dijawab dari buffer pesan live grup ini (Redis, maks 400
+// pesan / 24 jam) — BUKAN dari arsip PG (skema arsip TANPA kolom
+// mention/LID) dan BUKAN dari transkrip 50 pesan di konteks. @-tag
+// adalah metadata WhatsApp; di buffer, satu-satunya jejak retroaktifnya
+// adalah token `@<digit>` di teks pesan (Baileys menulis nomor yang
+// di-tag ke teks), jadi pemindaian memakai token itu + pemetaan
+// LID<->telepon live dari gatekeeper identity_map (T7) + metadata grup.
+// TIDAK ADA penyimpanan baru: tanpa migrasi DB, tanpa kolom baru, tanpa
+// tulis ke DB produksi — baca Redis + baca identity_map lewat
+// getIdentityAliases saja. JID/nomor TIDAK PERNAH masuk hasil tool:
+// kutipan disensor lewat redactMentionTokensForModel (token target ->
+// @Nama, token lain -> @[tag], digit panjang -> [nomor]).
+export const MENTION_BUFFER_LIMIT = 400
+export const MENTION_BUFFER_TTL_HOURS = 24
+export const WHO_MENTIONED_MAX_MATCHES = 20
+export const WHO_MENTIONED_SNIPPET_CHARS = 200
+
+/** Token `@<digit>` di teks pesan — digit 10-15 (telepon / LID). */
+export function extractMentionTokens(text: string): string[] {
+  const out: string[] = []
+  const seen = new Set<string>()
+  for (const m of text.matchAll(/@(\d{10,15})/g)) {
+    const digits = m[1]!
+    if (!seen.has(digits)) {
+      seen.add(digits)
+      out.push(digits)
+    }
+  }
+  return out
+}
+
+/**
+ * Detektor deterministik pertanyaan mention (D5): pesan mengandung kata
+ * tag/mention DAN bentuk pertanyaan (siapa / ada yang / pernah), dan
+ * BUKAN perintah men-tag ("tolong tag mereka" / "tag X dong" — itu
+ * resolve_group_mentions). Dipakai di kode (toolChoice paksa
+ * who_mentioned) — bukan hanya di prompt — karena resep prompt saja
+ * sudah gagal 2x (bot menjawab dari read_group_history).
+ */
+export function detectMentionQuestion(instruction: string): boolean {
+  const s = instruction.trim()
+  if (!s) return false
+  const hasMentionWord = /(nge-?tag|ditag|di-?tag|\btag\b|mention)/i.test(s)
+  if (!hasMentionWord) return false
+  // Perintah men-tag — bukan pertanyaan mention.
+  if (/^\s*(tolong\s+)?tag\b/i.test(s)) return false
+  if (/\btag\s+(mereka|dia|orangnya|semua|all)\b/i.test(s)) return false
+  if (/^\s*mention\b/i.test(s)) return false
+  const isQuestion =
+    /(^|\b)(siapa|ada|pernah|kah|nggak|enggak|gak)\b/i.test(s) ||
+    /\byang\s+(nge-?tag|mention)\b/i.test(s)
+  return isQuestion
+}
+
+export type MentionCoverage = 'in_window' | 'out_of_window' | 'empty' | 'invalid_since' | 'not_group'
+
+/**
+ * Status cakupan jujur: di luar jangkauan bila awal rentang yang diminta
+ * lebih tua dari pesan terawal di buffer; kosong bila buffer tidak berisi
+ * pesan sama sekali. BUKAN "tidak ada mention" — ketiadaan bukti di
+ * jendela tidak membuktikan ketiadaan mention.
+ */
+export function assessMentionCoverage(
+  scanned: number,
+  fromMs: number | null,
+  requestedSinceMs: number | null,
+): MentionCoverage {
+  if (scanned === 0 || fromMs === null) return 'empty'
+  if (requestedSinceMs !== null && requestedSinceMs < fromMs) return 'out_of_window'
+  return 'in_window'
+}
+
+/**
+ * Sensor kutipan untuk hasil tool: token @-tag target -> @Nama target,
+ * token @-tag lain -> @[tag], JID mentah / digit panjang -> [nomor] /
+ * [tag]. Hasilnya aman masuk konteks model.
+ */
+export function redactMentionTokensForModel(
+  text: string,
+  targetDigits: ReadonlySet<string>,
+  targetName: string,
+): string {
+  return text
+    .replace(/[\w:.-]+@(?:s\.whatsapp\.net|lid|g\.us)/g, '[tag]')
+    .replace(/@\d{10,15}/g, (m) => (targetDigits.has(m.slice(1)) ? `@${targetName}` : '@[tag]'))
+    .replace(/(?<!\d)\d{10,}(?!\d)/g, '[nomor]')
+}
+
+export type MentionTargetDigitsStatus = 'unique' | 'not_in_group' | 'digit_collision'
+
+/**
+ * Digit target (telepon + LID) dari 4 digit akhir direktori: cari SATU
+ * pemegang nomor telepon itu di grup ini, lalu kumpulkan semua digit
+ * aliasnya (telepon dari metadata + LID dari identity_map). LID TIDAK
+ * PERNAH dicocokkan langsung dengan 4 digit telepon — digit LID hanya
+ * dipercaya sebagai alias dari pemegang telepon yang sudah ketemu.
+ */
+export function buildMentionTargetDigits(
+  targetDigits4: string,
+  groupJids: readonly string[],
+  getAliases: (jid: string) => readonly string[] = (jid) => [jid],
+): { status: MentionTargetDigitsStatus; digits: ReadonlySet<string> } {
+  const digits = new Set<string>()
+  const seenPhone = new Set<string>()
+  let holders = 0
+  for (const jid of groupJids) {
+    const aliases = [jid, ...getAliases(jid)]
+    const phoneBare = aliases
+      .filter((a) => a.endsWith('@s.whatsapp.net'))
+      .map((a) => a.split('@')[0]?.split(':')[0] ?? '')
+    const phoneHit = phoneBare.find((b) => b.length >= 10 && b.endsWith(targetDigits4))
+    if (!phoneHit) continue
+    if (seenPhone.has(phoneHit)) continue
+    seenPhone.add(phoneHit)
+    holders++
+    for (const a of aliases) {
+      const bare = a.split('@')[0]?.split(':')[0] ?? ''
+      if (/^\d{10,15}$/.test(bare)) digits.add(bare)
+    }
+  }
+  if (holders === 0) return { status: 'not_in_group', digits }
+  if (holders > 1) return { status: 'digit_collision', digits: new Set<string>() }
+  return { status: 'unique', digits }
+}
+
+export interface BufferMentionEntry {
+  readonly timestamp: number
+  readonly pushName: string
+  readonly senderJid: string
+  readonly text: string
+}
+
+export interface BufferMentionMatch {
+  readonly senderName: string
+  readonly timeWib: string
+  readonly text: string
+}
+
+export interface BufferMentionScan {
+  readonly matches: readonly BufferMentionMatch[]
+  readonly totalMatches: number
+  readonly truncated: boolean
+  readonly scanned: number
+  readonly from: string | null
+  readonly to: string | null
+  readonly fromMs: number | null
+}
+
+/**
+ * Pindai buffer (terurut kronologis) untuk token mention ke target.
+ * Teks match dikembalikan MENTAH di seam ini (server-side, untuk
+ * disensor tool sebelum ke model). Batas 20 match pertama; totalMatches
+ * tetap menghitung semuanya.
+ */
+export function scanBufferForMentions(
+  entries: readonly BufferMentionEntry[],
+  targetDigits: ReadonlySet<string>,
+  resolveSenderName: (entry: BufferMentionEntry) => string,
+): BufferMentionScan {
+  const sorted = [...entries].sort((a, b) => a.timestamp - b.timestamp)
+  const all: BufferMentionMatch[] = []
+  for (const e of sorted) {
+    const tokens = extractMentionTokens(e.text ?? '')
+    if (!tokens.some((t) => targetDigits.has(t))) continue
+    const d = new Date(e.timestamp)
+    const day = d.toLocaleDateString('id-ID', { day: 'numeric', month: 'short', timeZone: 'Asia/Jakarta' })
+    const hhmm = d.toLocaleTimeString('id-ID', { timeZone: 'Asia/Jakarta', hour: '2-digit', minute: '2-digit' })
+    all.push({ senderName: resolveSenderName(e), timeWib: `${day} ${hhmm}`, text: e.text ?? '' })
+  }
+  let fromMs: number | null = null
+  let toMs: number | null = null
+  for (const e of sorted) {
+    if (fromMs === null || e.timestamp < fromMs) fromMs = e.timestamp
+    if (toMs === null || e.timestamp > toMs) toMs = e.timestamp
+  }
+  return {
+    matches: all.slice(0, WHO_MENTIONED_MAX_MATCHES),
+    totalMatches: all.length,
+    truncated: all.length > WHO_MENTIONED_MAX_MATCHES,
+    scanned: entries.length,
+    from: fromMs === null ? null : new Date(fromMs).toISOString(),
+    to: toMs === null ? null : new Date(toMs).toISOString(),
+    fromMs,
+  }
+}
+
+export type WhoMentionedTargetStatus =
+  | MentionTargetStatus
+  | 'not_in_group'
+  | 'digit_collision'
+
+export interface WhoMentionedTarget {
+  readonly status: WhoMentionedTargetStatus
+  readonly digits: ReadonlySet<string>
+  readonly displayName?: string
+}
+
+export interface WhoMentionedTargetInput {
+  readonly query: string
+  readonly senderJid?: string
+  readonly senderDisplayName?: string
+  readonly groupJids: readonly string[]
+  readonly candidateNames: ReadonlyMap<string, { name: string; aliases: readonly string[] }>
+  readonly getAliases: (jid: string) => readonly string[]
+  readonly directory?: StaffDirectoryService
+}
+
+const normalizeMentionQuery = (raw: string): string =>
+  raw.trim().replace(/^@/, '').toLowerCase().replace(/\s+/g, ' ').trim()
+
+function digitsOfAliases(aliases: readonly string[]): Set<string> {
+  const out = new Set<string>()
+  for (const a of aliases) {
+    const bare = a.split('@')[0]?.split(':')[0] ?? ''
+    if (/^\d{10,15}$/.test(bare)) out.add(bare)
+  }
+  return out
+}
+
+/**
+ * Resolusi target who_mentioned (seam teruji, server-side): "aku/saya/
+ * gue" -> digit alias pengirim; direktori dulu (aturan keras yang sama
+ * seperti tagging — ambigu / contextOnly / jabatan TIDAK PERNAH jatuh ke
+ * jalur nama); lalu fallback nama push/alias member non-staff. Hasil
+ * membawa SET DIGIT (telepon + LID), bukan JID — dipakai pemindaian
+ * buffer; JID tidak pernah keluar ke model.
+ */
+export function resolveWhoMentionedTarget(input: WhoMentionedTargetInput): WhoMentionedTarget {
+  const directory = input.directory ?? getStaffDirectory()
+  const q = normalizeMentionQuery(input.query)
+  if (!q) return { status: 'not_found', digits: new Set() }
+  // "aku/saya/gue" = pengirim pesan ini — digit langsung dari alias
+  // pengirim (telepon + LID), tanpa lewat direktori nama.
+  if ((q === 'aku' || q === 'saya' || q === 'gue') && input.senderJid) {
+    const digits = digitsOfAliases([input.senderJid, ...input.getAliases(input.senderJid)])
+    if (digits.size === 0) return { status: 'not_found', digits }
+    return { status: 'unique', digits, displayName: input.senderDisplayName }
+  }
+  // Jalur direktori dulu (aturan keras yang sama seperti tagging):
+  // ambigu / contextOnly / jabatan TIDAK PERNAH jatuh ke jalur nama.
+  const target = directory.resolveMentionTarget(input.query)
+  if (target.status === 'unique' && target.digits) {
+    const built = buildMentionTargetDigits(target.digits, input.groupJids, input.getAliases)
+    if (built.status === 'unique') {
+      return { status: 'unique', digits: built.digits, displayName: target.displayName ?? input.query }
+    }
+    return { status: built.status, digits: new Set() }
+  }
+  if (target.status === 'ambiguous' || target.status === 'context_only' || target.status === 'role') {
+    return { status: target.status, digits: new Set() }
+  }
+  // Fallback nama push/alias member (non-staff / tanpa digit direktori),
+  // pola yang sama seperti jalur push_name resolve_group_mentions.
+  const matchedJids = new Set<string>()
+  for (const [jid, cand] of input.candidateNames.entries()) {
+    const aliases = input.getAliases(jid)
+    const aliasBareNums = aliases.map((a) => a.split('@')[0]?.split(':')[0]?.toLowerCase() ?? '')
+    const names = [cand.name, ...cand.aliases].map((n) => normalizeMentionQuery(n)).filter(Boolean)
+    const nameHit = names.some((n) => n === q || n.includes(q) || (n.length >= 3 && q.includes(n)))
+    const numHit = aliasBareNums.some((b) => b && (b === q || b.includes(q)))
+    if (nameHit || numHit) matchedJids.add(jid)
+  }
+  if (matchedJids.size === 0) return { status: 'not_found', digits: new Set() }
+  if (matchedJids.size > 1) return { status: 'ambiguous', digits: new Set() }
+  const jid = [...matchedJids][0]!
+  const cand = input.candidateNames.get(jid)
+  return {
+    status: 'unique',
+    digits: digitsOfAliases([jid, ...input.getAliases(jid)]),
+    displayName: cand?.name ?? input.query,
+  }
+}
+
 const BOT_ROOM_MEDIA_COMMANDS = new Set([
   's', 'sticker', 'toimg', 'brat', 'brats', 'qc', 'iqc', 'iqcs', 'smeme',
   'removebg', 'hd', 'img', 'img2text', 'ocr', 'play', 'spotify', 'lirik',
@@ -1954,6 +2228,131 @@ export class AllysseaAgentService implements Service {
         },
       }),
 
+      // D5 (Opsi A): siapa yang me-mention seseorang di grup INI — dari
+      // buffer live Redis (maks 400 pesan / 24 jam), BUKAN arsip PG.
+      // Dipanggil PERTAMA untuk pertanyaan mention (toolChoice paksa di
+      // kode, lihat forceMentionTool) supaya model tidak menjawab dari
+      // read_group_history / transkrip 50 pesan.
+      who_mentioned: tool({
+        description: 'Cari SIAPA yang me-mention (nge-tag) seseorang di grup INI dari buffer pesan live (maks 400 pesan / 24 jam terakhir). Dipakai untuk pertanyaan "siapa yang nge-tag/mention X?" — BUKAN untuk men-tag orang (itu resolve_group_mentions). `target` nama/alias orangnya, "aku" berarti pengirim pesan ini; `since` awal rentang bila user menyebut waktu ("hari ini", "kemarin", "4 Des"). Hasil membawa amplop bukti (from/to, scanned, totalMatches, coverage) — bila coverage out_of_window, katakan jujur mention yang dicari di luar jangkauan, JANGAN jawab "tidak ada". Kutipan sudah disensor (token target jadi @Nama, token lain @[tag]); nomor/JID tidak pernah tampil.',
+        inputSchema: z.object({
+          target: z.string().min(1).max(80).describe('Nama, alias, atau nickname orang yang di-tag (mis. "Vallen", "Konami"). "aku" berarti pengirim pesan ini.'),
+          since: z.string().min(2).max(40).optional().describe('Awal rentang yang ditanya bila user menyebut waktu (mis. "hari ini", "kemarin", "4 Des"). Kosongkan bila tidak disebut.'),
+        }),
+        execute: async ({ target, since }) => {
+          toolsCalled.push('who_mentioned')
+          if (!isGroup) return { ok: false, reason: 'Pertanyaan mention hanya berlaku di grup.', coverage: 'not_group' as const, scanned: 0, totalMatches: 0 }
+          const getAliases = (jid: string): readonly string[] => gatekeeper?.getIdentityAliases?.(jid) ?? [jid]
+          // Kandidat anggota grup ini (pola yang sama seperti
+          // resolve_group_mentions): direktori member + 50 pesan terakhir
+          // + metadata WA (JID saja, tanpa nama).
+          const directoryNames = ltmMemory
+            ? await ltmMemory.getGroupMemberNames(input.message.remoteJid).catch(() => [])
+            : []
+          const candidates = new Map<string, { name: string; aliases: readonly string[] }>()
+          for (const m of directoryNames) {
+            candidates.set(m.senderJid, { name: m.pushName, aliases: m.aliases })
+          }
+          for (const [jid, name] of recentParticipants) {
+            const prev = candidates.get(jid)
+            candidates.set(jid, { name, aliases: prev?.aliases ?? [] })
+          }
+          if (input.message.senderJid && input.message.pushName) {
+            const prev = candidates.get(input.message.senderJid)
+            candidates.set(input.message.senderJid, { name: input.message.pushName, aliases: prev?.aliases ?? [] })
+          }
+          let metadataOk = false
+          let metadataCount = 0
+          if (input.whatsapp?.getGroupMetadata) {
+            try {
+              const meta = await input.whatsapp.getGroupMetadata(input.message.remoteJid)
+              metadataOk = true
+              metadataCount = meta.participants.length
+              for (const p of meta.participants) {
+                if (!candidates.has(p.jid)) candidates.set(p.jid, { name: p.jid.split('@')[0] ?? p.jid, aliases: [] })
+              }
+            } catch {
+              // metadata gagal: kandidat tinggal direktori + transkrip
+            }
+          }
+          // Jendela buffer live dulu — semua jalur kembali (termasuk
+          // target gagal diresolusi) membawa amplop cakupan ini.
+          const entries = chatHistory ? await chatHistory.getRecentMessages(input.message.remoteJid, MENTION_BUFFER_LIMIT) : []
+          const sortedTimestamps = entries.map((e) => e.timestamp).sort((a, b) => a - b)
+          const windowFromMs = sortedTimestamps.length > 0 ? sortedTimestamps[0]! : null
+          const windowToMs = sortedTimestamps.length > 0 ? sortedTimestamps[sortedTimestamps.length - 1]! : null
+          const window = {
+            from: windowFromMs === null ? null : new Date(windowFromMs).toISOString(),
+            to: windowToMs === null ? null : new Date(windowToMs).toISOString(),
+            scanned: entries.length,
+            bufferLimit: MENTION_BUFFER_LIMIT,
+            bufferTtlHours: MENTION_BUFFER_TTL_HOURS,
+            partial: entries.length >= MENTION_BUFFER_LIMIT,
+            metadataOk,
+            metadataCount,
+          }
+          let requestedSinceMs: number | null = null
+          let requestedSinceLabel: string | null = null
+          if (since?.trim()) {
+            const parsed = parseRecapDateRange(since)
+            if (!parsed) {
+              return { ok: false, error: `Waktu "${since}" tidak dapat dipahami. Minta user menyebut waktu dengan jelas (mis. "hari ini", "kemarin", atau "4 Des").`, target, ...window, totalMatches: 0, coverage: 'invalid_since' as const }
+            }
+            requestedSinceMs = parsed.startMs
+            requestedSinceLabel = parsed.label
+          }
+          const resolved = resolveWhoMentionedTarget({
+            query: target,
+            senderJid: input.message.senderJid,
+            senderDisplayName: senderNickname ?? input.message.pushName,
+            groupJids: [...candidates.keys()],
+            candidateNames: candidates,
+            getAliases,
+          })
+          if (resolved.status !== 'unique') {
+            return {
+              ok: false,
+              target,
+              targetStatus: resolved.status,
+              coverage: assessMentionCoverage(entries.length, windowFromMs, requestedSinceMs),
+              ...(requestedSinceLabel ? { requestedSince: requestedSinceLabel } : {}),
+              ...window,
+              totalMatches: 0,
+              matches: [],
+            }
+          }
+          const displayName = resolved.displayName ?? target
+          const scan = scanBufferForMentions(entries, resolved.digits, (entry) => {
+            for (const alias of [entry.senderJid, ...getAliases(entry.senderJid)]) {
+              const cand = candidates.get(alias)
+              if (cand && !/^\d+$/.test(cand.name)) return cand.name
+            }
+            return entry.pushName
+          })
+          const coverage = assessMentionCoverage(scan.scanned, scan.fromMs, requestedSinceMs)
+          const matches = scan.matches.map((m) => ({
+            sender: m.senderName,
+            timeWib: m.timeWib,
+            text: redactMentionTokensForModel(m.text.slice(0, WHO_MENTIONED_SNIPPET_CHARS), resolved.digits, displayName),
+          }))
+          this.logger?.info(
+            { tool: 'who_mentioned', target, targetStatus: resolved.status, scanned: scan.scanned, totalMatches: scan.totalMatches, coverage, metadataOk },
+            'live mention lookup',
+          )
+          return {
+            ok: true,
+            target: displayName,
+            targetStatus: 'unique',
+            coverage,
+            ...(requestedSinceLabel ? { requestedSince: requestedSinceLabel } : {}),
+            ...window,
+            totalMatches: scan.totalMatches,
+            truncated: scan.truncated,
+            matches,
+          }
+        },
+      }),
+
       resolve_group_mentions: tool({
         description: 'Cari member di grup ini berdasarkan nama panggilan, nama karakter RP, alias direktori staff (mis. Konami, Izuna), atau nomor agar balasan Chlona bisa nge-tag (ping) orang tersebut di WhatsApp. Gunakan saat user menyuruh tag/panggil seseorang atau saat menyebut pelaku laporan. Maksimal 5 orang per balasan. Setiap match membawa token buram `@tagN` — tulis token itu persis di balasan, JANGAN tulis nomor. Hasil membawa cakupan pengecekan + alasan query yang tidak ketemu (ambigu / bukan nama / jabatan bukan orang) — bila kosong, jangan simpulkan orang itu tidak ada di grup.',
         inputSchema: z.object({
@@ -2654,6 +3053,14 @@ export class AllysseaAgentService implements Service {
     // prepareStep membawanya sebagai pesan sistem ke langkah berikut
     // (sekali saja, lalu terbawa otomatis) dan dibuang setelah turn —
     // tidak pernah masuk history DB (messages di sini in-memory).
+    // D5: pertanyaan "siapa yang nge-tag/mention X?" diprioritaskan DI
+    // KODE, bukan hanya di prompt: detektor regex memaksa langkah
+    // pertama memanggil who_mentioned (toolChoice). Resep prompt saja
+    // sudah gagal 2x (bot menjawab dari read_group_history). Bila
+    // provider mengabaikan tool_choice, resep D5 di prompt adalah
+    // fallback — dan hasil tool tetap membawa amplop cakupan jujur.
+    const forceMentionTool = isGroup && detectMentionQuestion(input.instruction)
+
     const runWithModel = async (targetModelId: string, useFallbackProvider = false, allowRetry = true) => {
       const activeProvider = useFallbackProvider ? fallbackProvider : provider
       const scratchpad = new TurnScratchpad()
@@ -2664,6 +3071,7 @@ export class AllysseaAgentService implements Service {
           messages,
           maxOutputTokens: 3_000,
           tools: cappedAgentTools,
+          ...(forceMentionTool ? { toolChoice: { type: 'tool', toolName: 'who_mentioned' } } : {}),
           stopWhen: stepCountIs(MAX_AGENT_STEPS),
           abortSignal: AbortSignal.timeout(AGENT_TIMEOUT_MS),
           prepareStep: async ({ steps, stepNumber, messages: stepMessages }) => {
