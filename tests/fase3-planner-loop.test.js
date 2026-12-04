@@ -8,11 +8,13 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import {
   AGENT_TIMEOUT_MS,
+  AGENT_TOOL_RECIPES,
   MAX_AGENT_STEPS,
   MAX_SAME_TOOL_ARGS_CALLS,
   MAX_TOOL_CALLS_PER_TURN,
   SCRATCHPAD_MAX_CHARS,
   ToolCallCap,
+  buildAgentToolRulesBlock,
   buildToolCallCapKey,
   extractTurnScratchpad,
   stripTurnScratchpad,
@@ -129,4 +131,51 @@ test('Fase 3 telemetri: per tool — nama + sukses/gagal + hitungan + karakter h
   assert.ok(tracker.totalResultChars > 0)
   assert.equal(toolResultCharsOf(undefined), 0)
   assert.equal(toolResultCharsOf({ a: 1 }), JSON.stringify({ a: 1 }).length)
+})
+
+test('Fase 3 prompt: 7 resep komposisi, total <= ~1.200 karakter', (t) => {
+  assert.equal(AGENT_TOOL_RECIPES.length, 7)
+  const total = AGENT_TOOL_RECIPES.reduce((n, r) => n + r.length, 0)
+  t.diagnostic(`total karakter 7 resep: ${total} (anggaran <= ~1.200)`)
+  assert.ok(total <= 1200, `total resep ${total} melebihi anggaran ~1.200`)
+  assert.equal(total, 735)
+  // Resep memakai singkatan D1/D2/D3 (legendanya ada di bullet resep di
+  // blok aturan tool); nama lengkap tool diperiksa di test blok di bawah.
+  const joined = AGENT_TOOL_RECIPES.join('\n')
+  assert.match(joined, /D2 groupBy=hour/)
+  assert.match(joined, /D1 date sama/)
+  assert.match(joined, /D3 list_directory kind=members/)
+  assert.match(joined, /resolve_group_mentions/)
+  assert.match(joined, /run_moderation_triage/)
+  // Resep 6: "siapa X?" lewat direktori dulu; resep 7: "saat ini" lewat
+  // log tanggal hari ini, bukan relevansi tanpa tanggal.
+  assert.match(AGENT_TOOL_RECIPES[5], /kind=members/)
+  assert.match(AGENT_TOOL_RECIPES[5], /groupBy=sender/)
+  assert.match(AGENT_TOOL_RECIPES[6], /sort=chronological/)
+  assert.match(AGENT_TOOL_RECIPES[6], /JANGAN pakai pencarian relevansi tanpa tanggal/)
+})
+
+test('Fase 3 prompt: blok aturan tool memuat resep + rencana + cap baru', () => {
+  const block = buildAgentToolRulesBlock()
+  assert.match(block, /ATURAN WAJIB PEMANGGILAN TOOL/)
+  // Legenda singkatan D1/D2/D3 memakai nama tool persis skema.
+  assert.match(block, /D1=`search_cross_group_archive`, D2=`archive_aggregate`, D3=`list_directory`/)
+  // Semua 7 resep ada di prompt (bukan hanya di konstanta).
+  for (const recipe of AGENT_TOOL_RECIPES) {
+    assert.ok(block.includes(recipe), `resep hilang dari prompt: ${recipe.slice(0, 40)}`)
+  }
+  // Instruksi scratchpad ada di prompt.
+  assert.match(block, /RENCANA:/)
+  assert.match(block, /maks ~200 karakter/)
+  // Cap baru tertulis; kata cap lama sudah tidak ada.
+  assert.match(block, /argumen yang SAMA maksimal 3× per turn/)
+  assert.match(block, /total maksimal 12 pemanggilan tool per turn/)
+  assert.doesNotMatch(block, /Satu tool maksimal 3× per turn/)
+  // Resep "sepi kah?" tidak diduplikasi di bullet D2 lagi.
+  assert.doesNotMatch(block, /Resep "sepi kah\?": panggil/)
+  // Tidak ada parameter khayalan: run_moderation_triage tidak punya dryRun
+  // (itu Pack A Fase 4) — prompt tidak boleh menginstruksikannya.
+  assert.doesNotMatch(block, /dryRun/)
+  // Blok kanonik anti-bocor tidak diduplikasi di blok aturan tool.
+  assert.doesNotMatch(block, /CHLONA_CANONICAL_SAFETY_BLOCK|blok kanonik/)
 })
