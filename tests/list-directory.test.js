@@ -108,11 +108,12 @@ test('S8b filter grup publik pada daftar contoh (tanpa SQLite)', () => {
   assert.deepEqual([...pub].sort(), [GUIDE_NAME, '🗣️🔥| Forsaken Land - OOC Talk'].sort())
 })
 
-test('S9 list_directory kind=members Guide: 162 member, tanpa JID mentah', async (t) => {
+// Jumlah member Guide adalah data live (162 saat Fase 2, 163 sejak ~16:00 WIB 2026-12-04) — bump bila berubah.
+test('S9 list_directory kind=members Guide: 163 member, tanpa JID mentah', async (t) => {
   needDb(t)
   const { total, members } = await db.listDirectoryMembers(GUIDE_JID, 200)
-  assert.equal(total, 162, 'Guide harus punya 162 member saat uji')
-  assert.equal(members.length, 162, 'limit 200 harus mengembalikan semua 162')
+  assert.equal(total, 163, 'Guide harus punya 163 member saat uji')
+  assert.equal(members.length, 163, 'limit 200 harus mengembalikan semua 163')
   assert.ok(!JSON.stringify(members).includes('@'), 'output member tidak boleh berisi JID mentah')
   for (const m of members) {
     assert.deepEqual(Object.keys(m).sort(), ['displayName', 'lastSeen'], 'entri member hanya displayName + lastSeen')
@@ -122,10 +123,10 @@ test('S9 list_directory kind=members Guide: 162 member, tanpa JID mentah', async
   }
 })
 
-test('S9b kind=members limit default 50: total tetap 162, partial true', async (t) => {
+test('S9b kind=members limit default 50: total tetap 163, partial true', async (t) => {
   needDb(t)
   const { total, members } = await db.listDirectoryMembers(GUIDE_JID)
-  assert.equal(total, 162)
+  assert.equal(total, 163)
   assert.equal(members.length, 50, 'limit default 50')
   assert.ok(members.length < total, 'partial: returned < total')
 })

@@ -1,5 +1,5 @@
 import OpenAI from 'openai'
-import { buildPersonaSystemPrompt, DEFAULT_ALLY_PERSONA } from './services/ai-persona-engine.js'
+import { buildNowWibHeader, buildPersonaSystemPrompt, CHLONA_CANONICAL_SAFETY_BLOCK, CHLONA_PERSONA_DIET } from './services/ai-persona-engine.js'
 import { classifyAiError, formatRateLimitWait, isRateLimitError, noteRateLimit, parseRateLimitResetMs, sleep, waitForRateLimitGate } from './services/rate-limit-gate.js'
 
 /**
@@ -23,12 +23,11 @@ export const MAX_AI_CONTEXT_TOKENS = 800_000
 export const DEFAULT_MAX_OUTPUT_TOKENS = 2_500
 export const AI_REQUEST_TIMEOUT_MS = 25_000
 
-export const AI_SYSTEM_PROMPT = [
-  DEFAULT_ALLY_PERSONA.coreIdentity,
-  ...DEFAULT_ALLY_PERSONA.voiceAndCadence,
-  ...DEFAULT_ALLY_PERSONA.socialDynamics,
-  ...DEFAULT_ALLY_PERSONA.antiAiRules,
-].join(' ')
+// Fase 1 token diet: system prompt default = persona padat P1 + blok
+// kanonik anti-bocor (paling akhir). Profil terstruktur
+// DEFAULT_ALLY_PERSONA dipertahankan di ai-persona-engine untuk
+// kompatibilitas, tetapi tidak lagi dipakai sebagai system prompt.
+export const AI_SYSTEM_PROMPT = `${CHLONA_PERSONA_DIET}\n${CHLONA_CANONICAL_SAFETY_BLOCK}`
 
 type AiAttempt = 'primary' | 'fallback'
 
@@ -133,6 +132,12 @@ export function createOpenAiCompatibleTransport(options: { apiKey: string; baseU
 
   return async ({ model, userMessage, history, systemPrompt: callSystemPrompt }) => {
     const activeSystemPrompt = callSystemPrompt ?? configuredSystemPrompt ?? buildPersonaSystemPrompt()
+    // Fase 1 diet (T3): timestamp live tidak lagi di system prompt —
+    // suntik sebagai header [NOW_WIB] di pesan user terakhir (freeze
+    // per panggilan: string yang sama dipakai ulang bila 429 dicoba
+    // ulang di callOnce). Header TIDAK ditulis ke history DB.
+    const nowWibHeader = buildNowWibHeader()
+    const userMessageWithNow = `${nowWibHeader}\n${userMessage}`
     const historyLength = (history ?? []).reduce((sum, item) => sum + item.content.length, 0)
     const estimatedContextTokens = Math.ceil((userMessage.length + activeSystemPrompt.length + historyLength) / 3.5)
     if (estimatedContextTokens > MAX_AI_CONTEXT_TOKENS) {
@@ -150,7 +155,7 @@ export function createOpenAiCompatibleTransport(options: { apiKey: string; baseU
         messages: [
           { role: 'system', content: activeSystemPrompt },
           ...historyMessages,
-          { role: 'user', content: userMessage },
+          { role: 'user', content: userMessageWithNow },
         ],
         max_tokens: maxTokens,
         stream: false,

@@ -182,8 +182,8 @@ test('Anti-AI-ism writing skills & RP guide all exist on disk and persona enforc
     assert.ok(content.length > 500, `Skill file ${skillId} unexpectedly short`)
   }
   const sys = buildPersonaSystemPrompt({ senderName: 'Cyrus', isGroup: false })
-  assert.match(sys, /percakapan tanpa konteks/i)
-  assert.match(sys, /em-dash/i)
+  assert.match(sys, /tanpa konteks jelas/i) // Fase 1 diet: wording draf P1
+  assert.match(sys, /tanda pisah panjang/i) // Fase 1 diet: wording draf P1
   assert.equal(isModerationReportIntent('tolong baca konteks history buat ulik dan ngemute pelaku kerusuhan'), true)
   assert.equal(isModerationReportIntent('halo chlona lagi ngapain?'), false)
 

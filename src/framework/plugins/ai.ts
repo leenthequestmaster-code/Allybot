@@ -35,6 +35,7 @@ import { AllysseaAgentService } from '../../services/allyssea-agent-service.js'
 import { detectChlonaWake } from '../../services/chlona-wake-gate.js'
 import { LivingModeratorService } from '../../services/living-moderator-service.js'
 import {
+  buildNowWibHeader,
   buildPersonaSystemPrompt,
   type PersonaProfile,
   DEFAULT_CHLONA_PERSONA,
@@ -662,7 +663,16 @@ export function createAiPlugin(options: AiPluginOptions = {}): Plugin {
                   options.persona ?? DEFAULT_CHLONA_PERSONA,
                 ) + buildPublicMenuCatalogPrompt(context, commandContext.message)
 
-              rawReply = await handler(finalPrompt, {
+              // Fase 1 diet (T3): persona tidak lagi membawa timestamp /
+              // nama pengirim — suntik header [NOW_WIB] di pesan user
+              // terakhir. Hanya di argumen handler (bukan finalPrompt)
+              // supaya header tidak tersimpan ke history/memory.
+              const nowWibHeader = buildNowWibHeader({
+                senderName: commandContext.message.pushName,
+                isGroup: isGroupJid(commandContext.message.remoteJid),
+                groupName: commandContext.message.groupName,
+              })
+              rawReply = await handler(`${nowWibHeader}\n${finalPrompt}`, {
                 history,
                 systemPrompt: personaPrompt,
               })
@@ -981,7 +991,15 @@ export function createAiPlugin(options: AiPluginOptions = {}): Plugin {
                 options.persona ?? DEFAULT_CHLONA_PERSONA,
               ) + buildPublicMenuCatalogPrompt(context, message)
 
-            rawReply = await handler(promptWithQuote.slice(0, MAX_AI_INPUT_LENGTH), {
+            // Fase 1 diet (T3): lihat catatan di atas (jalur mention) —
+            // header [NOW_WIB] hanya di argumen handler, bukan di
+            // promptWithQuote, supaya tidak tersimpan ke history/memory.
+            const nowWibHeader = buildNowWibHeader({
+              senderName: message.pushName,
+              isGroup: isGroupJid(message.remoteJid),
+              groupName: message.groupName,
+            })
+            rawReply = await handler(`${nowWibHeader}\n${promptWithQuote.slice(0, MAX_AI_INPUT_LENGTH)}`, {
               history,
               systemPrompt: personaPrompt,
             })

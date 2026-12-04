@@ -109,7 +109,13 @@ test('S6 Guide 4 Des 2026 groupBy hour: jumlah bucket = total D1, kunci jam WIB,
   const d1 = await db.getArchiveMessagesInRange(GUIDE_JID, startMs, endMs, 1)
   assert.ok(agg.total > 0, 'Guide 4 Des harus punya pesan')
   assert.equal(agg.total, d1.total, 'total D2 harus sama dengan totalCount D1 saat uji')
-  assert.equal(agg.buckets.reduce((n, b) => n + b.count, 0), agg.total, 'jumlah bucket harus sama dengan total')
+  // Bila terpotong topN 10, jumlah 10 bucket teratas < total (benar);
+  // bila tidak terpotong, jumlah bucket harus sama dengan total.
+  // (Latent: asersi lama hanya benar saat <=10 jam terisi — sejak sore
+  // 4 Des 2026 pesan Guide tersebar 11+ jam, 76 vs total 77.)
+  const bucketSum = agg.buckets.reduce((n, b) => n + b.count, 0)
+  if (agg.truncated) assert.ok(bucketSum < agg.total, 'bila terpotong, jumlah bucket < total')
+  else assert.equal(bucketSum, agg.total, 'jumlah bucket harus sama dengan total')
   assert.ok(agg.fromMs !== null && agg.toMs !== null, 'from/to harus terisi')
   assert.ok(agg.fromMs >= startMs && agg.toMs < endMs, 'from/to harus di dalam 4 Des')
   assert.ok(agg.buckets.length <= 10, 'topN default 10 = maks 10 bucket')

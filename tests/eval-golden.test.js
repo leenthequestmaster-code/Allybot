@@ -31,7 +31,7 @@ import {
   normalizeArchiveTokens,
   AllybotMemoryService,
 } from '../dist/services/allybot-memory-service.js'
-import { CHLONA_IDENTITY_BLOCK, buildPersonaSystemPrompt } from '../dist/services/ai-persona-engine.js'
+import { CHLONA_IDENTITY_BLOCK, buildNowWibHeader, buildPersonaSystemPrompt } from '../dist/services/ai-persona-engine.js'
 
 const GAIA_JID = '120363430539524880@g.us'
 // Grup publik terbesar di arsip (6.960 baris) + direktori member 160 nama.
@@ -111,13 +111,23 @@ golden('identitas', 'blok identitas menyebut Chlona dan pembuatnya Cyrus', () =>
 golden('identitas', 'prompt persona default memuat identitas + waktu real-time', () => {
   const prompt = buildPersonaSystemPrompt()
   assert.ok(prompt.includes('Chlona'))
-  assert.ok(prompt.includes('Sekarang adalah'))
+  // Fase 1 diet (T3): waktu live TIDAK lagi di system prompt (statis) —
+  // ada di header [NOW_WIB] pesan user terakhir.
+  assert.ok(!prompt.includes('Sekarang adalah'))
+  const header = buildNowWibHeader({ now: new Date('2026-12-04T07:00:00.000Z') })
+  assert.ok(header.includes('[NOW_WIB:'))
+  assert.ok(header.includes('2026'))
 })
 
 golden('identitas', 'prompt persona menyebut nama pengirim dan grup bila diberikan', () => {
   const prompt = buildPersonaSystemPrompt({ senderName: 'Raka', groupName: 'OOC Tales' })
-  assert.ok(prompt.includes('Raka'))
-  assert.ok(prompt.includes('OOC Tales'))
+  // Fase 1 diet (T3): nama pengirim/grup TIDAK lagi di system prompt —
+  // ada di header [NOW_WIB] pesan user terakhir.
+  assert.ok(!prompt.includes('Raka'))
+  assert.ok(!prompt.includes('OOC Tales'))
+  const header = buildNowWibHeader({ senderName: 'Raka', groupName: 'OOC Tales' })
+  assert.ok(header.includes('Raka'))
+  assert.ok(header.includes('OOC Tales'))
 })
 
 golden('identitas', 'sanitizer tidak meredaksi sapaan identitas normal', () => {

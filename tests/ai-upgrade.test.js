@@ -5,6 +5,7 @@ import { ApplicationFramework } from '../dist/framework/application.js'
 import { createAiPlugin, isAllowedPublicMenuCommand, matchNaturalLanguageCommand } from '../dist/framework/plugins/ai.js'
 import { AiMemoryService } from '../dist/services/ai-memory-service.js'
 import {
+  buildNowWibHeader,
   buildPersonaSystemPrompt,
   formatWibDateTime,
   formatToWhatsApp,
@@ -52,7 +53,7 @@ class FakeWhatsApp {
   }
 }
 
-test('AiPersonaEngine injects real-time WIB day/date/time and natural human persona layers', () => {
+test('AiPersonaEngine builds static diet persona; live WIB time moves to [NOW_WIB] header', () => {
   const fixedDate = new Date('2026-10-21T10:30:00.000Z') // 17:30 WIB (Rabu)
   const wib = formatWibDateTime(fixedDate)
   assert.match(wib.fullText, /Rabu/i)
@@ -65,13 +66,27 @@ test('AiPersonaEngine injects real-time WIB day/date/time and natural human pers
     groupName: 'Allyssea OOC',
     now: fixedDate,
   })
+  // Fase 1 token diet: system prompt statis (draf padat P1) — timestamp
+  // live + nama pengirim/grup TIDAK lagi di sini, pindah ke header
+  // [NOW_WIB] di pesan user terakhir (buildNowWibHeader).
   assert.match(systemPrompt, /Chlona/)
   assert.match(systemPrompt, /Cyrus/)
-  assert.match(systemPrompt, /Budi/)
-  assert.match(systemPrompt, /Allyssea OOC/)
-  assert.match(systemPrompt, /Rabu/i)
   assert.match(systemPrompt, /DILARANG KERAS/i)
-  assert.match(systemPrompt, /Memori & Pengetahuan Sistem Chlona/i)
+  assert.doesNotMatch(systemPrompt, /Konteks Waktu Real-Time/)
+  assert.doesNotMatch(systemPrompt, /Budi/)
+  assert.doesNotMatch(systemPrompt, /Allyssea OOC/)
+  assert.doesNotMatch(systemPrompt, /Rabu/i)
+  assert.doesNotMatch(systemPrompt, /Memori & Pengetahuan Sistem Chlona/i)
+
+  const header = buildNowWibHeader({
+    senderName: 'Budi',
+    isGroup: true,
+    groupName: 'Allyssea OOC',
+    now: fixedDate,
+  })
+  assert.match(header, /\[NOW_WIB: .*Rabu.*2026.*WIB \(UTC\+7\)\]/)
+  assert.match(header, /Budi/)
+  assert.match(header, /Allyssea OOC/)
 })
 
 test('formatToWhatsApp converts Markdown slop to native WhatsApp styling', () => {
@@ -369,7 +384,8 @@ test('!ai command has full parity with @Chlona: no robot headers, WhatsApp forma
   })
 
   assert.equal(aiCalls.length, 1)
-  assert.equal(aiCalls[0].userMessage, 'kamu siapa?')
+  // Fase 1 diet (T3): header [NOW_WIB] disuntik di awal pesan user terakhir.
+  assert.match(aiCalls[0].userMessage, /^\[NOW_WIB: .*WIB \(UTC\+7\)\] kamu siapa\?$/) // jalur fallback: normalizeInput merapatkan whitespace (preserveNewlines=false))
   assert.match(aiCalls[0].systemPrompt, /Chlona/)
   assert.match(aiCalls[0].systemPrompt, /Cyrus/)
   // Verify response formatting: WhatsApp bold, link conversion, and no robotic headers
@@ -387,7 +403,7 @@ test('!ai command has full parity with @Chlona: no robot headers, WhatsApp forma
   })
 
   assert.equal(aiCalls.length, 2)
-  assert.equal(aiCalls[1].userMessage, 'apa kabar?')
+  assert.match(aiCalls[1].userMessage, /^\[NOW_WIB: .*WIB \(UTC\+7\)\] apa kabar\?$/) // Fase 1 diet (T3)
 
   await app.stop()
 })
