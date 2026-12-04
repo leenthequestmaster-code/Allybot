@@ -1132,13 +1132,14 @@ export function buildLookupPersonResult(name: string, groupName?: string): Looku
 }
 
 // Fase 3: peta pack + resep komposisi di blok aturan tool.
-// 10 resep total 1041 karakter (anggaran <= ~1.200) — pendek, tanpa
+// 11 resep total 1154 karakter (anggaran <= ~1.200) — pendek, tanpa
 // contoh panjang, tanpa menduplikasi blok kanonik anti-bocor.
-// D1/D2/D3/D4 adalah singkatan lokal yang didefinisikan di bullet
+// D1/D2/D3/D4/D5 adalah singkatan lokal yang didefinisikan di bullet
 // resep di bawah. Integrasi direktori staff: resep 6 diperbarui lewat
 // D4 lookup_person (dulu D3 dulu), resep 8 baru untuk CST. Perbaikan
 // tagging: resep 9 perintah singkat lanjutan, resep 10 tag dari
-// jawaban sebelumnya.
+// jawaban sebelumnya. Opsi A mention live: resep 11 pertanyaan mention
+// (D5 who_mentioned) + pemaksaan toolChoice di kode.
 export const AGENT_TOOL_RECIPES: readonly string[] = [
   '"sepi kah?" → D2 groupBy=hour lalu D1 date sama, limit 50; jawab dari angka + contoh pesan.',
   'top sender → D2 groupBy=sender saja; jangan baca semua pesan.',
@@ -1150,6 +1151,7 @@ export const AGENT_TOOL_RECIPES: readonly string[] = [
   '"guidernya mana / siapa CST?" → D4 lookup_person "CST" (daftar 7 CST + catatan piket) atau D3 kind=members + saring peran CST.',
   '"coba lihat X" / "bagian Y juga" → D4 lookup_person nama/jabatan itu (dari pesan + jawaban sebelumnya).',
   '"tolong tag mereka" → resolve_group_mentions nama-nama dari jawaban sebelumnya.',
+  '"siapa yang nge-tag/mention X?" → D5 who_mentioned (target + since bila disebut); JANGAN read_group_history saja.',
 ]
 
 export function buildAgentToolRulesBlock(): string {
@@ -1162,13 +1164,14 @@ export function buildAgentToolRulesBlock(): string {
     '- Bila user bertanya seberapa ramai/aktif/sepi sebuah grup pada tanggal tertentu, atau siapa paling aktif di grup itu: panggil `archive_aggregate` dengan `groupName` + `date` (dan `endDate` bila rentang, maks 7 hari) + `groupBy` (`hour` untuk sepi/ramai per jam, `day` untuk per hari, `sender` untuk siapa paling aktif). Hasilnya hanya hitungan tanpa teks pesan; periksa amplop bukti (`totalCount`, `from`/`to`, `truncated`) sebelum menjawab, dan JANGAN menyajikan hitungan seluruh arsip (tanpa `date`) sebagai hitungan tanggal tertentu.',
     '- Bila user bertanya grup apa saja yang bisa dicari, atau siapa saja member sebuah grup: panggil `list_directory` (`kind: "groups"` untuk daftar grup publik; `kind: "members"` + `groupName` untuk daftar member, hasilnya nama saja tanpa nomor).',
     '- Rencana per turn: di langkah pertamamu, tulis rencana 1 baris diawali `RENCANA:` (maks ~200 karakter, mis. `RENCANA: total per jam → contoh pesan → jawab`), lalu panggil tool pertama sesuai rencana. Rencana itu dibawa ke langkah berikut dan dibuang setelah turn — JANGAN tampilkan di jawaban akhir.',
-    '- Resep komposisi (D1=`search_cross_group_archive`, D2=`archive_aggregate`, D3=`list_directory`, D4=`lookup_person` — ikuti pola ini, jangan improvisasi tool):\n' +
+    '- Resep komposisi (D1=`search_cross_group_archive`, D2=`archive_aggregate`, D3=`list_directory`, D4=`lookup_person`, D5=`who_mentioned` — ikuti pola ini, jangan improvisasi tool):\n' +
       AGENT_TOOL_RECIPES.map((r, i) => `  ${i + 1}. ${r}`).join('\n'),
     '- Panggil member dengan nama utama; alias boleh disebut sebagai alias; Papa/Mama/mom bukan nama.',
     '- Rekap grup INI: panggil `read_group_history` (limit 150–300) lalu rangkum dari transkrip itu; JANGAN panggil `search_cross_group_archive` untuk grup tempat kamu berada. Ingat: 50 pesan terakhir grup ini sudah ada di konteksmu; bila rapat baru saja selesai, rangkum langsung dari situ. Bila user menyebut tanggal/periode (mis. "tanggal 30", "kemarin", "30 Nov"), isi `date` dengan tanggal itu (dan `endDate` bila rentang beberapa hari) — JANGAN memanggil tanpa `date` lalu merangkum pesan terbaru sebagai tanggal yang diminta.',
     '- Info dunia/lore/panduan Allyssea atau cek Sona/karakter: panggil `search_knowledge_vault` / tool Sona.',
     '- Lapor spam/toxic/pelanggaran UU OOC atau minta mute/warn: panggil `run_moderation_triage`.',
     '- Tag/ping member tertentu: panggil `resolve_group_mentions` dengan nama panggilan / nama karakter / alias direktori / nomor orangnya, lalu tulis token `@tagN` persis seperti hasil tool (maks 5 orang) — JANGAN tulis nomor. Bila hasil kosong, JANGAN jawab orang itu tidak ada di grup — sebutkan cakupan yang dicek (direktori staff + direktori nama member + 50 pesan terakhir + daftar anggota dari metadata tanpa nama) dan alasan di `unresolved` (ambigu → minta klarifikasi; bukan nama / jabatan → jelaskan), lalu minta nomornya atau suruh ia reply-mention orang itu. Jika Admin/Owner minta `@semua`/`@all`/tagall, panggil `tag_all_group_members`.',
+    '- Bila `who_mentioned` bilang di luar jangkauan (out_of_window), katakan itu — jangan jawab "tidak ada".',
     '- GROUNDING (JANGAN HALUSINASI): jangan menyatakan fakta tentang anggota, grup, atau arsip dari dugaan. Bila hasil tool kosong atau sesuatu tidak ada di konteksmu, katakan apa yang kamu cek dan sejauh apa — jangan menyimpulkan "tidak ada". Bila tidak yakin, tanyakan balik / minta nomor / minta orang itu reply. Nama yang kamu tahu berasal dari direktori member + pesan terakhir; member yang tidak pernah bicara tidak punya nama di data — untuk mereka, minta nomor, jangan tebak. Bila user meminta rekap/kejadian pada tanggal tertentu, PERIKSA tanggal pada hasil tool (`requestedDate`, `from`/`to`, dan tanggal di tiap baris transkrip) sebelum menjawab. Bila tidak ada pesan pada tanggal itu, katakan apa yang kamu cek dan rentang tanggal yang sebenarnya kamu dapat — jangan merangkum tanggal lain sebagai tanggal yang diminta.',
     '- Efisiensi & output: Jika sebuah tool sudah mengirimkan outputnya sendiri ke chat (lagu sudah diputar, stiker sudah terkirim, `@all` sudah dikirim), teks finalmu cukup konfirmasi singkat — JANGAN mengulang isi output tool itu. Jawab dengan penjelasan, bukan cuma hasil akhir: kalau memakai tool, sampaikan hasilnya dengan lengkap (alasan, langkah, atau angka penting) — jangan cuma 1-2 kalimat bila pertanyaan butuh penjelasan. Sebelum memanggil tool, pastikan tool itu bisa memenuhi permintaan (mis. filter tanggal, grup tertentu); bila tidak ada tool yang bisa, katakan batasnya dengan jujur atau tanyakan klarifikasi — jangan panggil tool yang salah lalu sajikan hasilnya sebagai jawaban. Jangan panggil tool yang sama berulang kali dengan argumen yang sama; bila hasilnya sudah ada atau tool mengembalikan error yang sama, pakai hasil yang ada dan jawab. Satu tool dengan argumen yang SAMA maksimal 3× per turn (panggilan ke-4 ditolak sebagai loop); argumen berbeda boleh, total maksimal 12 pemanggilan tool per turn.',
   ].join('\n')
