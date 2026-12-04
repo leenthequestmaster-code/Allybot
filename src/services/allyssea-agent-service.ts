@@ -858,11 +858,13 @@ export function buildLookupPersonResult(name: string, groupName?: string): Looku
 }
 
 // Fase 3: peta pack + resep komposisi di blok aturan tool.
-// 8 resep total 859 karakter (anggaran <= ~1.200) — pendek, tanpa contoh
-// panjang, tanpa menduplikasi blok kanonik anti-bocor. D1/D2/D3/D4 adalah
-// singkatan lokal yang didefinisikan di bullet resep di bawah.
-// Integrasi direktori staff: resep 6 diperbarui lewat D4 lookup_person
-// (dulu D3 dulu), resep 8 baru untuk CST.
+// 10 resep total 1041 karakter (anggaran <= ~1.200) — pendek, tanpa
+// contoh panjang, tanpa menduplikasi blok kanonik anti-bocor.
+// D1/D2/D3/D4 adalah singkatan lokal yang didefinisikan di bullet
+// resep di bawah. Integrasi direktori staff: resep 6 diperbarui lewat
+// D4 lookup_person (dulu D3 dulu), resep 8 baru untuk CST. Perbaikan
+// tagging: resep 9 perintah singkat lanjutan, resep 10 tag dari
+// jawaban sebelumnya.
 export const AGENT_TOOL_RECIPES: readonly string[] = [
   '"sepi kah?" → D2 groupBy=hour lalu D1 date sama, limit 50; jawab dari angka + contoh pesan.',
   'top sender → D2 groupBy=sender saja; jangan baca semua pesan.',
@@ -872,6 +874,8 @@ export const AGENT_TOOL_RECIPES: readonly string[] = [
   '"siapa X?" → D4 lookup_person dulu (nama/alias/digit/jabatan), lalu D3 kind=members, lalu D2 groupBy=sender; jangan hanya cari vault.',
   '"cek grup saat ini / baik-baik saja?" → D1 date=tanggal hari ini, sort=chronological, limit 50 + D2 groupBy=hour; JANGAN pakai pencarian relevansi tanpa tanggal.',
   '"guidernya mana / siapa CST?" → D4 lookup_person "CST" (daftar 7 CST + catatan piket) atau D3 kind=members + saring peran CST.',
+  '"coba lihat X" / "bagian Y juga" → D4 lookup_person nama/jabatan itu (dari pesan + jawaban sebelumnya).',
+  '"tolong tag mereka" → resolve_group_mentions nama-nama dari jawaban sebelumnya.',
 ]
 
 export function buildAgentToolRulesBlock(): string {

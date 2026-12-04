@@ -133,12 +133,12 @@ test('Fase 3 telemetri: per tool — nama + sukses/gagal + hitungan + karakter h
   assert.equal(toolResultCharsOf({ a: 1 }), JSON.stringify({ a: 1 }).length)
 })
 
-test('Fase 3 prompt: 8 resep komposisi, total <= ~1.200 karakter', (t) => {
-  assert.equal(AGENT_TOOL_RECIPES.length, 8)
+test('Fase 3 prompt: 10 resep komposisi, total <= ~1.200 karakter', (t) => {
+  assert.equal(AGENT_TOOL_RECIPES.length, 10)
   const total = AGENT_TOOL_RECIPES.reduce((n, r) => n + r.length, 0)
-  t.diagnostic(`total karakter 8 resep: ${total} (anggaran <= ~1.200)`)
+  t.diagnostic(`total karakter 10 resep: ${total} (anggaran <= ~1.200)`)
   assert.ok(total <= 1200, `total resep ${total} melebihi anggaran ~1.200`)
-  assert.equal(total, 859)
+  assert.equal(total, 1041)
   // Resep memakai singkatan D1/D2/D3/D4 (legendanya ada di bullet resep
   // di blok aturan tool); nama lengkap tool diperiksa di test blok di
   // bawah.
@@ -158,6 +158,12 @@ test('Fase 3 prompt: 8 resep komposisi, total <= ~1.200 karakter', (t) => {
   assert.match(AGENT_TOOL_RECIPES[6], /sort=chronological/)
   assert.match(AGENT_TOOL_RECIPES[6], /JANGAN pakai pencarian relevansi tanpa tanggal/)
   assert.match(AGENT_TOOL_RECIPES[7], /lookup_person "CST"/)
+  // Resep 9-10 (perbaikan tagging): perintah singkat lanjutan lewat
+  // D4 dari konteks sebelumnya; "tolong tag mereka" lewat
+  // resolve_group_mentions dari jawaban sebelumnya.
+  assert.match(AGENT_TOOL_RECIPES[8], /D4 lookup_person nama\/jabatan itu/)
+  assert.match(AGENT_TOOL_RECIPES[8], /dari pesan \+ jawaban sebelumnya/)
+  assert.match(AGENT_TOOL_RECIPES[9], /resolve_group_mentions nama-nama dari jawaban sebelumnya/)
 })
 
 test('Fase 3 prompt: blok aturan tool memuat resep + rencana + cap baru', () => {
@@ -165,7 +171,7 @@ test('Fase 3 prompt: blok aturan tool memuat resep + rencana + cap baru', () => 
   assert.match(block, /ATURAN WAJIB PEMANGGILAN TOOL/)
   // Legenda singkatan D1/D2/D3/D4 memakai nama tool persis skema.
   assert.match(block, /D1=`search_cross_group_archive`, D2=`archive_aggregate`, D3=`list_directory`, D4=`lookup_person`/)
-  // Semua 8 resep ada di prompt (bukan hanya di konstanta).
+  // Semua 10 resep ada di prompt (bukan hanya di konstanta).
   for (const recipe of AGENT_TOOL_RECIPES) {
     assert.ok(block.includes(recipe), `resep hilang dari prompt: ${recipe.slice(0, 40)}`)
   }
