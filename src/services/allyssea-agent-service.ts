@@ -88,6 +88,52 @@ export function parseArchiveQueryRange(
   return { ok: true, startMs: start.startMs, endMs, requestedLabel: endDate ? `${start.label} - ${endLabel}` : start.label }
 }
 
+export interface ArchiveGroupResolution {
+  readonly groupJid?: string
+  readonly groupLabel?: string
+  readonly isOwnGroup: boolean
+  readonly groupNotFound?: string
+  readonly staffGroup?: { readonly name: string; readonly tier: 'pillar' | 'ops' }
+  readonly availablePublicGroups: readonly string[]
+}
+
+/**
+ * D2/D3 (Fase 2): nama grup publik dari daftar resmi gatekeeper — nama
+ * grup staff TIDAK pernah masuk daftar ini.
+ */
+export function listPublicGroupNames(
+  rawGroups: readonly { readonly jid: string; readonly name: string }[],
+): readonly string[] {
+  return rawGroups.filter((g) => classifyGroupTier(g.jid) === 'public').map((g) => g.name)
+}
+
+/**
+ * D2/D3 (Fase 2): resolusi nama grup → JID + tier, pola yang sama seperti
+ * search_cross_group_archive (D1): cocok persis dulu, lalu sebagian.
+ * Grup staff dari luar ditandai (`staffGroup`); dari dalam grup itu
+ * sendiri diizinkan (scope `own_group`, F1 pillar-read). D1 sengaja
+ * tidak diubah — salinan inline-nya dipertahankan apa adanya.
+ */
+export function resolveArchiveGroup(
+  rawGroups: readonly { readonly jid: string; readonly name: string }[],
+  groupName: string | undefined,
+  currentJid: string | undefined,
+): ArchiveGroupResolution {
+  const availablePublicGroups = listPublicGroupNames(rawGroups)
+  const rawName = groupName?.trim()
+  if (!rawName) return { isOwnGroup: false, availablePublicGroups }
+  const needle = rawName.toLowerCase()
+  const match = rawGroups.find((g) => g.name.toLowerCase() === needle)
+    ?? rawGroups.find((g) => g.name.toLowerCase().includes(needle))
+  if (!match) return { isOwnGroup: false, groupNotFound: rawName, availablePublicGroups }
+  const isOwnGroup = currentJid === match.jid
+  const tier = classifyGroupTier(match.jid)
+  if ((tier === 'pillar' || tier === 'ops') && !isOwnGroup) {
+    return { groupJid: match.jid, groupLabel: match.name, isOwnGroup, staffGroup: { name: match.name, tier }, availablePublicGroups }
+  }
+  return { groupJid: match.jid, groupLabel: match.name, isOwnGroup, availablePublicGroups }
+}
+
 // P1 (akuntansi biaya harian): batas pemakaian harian kumulatif (token
 // input+output). Default 8 juta — pemakaian nyata 24 jam terakhir
 // (2026-12-03): 221 turn, total ~4,93 juta token, jadi ambang ini memberi
@@ -1187,6 +1233,132 @@ export class AllysseaAgentService implements Service {
             ...(searchBudgetTruncated
               ? { budgetTruncated: true, budgetNote: 'Hasil arsip dipotong karena anggaran hasil tool turn ini tercapai — jawab dari pesan yang ditampilkan, jangan mengarang sisanya.' }
               : {}),
+          }
+        },
+      }),
+
+      archive_aggregate: tool({
+        description: 'Hitung arsip chat SATU grup publik Allyssea (bukan baca pesan): berapa pesan per pengirim, per jam, atau per hari. `groupName` WAJIB. `date` (mis. "4 Des", "30 Nov", "kemarin") + `endDate` opsional membatasi rentang (maks 7 hari); tanpa `date`, hitungannya mencakup SELURUH arsip grup itu dan `from`/`to` menunjukkan cakupan sebenarnya. `query` opsional menyaring ke kata kunci saja. `groupBy` wajib: "sender" (siapa paling aktif), "hour" (ramai/sepi per jam WIB), atau "day" (per hari). Hasil hanya hitungan tanpa teks pesan, membawa amplop bukti (`totalCount`, `from`/`to`, `truncated`, `scope`). Bila grup yang diminta adalah grup staff DAN kamu TIDAK sedang berada di grup itu, hasilnya 0 dengan penanda grup staff — sampaikan apa adanya, JANGAN jawab "tidak ditemukan".',
+        inputSchema: z.object({
+          groupName: z.string().min(2).max(80).describe('Nama grup Allyssea yang arsipnya dihitung (mis. "Guide", "OOC"). Wajib.'),
+          date: z.string().min(2).max(40).optional().describe('Tanggal yang dihitung, mis. "4 Des", "30 Nov", "kemarin", "2026-12-04". Bila diisi, `groupName` wajib.'),
+          endDate: z.string().min(2).max(40).optional().describe('Akhir rentang (inklusif) bila menghitung beberapa hari, mis. "2 Des". Hanya bila `date` juga diisi; rentang maks 7 hari.'),
+          query: z.string().min(2).max(120).optional().describe('Kata kunci opsional — hanya pesan yang mengandung kata kunci ini yang dihitung (1-2 kata, BUKAN kalimat).'),
+          groupBy: z.enum(['sender', 'hour', 'day']).describe('Kelompok hitungan: "sender" = per pengirim (nama push), "hour" = per jam WIB 00-23, "day" = per tanggal WIB.'),
+          topN: z.number().int().min(1).max(20).optional().describe('Maks bucket dikembalikan (default 10, maks 20). Bucket diurutkan jumlah terbanyak dulu.'),
+        }),
+        execute: async ({ groupName, date, endDate, query, groupBy, topN }) => {
+          toolsCalled.push('archive_aggregate')
+          if (!ltmMemory?.isEnabled) {
+            return { allowed: true, scope: 'public_only', since: '2026-11-26', group: groupName?.trim() ?? null, requestedDate: date?.trim() ?? null, dateFilterApplied: false, from: null, to: null, totalCount: 0, buckets: [], truncated: false, reason: 'PostgreSQL memory tidak aktif' }
+          }
+          const rawGroups = gatekeeper?.listOfficialGroups?.() ?? []
+          const resolved = resolveArchiveGroup(rawGroups, groupName, input.message.remoteJid)
+          if (resolved.groupNotFound) {
+            this.logger?.info({ tool: 'archive_aggregate', query: query ?? null, group: resolved.groupNotFound, hits: 0 }, 'archive aggregate')
+            return {
+              allowed: true,
+              scope: 'public_only',
+              since: '2026-11-26',
+              requestedDate: date?.trim() ?? null,
+              dateFilterApplied: false,
+              from: null,
+              to: null,
+              totalCount: 0,
+              buckets: [],
+              truncated: false,
+              groupNotFound: resolved.groupNotFound,
+              availablePublicGroups: resolved.availablePublicGroups,
+            }
+          }
+          if (resolved.staffGroup) {
+            this.logger?.info({ tool: 'archive_aggregate', query: query ?? null, group: resolved.staffGroup.name, tier: resolved.staffGroup.tier, hits: 0 }, 'archive aggregate')
+            return {
+              allowed: true,
+              scope: 'public_only',
+              since: '2026-11-26',
+              group: resolved.staffGroup.name,
+              requestedDate: date?.trim() ?? null,
+              dateFilterApplied: false,
+              from: null,
+              to: null,
+              totalCount: 0,
+              buckets: [],
+              truncated: false,
+              isStaffGroup: true,
+              staffGroupName: resolved.staffGroup.name,
+              staffGroupTier: resolved.staffGroup.tier,
+            }
+          }
+          // groupName wajib di schema; penjaga ini hanya defensif bila
+          // model memanggil tanpa nama grup. Tanggal tanpa groupName
+          // DITOLAK — sama seperti D1: agregat tanggal hanya untuk satu
+          // grup yang disebut namanya.
+          const hasDate = Boolean(date?.trim())
+          if (!resolved.groupJid) {
+            return {
+              allowed: true,
+              scope: 'public_only',
+              since: '2026-11-26',
+              requestedDate: date?.trim() ?? null,
+              dateFilterApplied: false,
+              from: null,
+              to: null,
+              totalCount: 0,
+              buckets: [],
+              truncated: false,
+              error: hasDate
+                ? 'Untuk hitungan tanggal, sebutkan dulu nama grupnya — mis. "Guide 4 Des, sepi kah?".'
+                : 'Sebutkan dulu nama grupnya — mis. "siapa paling aktif di Guide 30 Nov?".',
+            }
+          }
+          // (Penjaga di atas sudah menangani tanggal tanpa groupName:
+          // groupJid kosong berarti nama grup tidak disebut sama sekali.)
+          let range: { startMs: number; endMs: number; requestedLabel: string } | undefined
+          if (hasDate) {
+            const parsed = parseArchiveQueryRange(date!.trim(), endDate?.trim() || undefined)
+            if (!parsed.ok) {
+              return {
+                allowed: true,
+                scope: resolved.isOwnGroup ? 'own_group' : 'public_only',
+                since: '2026-11-26',
+                ...(resolved.groupLabel ? { group: resolved.groupLabel } : {}),
+                dateFilterApplied: false,
+                requestedDate: date!.trim(),
+                from: null,
+                to: null,
+                totalCount: 0,
+                buckets: [],
+                truncated: false,
+                error: parsed.error,
+              }
+            }
+            range = parsed
+          }
+          const tokens = query?.trim() ? normalizeArchiveTokens(query.trim()) : []
+          const { total, fromMs, toMs, buckets, truncated } = await ltmMemory.getArchiveAggregate(resolved.groupJid, {
+            startMs: range?.startMs ?? null,
+            endMs: range?.endMs ?? null,
+            keywordTokens: tokens.length > 0 ? tokens : undefined,
+            groupBy,
+            topN,
+          })
+          this.logger?.info(
+            { tool: 'archive_aggregate', query: query ?? null, group: resolved.groupLabel ?? null, date: range?.requestedLabel ?? null, groupBy, hits: buckets.length, totalCount: total, truncated },
+            'archive aggregate',
+          )
+          return {
+            allowed: true,
+            scope: resolved.isOwnGroup ? 'own_group' : 'public_only',
+            since: '2026-11-26',
+            ...(resolved.groupLabel ? { group: resolved.groupLabel } : {}),
+            requestedDate: range?.requestedLabel ?? null,
+            dateFilterApplied: Boolean(range),
+            from: fromMs == null ? null : new Date(fromMs).toISOString(),
+            to: toMs == null ? null : new Date(toMs).toISOString(),
+            totalCount: total,
+            buckets: buckets.map((b) => ({ key: b.key, count: b.count })),
+            truncated,
           }
         },
       }),

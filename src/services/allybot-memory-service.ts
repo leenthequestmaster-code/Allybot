@@ -1041,6 +1041,41 @@ export class AllybotMemoryService implements Service {
   }
 
   /**
+   * D1/D2 (Fase 1/2): fragmen WHERE bersama untuk arsip SATU grup.
+   * Dipakai getArchiveMessagesInRange (D1) dan getArchiveAggregate (D2)
+   * supaya logika filter grup + rentang tanggal + keyword + sender tidak
+   * diduplikasi. startMs/endMs null = tanpa batas tanggal (seluruh arsip
+   * grup itu). Semua nilai di-parameterize oleh driver postgres.js.
+   */
+  private archiveRangeWhere(
+    sql: Sql,
+    groupJid: string,
+    startMs: number | null,
+    endMs: number | null,
+    keywordTokens?: readonly string[],
+    senderJid?: string,
+  ) {
+    const tokens = keywordTokens ?? []
+    // tsquery OR: null bila tidak ada token (tanpa keyword) — to_tsquery(NULL)
+    // aman dan menghasilkan NULL sehingga klausa FTS tidak cocok; penjaga
+    // `${tsQuery}::text IS NULL` membuat filter keyword lolos seluruhnya.
+    const tsQuery = tokens.length > 0 ? tokens.join(' | ') : null
+    const tokenPatterns = tokens.map((t) => `%${t}%`)
+    const sender = senderJid ?? null
+    return sql`
+      group_jid = ${groupJid}
+      AND (${startMs}::bigint IS NULL OR timestamp_ms >= ${startMs})
+      AND (${endMs}::bigint IS NULL OR timestamp_ms < ${endMs})
+      AND (${sender}::text IS NULL OR sender_jid = ${sender})
+      AND (${tsQuery}::text IS NULL OR (
+        fts_vector @@ to_tsquery('simple', ${tsQuery})
+        OR text ILIKE ANY (${tokenPatterns})
+        OR push_name ILIKE ANY (${tokenPatterns})
+      ))
+    `
+  }
+
+  /**
    * D1 (Fase 1): pesan arsip SATU grup dalam rentang [startMs, endMs)
    * (WIB; endMs eksklusif — ujung rentang dari parseRecapDateRange).
    * COUNT(*) terpisah + SELECT; keyword opsional (token dari
@@ -1065,23 +1100,14 @@ export class AllybotMemoryService implements Service {
     const tbl = this.archiveTableFor(groupJid)
     const capped = Math.min(Math.max(limit, 1), 150)
     const tokens = keywordTokens ?? []
-    // tsquery OR: null bila tidak ada token (tanpa keyword) — to_tsquery(NULL)
-    // aman dan menghasilkan NULL sehingga klausa FTS tidak cocok; penjaga
-    // `${tsQuery}::text IS NULL` membuat filter keyword lolos seluruhnya.
+    // tsQuery dipakai lagi di SELECT varian relevance (ts_rank_cd) — bukan
+    // di WHERE lagi (itu sudah di dalam `where`).
     const tsQuery = tokens.length > 0 ? tokens.join(' | ') : null
-    const tokenPatterns = tokens.map((t) => `%${t}%`)
-    const sender = senderJid ?? null
+    const where = this.archiveRangeWhere(this.sql, groupJid, startMs, endMs, tokens, senderJid)
     const countRows = await this.sql`
       SELECT COUNT(*)::int AS total
       FROM ${this.sql(tbl)}
-      WHERE group_jid = ${groupJid}
-        AND timestamp_ms >= ${startMs} AND timestamp_ms < ${endMs}
-        AND (${sender}::text IS NULL OR sender_jid = ${sender})
-        AND (${tsQuery}::text IS NULL OR (
-          fts_vector @@ to_tsquery('simple', ${tsQuery})
-          OR text ILIKE ANY (${tokenPatterns})
-          OR push_name ILIKE ANY (${tokenPatterns})
-        ))
+      WHERE ${where}
     `
     const total = Number(countRows[0]?.total ?? 0)
     if (total === 0) return { total: 0, rows: [] }
@@ -1091,14 +1117,7 @@ export class AllybotMemoryService implements Service {
           SELECT group_jid, message_id, sender_jid, push_name, text, quoted_message_id, timestamp_ms,
                  ts_rank_cd(fts_vector, to_tsquery('simple', ${tsQuery})) AS rank
           FROM ${this.sql(tbl)}
-          WHERE group_jid = ${groupJid}
-            AND timestamp_ms >= ${startMs} AND timestamp_ms < ${endMs}
-            AND (${sender}::text IS NULL OR sender_jid = ${sender})
-            AND (
-              fts_vector @@ to_tsquery('simple', ${tsQuery})
-              OR text ILIKE ANY (${tokenPatterns})
-              OR push_name ILIKE ANY (${tokenPatterns})
-            )
+          WHERE ${where}
           ORDER BY rank DESC, timestamp_ms DESC
           LIMIT ${capped}
         `
@@ -1106,23 +1125,14 @@ export class AllybotMemoryService implements Service {
         ? await this.sql`
             SELECT group_jid, message_id, sender_jid, push_name, text, quoted_message_id, timestamp_ms
             FROM ${this.sql(tbl)}
-            WHERE group_jid = ${groupJid}
-              AND timestamp_ms >= ${startMs} AND timestamp_ms < ${endMs}
-              AND (${sender}::text IS NULL OR sender_jid = ${sender})
+            WHERE ${where}
             ORDER BY timestamp_ms DESC
             LIMIT ${capped}
           `
         : await this.sql`
             SELECT group_jid, message_id, sender_jid, push_name, text, quoted_message_id, timestamp_ms
             FROM ${this.sql(tbl)}
-            WHERE group_jid = ${groupJid}
-              AND timestamp_ms >= ${startMs} AND timestamp_ms < ${endMs}
-              AND (${sender}::text IS NULL OR sender_jid = ${sender})
-              AND (${tsQuery}::text IS NULL OR (
-                fts_vector @@ to_tsquery('simple', ${tsQuery})
-                OR text ILIKE ANY (${tokenPatterns})
-                OR push_name ILIKE ANY (${tokenPatterns})
-              ))
+            WHERE ${where}
             ORDER BY timestamp_ms ASC
             LIMIT ${capped}
           `
@@ -1137,6 +1147,103 @@ export class AllybotMemoryService implements Service {
         ...(r.quoted_message_id ? { quotedMessageId: String(r.quoted_message_id) } : {}),
         timestampMs: Number(r.timestamp_ms),
       })),
+    }
+  }
+
+  /**
+   * D2 (Fase 2): agregasi arsip SATU grup — hitungan per bucket, TANPA teks
+   * pesan. Satu query GROUP BY di tabel yang sama dengan D1, dengan WHERE
+   * yang sama (archiveRangeWhere: grup + rentang tanggal + keyword +
+   * sender). COUNT(*) terpisah + MIN/MAX timestamp supaya `fromMs`/`toMs`
+   * menunjukkan cakupan sebenarnya (penting bila tanpa tanggal: seluruh
+   * arsip grup). groupBy 'sender' mengelompokkan per sender_jid dan
+   * menampilkan push_name terbaru (MAX); 'hour' bucket jam WIB 00–23;
+   * 'day' bucket tanggal WIB. Bucket diurutkan count DESC lalu key ASC;
+   * `truncated` true bila bucket dipotong topN. Read-only; semua nilai
+   * di-parameterize.
+   */
+  async getArchiveAggregate(
+    groupJid: string,
+    opts: {
+      readonly startMs?: number | null
+      readonly endMs?: number | null
+      readonly keywordTokens?: readonly string[]
+      readonly groupBy: 'sender' | 'hour' | 'day'
+      readonly topN?: number
+    },
+  ): Promise<{
+    total: number
+    fromMs: number | null
+    toMs: number | null
+    buckets: readonly { key: string; count: number }[]
+    truncated: boolean
+  }> {
+    if (!this.sql) return { total: 0, fromMs: null, toMs: null, buckets: [], truncated: false }
+    const tbl = this.archiveTableFor(groupJid)
+    const topN = Math.min(Math.max(opts.topN ?? 10, 1), 20)
+    const where = this.archiveRangeWhere(
+      this.sql,
+      groupJid,
+      opts.startMs ?? null,
+      opts.endMs ?? null,
+      opts.keywordTokens,
+    )
+    const countRows = await this.sql`
+      SELECT COUNT(*)::int AS total,
+             MIN(timestamp_ms)::bigint AS from_ms,
+             MAX(timestamp_ms)::bigint AS to_ms
+      FROM ${this.sql(tbl)}
+      WHERE ${where}
+    `
+    const total = Number(countRows[0]?.total ?? 0)
+    if (total === 0) return { total: 0, fromMs: null, toMs: null, buckets: [], truncated: false }
+    const fromMs = countRows[0]?.from_ms == null ? null : Number(countRows[0].from_ms)
+    const toMs = countRows[0]?.to_ms == null ? null : Number(countRows[0].to_ms)
+    const limitPlusOne = topN + 1
+    if (opts.groupBy === 'sender') {
+      const rows = await this.sql`
+        SELECT bucket_label, bucket_count FROM (
+          SELECT MAX(push_name) AS bucket_label, COUNT(*)::int AS bucket_count
+          FROM ${this.sql(tbl)}
+          WHERE ${where}
+          GROUP BY sender_jid
+        ) AS g
+        ORDER BY bucket_count DESC, bucket_label COLLATE "C" ASC
+        LIMIT ${limitPlusOne}
+      `
+      const truncated = rows.length > topN
+      return {
+        total,
+        fromMs,
+        toMs,
+        buckets: rows.slice(0, topN).map((r) => ({ key: String(r.bucket_label), count: Number(r.bucket_count) })),
+        truncated,
+      }
+    }
+    // 'hour' / 'day': kunci bucket dihitung dari timestamp_ms di zona WIB.
+    const keyExpr = opts.groupBy === 'hour'
+      ? this.sql`to_char((to_timestamp(timestamp_ms::double precision / 1000) AT TIME ZONE 'Asia/Jakarta'), 'HH24')`
+      : this.sql`to_char((to_timestamp(timestamp_ms::double precision / 1000) AT TIME ZONE 'Asia/Jakarta'), 'YYYY-MM-DD')`
+    const rows = await this.sql`
+      SELECT bucket_key, bucket_count FROM (
+        SELECT ${keyExpr} AS bucket_key, COUNT(*)::int AS bucket_count
+        FROM ${this.sql(tbl)}
+        WHERE ${where}
+        GROUP BY bucket_key
+      ) AS g
+      ORDER BY bucket_count DESC, bucket_key COLLATE "C" ASC
+      LIMIT ${limitPlusOne}
+    `
+    const truncated = rows.length > topN
+    return {
+      total,
+      fromMs,
+      toMs,
+      buckets: rows.slice(0, topN).map((r) => ({
+        key: opts.groupBy === 'hour' ? `${String(r.bucket_key)}:00` : String(r.bucket_key),
+        count: Number(r.bucket_count),
+      })),
+      truncated,
     }
   }
 
