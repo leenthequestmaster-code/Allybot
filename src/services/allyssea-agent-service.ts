@@ -2,6 +2,7 @@ import { existsSync, readFileSync } from 'node:fs'
 import { isIP } from 'node:net'
 import { join } from 'node:path'
 import { streamText, tool, stepCountIs } from 'ai'
+import type { ModelMessage } from 'ai'
 import { createOpenAICompatible } from '@ai-sdk/openai-compatible'
 import { z } from 'zod'
 import type { Logger } from 'pino'
@@ -36,8 +37,13 @@ import { initSqliteDatabase } from '../storage-helpers.js'
 export const AGENT_PRIMARY_MODEL = 'ag/gemini-4-hydrogen-medium'
 export const DEFAULT_DAILY_TOKEN_BUDGET = 40_000
 export const DEFAULT_ARCHIVE_TOKEN_BUDGET = 180_000
-const AGENT_TIMEOUT_MS = 38_000
-const MAX_AGENT_STEPS = 5
+export const AGENT_TIMEOUT_MS = 60_000
+export const MAX_AGENT_STEPS = 10
+// Fase 3: cap pengulangan tool per (tool + argumen) + total per turn.
+export const MAX_SAME_TOOL_ARGS_CALLS = 3
+export const MAX_TOOL_CALLS_PER_TURN = 12
+// Fase 3: scratchpad rencana per turn (~200 karakter, dibuang setelah turn).
+export const SCRATCHPAD_MAX_CHARS = 200
 const MAX_TELEMETRY_RECORDS = 20
 
 // A1: anggaran kumulatif hasil tool per turn (karakter). Cap per panggilan
@@ -465,6 +471,16 @@ const WRITING_SKILL_ROUTING_GUIDE = [
   '3. Mode 2 (audit): tandai fragmen bermasalah pakai [K1..K5] tanpa ubah fakta; hindari vonis biner "AI vs manusia".'
   ].join('\n')
 
+// Fase 3: pemakaian per tool dalam satu turn — nama + sukses/gagal +
+// hitungan + karakter hasil. Masuk log turn lewat AgentTelemetryRecord.
+export interface AgentToolUsage {
+  readonly tool: string
+  readonly calls: number
+  readonly ok: number
+  readonly failed: number
+  readonly resultChars: number
+}
+
 export interface AgentTelemetryRecord {
   readonly at: string
   readonly requestedModel: string
@@ -475,6 +491,7 @@ export interface AgentTelemetryRecord {
   readonly outputTokens: number
   readonly reasoningTokens: number
   readonly toolsCalled: readonly string[]
+  readonly toolUsage: readonly AgentToolUsage[]
   readonly toolResultChars: number
   readonly toolBudgetTruncated: boolean
   readonly contextPolicy: string
@@ -538,6 +555,130 @@ export function capHistoryMessages(
   return perTurn.slice(start)
 }
 
+// ---------------------------------------------------------------------------
+// Fase 3 — loop perencana: cap per (tool+args), telemetri per tool, scratchpad.
+// ---------------------------------------------------------------------------
+
+// JSON stabil (kunci diurutkan) supaya argumen yang sama dengan urutan kunci
+// berbeda tetap dikenali sebagai panggilan yang sama.
+function stableStringify(value: unknown): string {
+  if (value === null || typeof value !== 'object') return JSON.stringify(value) ?? 'null'
+  if (Array.isArray(value)) return `[${value.map(stableStringify).join(',')}]`
+  const entries = Object.entries(value as Record<string, unknown>).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
+  return `{${entries.map(([k, v]) => `${JSON.stringify(k)}:${stableStringify(v)}`).join(',')}}`
+}
+
+export function buildToolCallCapKey(toolName: string, args: unknown): string {
+  return `${toolName}\0${stableStringify(args)}`
+}
+
+// Fase 3: rem pengulangan tool. Satu (tool + argumen identik) maksimal 3x
+// (ke-4 ditolak sebagai loop); argumen berbeda diizinkan; total maksimal
+// 12 pemanggilan tool per turn. check() mengembalikan pesan penolakan
+// untuk model, atau null bila panggilan boleh jalan.
+export class ToolCallCap {
+  private readonly counts = new Map<string, number>()
+  private total = 0
+
+  check(toolName: string, args: unknown): string | null {
+    this.total += 1
+    const key = buildToolCallCapKey(toolName, args)
+    const count = (this.counts.get(key) ?? 0) + 1
+    this.counts.set(key, count)
+    if (count > MAX_SAME_TOOL_ARGS_CALLS) {
+      return `Tool ${toolName} dengan argumen yang sama sudah dipanggil ${MAX_SAME_TOOL_ARGS_CALLS}x di turn ini - pakai hasil yang sudah ada dan jawab.`
+    }
+    if (this.total > MAX_TOOL_CALLS_PER_TURN) {
+      return `Sudah ${MAX_TOOL_CALLS_PER_TURN} pemanggilan tool di turn ini - jawab dari hasil yang sudah ada.`
+    }
+    return null
+  }
+
+  get totalCalls(): number {
+    return this.total
+  }
+}
+
+// Karakter hasil tool yang dikembalikan ke model (panjang JSON hasil).
+// Dipakai telemetri — bukan penghitung anggaran (itu toolResultCharsUsed
+// di dalam runMemberAgent, yang hanya disentuh sebagian tool).
+export function toolResultCharsOf(result: unknown): number {
+  try {
+    return JSON.stringify(result)?.length ?? 0
+  } catch {
+    return 0
+  }
+}
+
+export class AgentToolUsageTracker {
+  private readonly usage = new Map<string, AgentToolUsage>()
+
+  record(tool: string, ok: boolean, resultChars: number): void {
+    const prev = this.usage.get(tool) ?? { tool, calls: 0, ok: 0, failed: 0, resultChars: 0 }
+    this.usage.set(tool, {
+      tool,
+      calls: prev.calls + 1,
+      ok: prev.ok + (ok ? 1 : 0),
+      failed: prev.failed + (ok ? 0 : 1),
+      resultChars: prev.resultChars + resultChars,
+    })
+  }
+
+  snapshot(): AgentToolUsage[] {
+    return [...this.usage.values()]
+  }
+
+  get totalResultChars(): number {
+    let total = 0
+    for (const entry of this.usage.values()) total += entry.resultChars
+    return total
+  }
+}
+
+// Scratchpad rencana per turn: model menulis satu baris `RENCANA: ...`
+// di langkah pertama; diekstrak (maks ~200 karakter) dan dibawa sebagai
+// pesan sistem ke langkah berikut; dibuang setelah turn selesai.
+export function extractTurnScratchpad(text: string): string | null {
+  const match = text.match(/^\s*RENCANA:\s*(.+?)\s*$/im)
+  if (!match?.[1]) return null
+  const plan = match[1].trim()
+  if (!plan) return null
+  return plan.slice(0, SCRATCHPAD_MAX_CHARS)
+}
+
+// Rencana adalah catatan internal — jangan sampai terkirim ke user bila
+// model menuliskannya sebagai teks jawaban.
+export function stripTurnScratchpad(text: string): string {
+  return text
+    .split('\n')
+    .filter((line) => !/^\s*RENCANA:/i.test(line))
+    .join('\n')
+}
+
+export class TurnScratchpad {
+  private plan: string | null = null
+  private injected = false
+
+  getPlan(): string | null {
+    return this.plan
+  }
+
+  // Terima teks langkah-langkah sejauh ini + messages saat ini.
+  // Mengembalikan messages dengan pesan rencana ditambahkan (sekali saja),
+  // atau array yang SAMA (referensi identik) bila belum ada rencana /
+  // rencana sudah disuntik — pemanggil memakai perbandingan referensi
+  // untuk tahu apakah ada yang berubah.
+  apply(stepTexts: readonly string[], messages: readonly ModelMessage[]): readonly ModelMessage[] {
+    if (this.injected) return messages
+    if (this.plan === null) {
+      this.plan = extractTurnScratchpad(stepTexts.join('\n'))
+      if (this.plan === null) return messages
+    }
+    this.injected = true
+    return [...messages, { role: 'system', content: `[RENCANA TURN INI: ${this.plan}]` }]
+  }
+}
+
 export function sanitizeUntrustedTranscript(lines: readonly string[], maxChars: number): string {
   const sanitized = lines
     .map((line) => line.replace(/<\/?untrusted_chat_transcript>/gi, '[tag]').trim())
@@ -586,6 +727,41 @@ function getServiceSafe<T extends Service>(services: ServiceRegistryLike, name: 
   } catch {
     return undefined
   }
+}
+
+// Fase 3: peta pack + resep komposisi di blok aturan tool.
+// 7 resep total 735 karakter (anggaran <= ~1.200) — pendek, tanpa contoh
+// panjang, tanpa menduplikasi blok kanonik anti-bocor. D1/D2/D3 adalah
+// singkatan lokal yang didefinisikan di bullet resep di bawah.
+export const AGENT_TOOL_RECIPES: readonly string[] = [
+  '"sepi kah?" → D2 groupBy=hour lalu D1 date sama, limit 50; jawab dari angka + contoh pesan.',
+  'top sender → D2 groupBy=sender saja; jangan baca semua pesan.',
+  'bandingkan 2 grup → D2 dua kali (satu per grup, rentang sama); bandingkan totalCount.',
+  'tag orang paling aktif → D2 groupBy=sender → resolve_group_mentions → tag; jangan tebak nama.',
+  'laporkan pelanggaran → D1/D2 kumpulkan bukti dulu → run_moderation_triage → sampaikan putusan yang diusulkan.',
+  '"siapa X?" → D3 list_directory kind=members dulu (cari namanya), lalu D2 groupBy=sender untuk bukti aktivitas; jangan hanya cari vault.',
+  '"cek grup saat ini / baik-baik saja?" → D1 date=tanggal hari ini, sort=chronological, limit 50 + D2 groupBy=hour; JANGAN pakai pencarian relevansi tanpa tanggal.',
+]
+
+export function buildAgentToolRulesBlock(): string {
+  return [
+    'ATURAN WAJIB PEMANGGILAN TOOL:',
+    '- Command bot: Untuk fitur di [DAFTAR COMMAND BOT], WAJIB panggil `dispatch_bot_tool` dengan `commandName` persis nama command dan `argsText` = argumennya. Contoh lintas pola: Pinterest -> `commandName: "pin", argsText: "<kata kunci>"`; putar lagu -> `commandName: "play", argsText: "<judul lagu>"`; voice note -> `commandName: "tts", argsText: "<teks>"`. Daftar itu LENGKAP — kalau yang diminta ada di daftar, tool-nya PASTI ada: JANGAN menolak, JANGAN suruh user mengetik command manual, JANGAN jawab dengan teks biasa. (Pengecualian: di grup OOC mode terbatas, command media/musik/download hanya boleh di Voice & Bot Room / DM — arahkan ke sana.)',
+    '- Buat/edit gambar atau video AI di Bot Room / DM: panggil `flow_studio`.',
+    '- Arsip lintas grup (grup LAIN, publik): WAJIB panggil `search_cross_group_archive` dengan 1-2 kata kunci saja (BUKAN kalimat) dan `groupName` bila user menyebut grup tertentu. Bila hasil kosong, JANGAN jawab "tidak bisa mengakses arsip" — sebutkan kata kunci yang dipakai dan cakupannya (grup publik saja, sejak 26 Nov 2026), lalu tawarkan kata kunci lain. Bila hasil menandai grup itu sebagai grup staff (internal) DAN kamu TIDAK sedang berada di grup itu, sampaikan jujur bahwa arsip grup itu bersifat internal dan tidak bisa diakses dari sini — bukan "tidak ditemukan". Bila kamu sedang berada DI DALAM grup itu, arsipnya boleh dibaca untuk member di sana — itu BUKAN bocor.',
+    '- Periksa amplop bukti hasil `search_cross_group_archive` (`dateFilterApplied`, `requestedDate`, `from`/`to`, `totalCount`, `partial`) SEBELUM menjawab. Bila user menyebut tanggal DAN grup lain, WAJIB isi `groupName` DAN `date` (dan `endDate` bila rentang, `sender` bila menyebut seseorang) — JANGAN panggil tanpa `date` lalu merangkum pesan terbaru sebagai tanggal yang diminta. Bila `dateFilterApplied: false` padahal user minta tanggal, katakan kamu tidak bisa memfilter tanggal itu dan tanyakan klarifikasi — JANGAN menyajikan pesan tanggal lain sebagai tanggal yang diminta. Bila `totalCount: 0` pada tanggal diminta, jawab jujur "tidak ada pesan di tanggal itu". Bila `partial: true`, sebutkan total pesan hari itu dan bahwa yang ditampilkan hanya sebagian, lalu tawarkan penyempitan (kata kunci / rentang lebih pendek).',
+    '- Bila user bertanya seberapa ramai/aktif/sepi sebuah grup pada tanggal tertentu, atau siapa paling aktif di grup itu: panggil `archive_aggregate` dengan `groupName` + `date` (dan `endDate` bila rentang, maks 7 hari) + `groupBy` (`hour` untuk sepi/ramai per jam, `day` untuk per hari, `sender` untuk siapa paling aktif). Hasilnya hanya hitungan tanpa teks pesan; periksa amplop bukti (`totalCount`, `from`/`to`, `truncated`) sebelum menjawab, dan JANGAN menyajikan hitungan seluruh arsip (tanpa `date`) sebagai hitungan tanggal tertentu.',
+    '- Bila user bertanya grup apa saja yang bisa dicari, atau siapa saja member sebuah grup: panggil `list_directory` (`kind: "groups"` untuk daftar grup publik; `kind: "members"` + `groupName` untuk daftar member, hasilnya nama saja tanpa nomor).',
+    '- Rencana per turn: di langkah pertamamu, tulis rencana 1 baris diawali `RENCANA:` (maks ~200 karakter, mis. `RENCANA: total per jam → contoh pesan → jawab`), lalu panggil tool pertama sesuai rencana. Rencana itu dibawa ke langkah berikut dan dibuang setelah turn — JANGAN tampilkan di jawaban akhir.',
+    '- Resep komposisi (D1=`search_cross_group_archive`, D2=`archive_aggregate`, D3=`list_directory` — ikuti pola ini, jangan improvisasi tool):\n' +
+      AGENT_TOOL_RECIPES.map((r, i) => `  ${i + 1}. ${r}`).join('\n'),
+    '- Rekap grup INI: panggil `read_group_history` (limit 150–300) lalu rangkum dari transkrip itu; JANGAN panggil `search_cross_group_archive` untuk grup tempat kamu berada. Ingat: 50 pesan terakhir grup ini sudah ada di konteksmu; bila rapat baru saja selesai, rangkum langsung dari situ. Bila user menyebut tanggal/periode (mis. "tanggal 30", "kemarin", "30 Nov"), isi `date` dengan tanggal itu (dan `endDate` bila rentang beberapa hari) — JANGAN memanggil tanpa `date` lalu merangkum pesan terbaru sebagai tanggal yang diminta.',
+    '- Info dunia/lore/panduan Allyssea atau cek Sona/karakter: panggil `search_knowledge_vault` / tool Sona.',
+    '- Lapor spam/toxic/pelanggaran UU OOC atau minta mute/warn: panggil `run_moderation_triage`.',
+    '- Tag/ping member tertentu: panggil `resolve_group_mentions` dengan nama panggilan / nama karakter / nomor orangnya, lalu tulis `@<nomor>` persis seperti token hasil tool (maks 5 orang). Bila hasil kosong, JANGAN jawab orang itu tidak ada di grup — sebutkan cakupan yang dicek (direktori nama member + 50 pesan terakhir + daftar anggota dari metadata tanpa nama) dan minta nomornya atau suruh ia reply-mention orang itu. Jika Admin/Owner minta `@semua`/`@all`/tagall, panggil `tag_all_group_members`.',
+    '- GROUNDING (JANGAN HALUSINASI): jangan menyatakan fakta tentang anggota, grup, atau arsip dari dugaan. Bila hasil tool kosong atau sesuatu tidak ada di konteksmu, katakan apa yang kamu cek dan sejauh apa — jangan menyimpulkan "tidak ada". Bila tidak yakin, tanyakan balik / minta nomor / minta orang itu reply. Nama yang kamu tahu berasal dari direktori member + pesan terakhir; member yang tidak pernah bicara tidak punya nama di data — untuk mereka, minta nomor, jangan tebak. Bila user meminta rekap/kejadian pada tanggal tertentu, PERIKSA tanggal pada hasil tool (`requestedDate`, `from`/`to`, dan tanggal di tiap baris transkrip) sebelum menjawab. Bila tidak ada pesan pada tanggal itu, katakan apa yang kamu cek dan rentang tanggal yang sebenarnya kamu dapat — jangan merangkum tanggal lain sebagai tanggal yang diminta.',
+    '- Efisiensi & output: Jika sebuah tool sudah mengirimkan outputnya sendiri ke chat (lagu sudah diputar, stiker sudah terkirim, `@all` sudah dikirim), teks finalmu cukup konfirmasi singkat — JANGAN mengulang isi output tool itu. Jawab dengan penjelasan, bukan cuma hasil akhir: kalau memakai tool, sampaikan hasilnya dengan lengkap (alasan, langkah, atau angka penting) — jangan cuma 1-2 kalimat bila pertanyaan butuh penjelasan. Sebelum memanggil tool, pastikan tool itu bisa memenuhi permintaan (mis. filter tanggal, grup tertentu); bila tidak ada tool yang bisa, katakan batasnya dengan jujur atau tanyakan klarifikasi — jangan panggil tool yang salah lalu sajikan hasilnya sebagai jawaban. Jangan panggil tool yang sama berulang kali dengan argumen yang sama; bila hasilnya sudah ada atau tool mengembalikan error yang sama, pakai hasil yang ada dan jawab. Satu tool dengan argumen yang SAMA maksimal 3× per turn (panggilan ke-4 ditolak sebagai loop); argumen berbeda boleh, total maksimal 12 pemanggilan tool per turn.',
+  ].join('\n')
 }
 
 export class AllysseaAgentService implements Service {
@@ -898,21 +1074,7 @@ export class AllysseaAgentService implements Service {
       buildPersonaSystemPrompt({}, input.persona ?? DEFAULT_CHLONA_PERSONA),
       policyInstruction,
       WRITING_SKILL_ROUTING_GUIDE,
-      [
-        'ATURAN WAJIB PEMANGGILAN TOOL:',
-        '- Command bot: Untuk fitur di [DAFTAR COMMAND BOT], WAJIB panggil `dispatch_bot_tool` dengan `commandName` persis nama command dan `argsText` = argumennya. Contoh lintas pola: Pinterest -> `commandName: "pin", argsText: "<kata kunci>"`; putar lagu -> `commandName: "play", argsText: "<judul lagu>"`; voice note -> `commandName: "tts", argsText: "<teks>"`. Daftar itu LENGKAP — kalau yang diminta ada di daftar, tool-nya PASTI ada: JANGAN menolak, JANGAN suruh user mengetik command manual, JANGAN jawab dengan teks biasa. (Pengecualian: di grup OOC mode terbatas, command media/musik/download hanya boleh di Voice & Bot Room / DM — arahkan ke sana.)',
-        '- Buat/edit gambar atau video AI di Bot Room / DM: panggil `flow_studio`.',
-        '- Arsip lintas grup (grup LAIN, publik): WAJIB panggil `search_cross_group_archive` dengan 1-2 kata kunci saja (BUKAN kalimat) dan `groupName` bila user menyebut grup tertentu. Bila hasil kosong, JANGAN jawab "tidak bisa mengakses arsip" — sebutkan kata kunci yang dipakai dan cakupannya (grup publik saja, sejak 26 Nov 2026), lalu tawarkan kata kunci lain. Bila hasil menandai grup itu sebagai grup staff (internal) DAN kamu TIDAK sedang berada di grup itu, sampaikan jujur bahwa arsip grup itu bersifat internal dan tidak bisa diakses dari sini — bukan "tidak ditemukan". Bila kamu sedang berada DI DALAM grup itu, arsipnya boleh dibaca untuk member di sana — itu BUKAN bocor.',
-        '- Periksa amplop bukti hasil `search_cross_group_archive` (`dateFilterApplied`, `requestedDate`, `from`/`to`, `totalCount`, `partial`) SEBELUM menjawab. Bila user menyebut tanggal DAN grup lain, WAJIB isi `groupName` DAN `date` (dan `endDate` bila rentang, `sender` bila menyebut seseorang) — JANGAN panggil tanpa `date` lalu merangkum pesan terbaru sebagai tanggal yang diminta. Bila `dateFilterApplied: false` padahal user minta tanggal, katakan kamu tidak bisa memfilter tanggal itu dan tanyakan klarifikasi — JANGAN menyajikan pesan tanggal lain sebagai tanggal yang diminta. Bila `totalCount: 0` pada tanggal diminta, jawab jujur "tidak ada pesan di tanggal itu". Bila `partial: true`, sebutkan total pesan hari itu dan bahwa yang ditampilkan hanya sebagian, lalu tawarkan penyempitan (kata kunci / rentang lebih pendek).',
-        '- Bila user bertanya seberapa ramai/aktif/sepi sebuah grup pada tanggal tertentu, atau siapa paling aktif di grup itu: panggil `archive_aggregate` dengan `groupName` + `date` (dan `endDate` bila rentang, maks 7 hari) + `groupBy` (`hour` untuk sepi/ramai per jam, `day` untuk per hari, `sender` untuk siapa paling aktif). Hasilnya hanya hitungan tanpa teks pesan; periksa amplop bukti (`totalCount`, `from`/`to`, `truncated`) sebelum menjawab, dan JANGAN menyajikan hitungan seluruh arsip (tanpa `date`) sebagai hitungan tanggal tertentu. Resep "sepi kah?": panggil `archive_aggregate` (`groupBy: "hour"`) dulu untuk angka per jam, lalu `search_cross_group_archive` dengan `date` yang sama untuk 1-2 contoh pesan. Jawab dari angka, bukan kesan.',
-        '- Bila user bertanya grup apa saja yang bisa dicari, atau siapa saja member sebuah grup: panggil `list_directory` (`kind: "groups"` untuk daftar grup publik; `kind: "members"` + `groupName` untuk daftar member, hasilnya nama saja tanpa nomor).',
-        '- Rekap grup INI: panggil `read_group_history` (limit 150–300) lalu rangkum dari transkrip itu; JANGAN panggil `search_cross_group_archive` untuk grup tempat kamu berada. Ingat: 50 pesan terakhir grup ini sudah ada di konteksmu; bila rapat baru saja selesai, rangkum langsung dari situ. Bila user menyebut tanggal/periode (mis. "tanggal 30", "kemarin", "30 Nov"), isi `date` dengan tanggal itu (dan `endDate` bila rentang beberapa hari) — JANGAN memanggil tanpa `date` lalu merangkum pesan terbaru sebagai tanggal yang diminta.',
-        '- Info dunia/lore/panduan Allyssea atau cek Sona/karakter: panggil `search_knowledge_vault` / tool Sona.',
-        '- Lapor spam/toxic/pelanggaran UU OOC atau minta mute/warn: panggil `run_moderation_triage`.',
-        '- Tag/ping member tertentu: panggil `resolve_group_mentions` dengan nama panggilan / nama karakter / nomor orangnya, lalu tulis `@<nomor>` persis seperti token hasil tool (maks 5 orang). Bila hasil kosong, JANGAN jawab orang itu tidak ada di grup — sebutkan cakupan yang dicek (direktori nama member + 50 pesan terakhir + daftar anggota dari metadata tanpa nama) dan minta nomornya atau suruh ia reply-mention orang itu. Jika Admin/Owner minta `@semua`/`@all`/tagall, panggil `tag_all_group_members`.',
-        '- GROUNDING (JANGAN HALUSINASI): jangan menyatakan fakta tentang anggota, grup, atau arsip dari dugaan. Bila hasil tool kosong atau sesuatu tidak ada di konteksmu, katakan apa yang kamu cek dan sejauh apa — jangan menyimpulkan "tidak ada". Bila tidak yakin, tanyakan balik / minta nomor / minta orang itu reply. Nama yang kamu tahu berasal dari direktori member + pesan terakhir; member yang tidak pernah bicara tidak punya nama di data — untuk mereka, minta nomor, jangan tebak. Bila user meminta rekap/kejadian pada tanggal tertentu, PERIKSA tanggal pada hasil tool (`requestedDate`, `from`/`to`, dan tanggal di tiap baris transkrip) sebelum menjawab. Bila tidak ada pesan pada tanggal itu, katakan apa yang kamu cek dan rentang tanggal yang sebenarnya kamu dapat — jangan merangkum tanggal lain sebagai tanggal yang diminta.',
-        '- Efisiensi & output: Jika sebuah tool sudah mengirimkan outputnya sendiri ke chat (lagu sudah diputar, stiker sudah terkirim, `@all` sudah dikirim), teks finalmu cukup konfirmasi singkat — JANGAN mengulang isi output tool itu. Jawab dengan penjelasan, bukan cuma hasil akhir: kalau memakai tool, sampaikan hasilnya dengan lengkap (alasan, langkah, atau angka penting) — jangan cuma 1-2 kalimat bila pertanyaan butuh penjelasan. Sebelum memanggil tool, pastikan tool itu bisa memenuhi permintaan (mis. filter tanggal, grup tertentu); bila tidak ada tool yang bisa, katakan batasnya dengan jujur atau tanyakan klarifikasi — jangan panggil tool yang salah lalu sajikan hasilnya sebagai jawaban. Jangan panggil tool yang sama berulang kali dengan argumen yang sama; bila hasilnya sudah ada atau tool mengembalikan error yang sama, pakai hasil yang ada dan jawab. Satu tool maksimal 3× per turn.'
-      ].join('\n'),
+      buildAgentToolRulesBlock(),
       buildDispatchCatalog(input.commands),
       userSlotBlock,
       nicknameLine,
@@ -930,6 +1092,10 @@ export class AllysseaAgentService implements Service {
       .slice(0, dailyCharCap)
 
     const toolsCalled: string[] = []
+    // Fase 3: telemetri per tool (nama + sukses/gagal + hitungan +
+    // karakter hasil) — dicatat di wrapper tool di bawah, bukan di
+    // tiap execute, supaya semua tool terhitung (D2/D3 sebelumnya 0).
+    const toolUsage = new AgentToolUsageTracker()
     let mediaToolDispatches = 0
 
     // A1: anggaran kumulatif hasil tool per turn (karakter). Cap per
@@ -2184,13 +2350,19 @@ export class AllysseaAgentService implements Service {
       }),
     }
 
-    // P3.3: rem pengulangan tool — satu tool maksimal 3× per turn. Tanpa
-    // ini model lite bisa memanggil tool yang sama 15× dalam 1 turn
-    // (20:40:26 WIB, 74.661 token input) saat hasilnya tidak memuaskannya.
-    // Pemanggilan ke-4+ tidak dieksekusi; model disuruh menjawab dengan
-    // hasil yang sudah ada.
-    const toolCallCounts = new Map<string, number>()
-    const MAX_TOOL_CALLS_PER_TURN = 3
+    // Fase 3 (mengganti P3.3): rem pengulangan tool per (tool + argumen)
+    // + total per turn. Dulu satu tool maksimal 3× per turn per nama —
+    // itu memotong pemanggilan sah dengan argumen berbeda (mis. D1 dua
+    // tanggal berbeda), sementara loop argumen-identik tetap lolos 3×.
+    // Sekarang: argumen identik maksimal 3× (ke-4 ditolak sebagai loop),
+    // argumen berbeda diizinkan, total maksimal 12 panggilan per turn.
+    // Tiap hasil juga dicatat ke telemetri per tool (AgentToolUsageTracker):
+    // nama + sukses/gagal + hitungan + karakter hasil — ini yang
+    // memperbaiki toolResultChars yang sempat 0 padahal tool mengembalikan
+    // hasil (D2/D3 tidak pernah dihitung sebelumnya).
+    const toolCallCap = new ToolCallCap()
+    const isSoftToolFailure = (result: unknown): boolean =>
+      typeof result === 'object' && result !== null && (result as { ok?: unknown }).ok === false
     const cappedAgentTools = Object.fromEntries(
       Object.entries(agentTools).map(([toolName, toolDef]) => {
         const def = toolDef as unknown as {
@@ -2207,11 +2379,12 @@ export class AllysseaAgentService implements Service {
             inputSchema: getSlimInputSchema(toolName, def.inputSchema),
             // eslint-disable-next-line @typescript-eslint/no-explicit-any
             execute: async (args: any) => {
-              const count = (toolCallCounts.get(toolName) ?? 0) + 1
-              toolCallCounts.set(toolName, count)
-              if (count > MAX_TOOL_CALLS_PER_TURN) {
-                this.logger?.warn({ tool: toolName, count }, 'Agent tool repeat cap hit; refusing further calls this turn')
-                return { ok: false, error: 'Tool ' + toolName + ' sudah dipanggil ' + MAX_TOOL_CALLS_PER_TURN + 'x di turn ini - pakai hasil yang sudah ada dan jawab.' }
+              const capError = toolCallCap.check(toolName, args)
+              if (capError) {
+                this.logger?.warn({ tool: toolName, totalCalls: toolCallCap.totalCalls }, 'Agent tool repeat cap hit; refusing further calls this turn')
+                const refused = { ok: false, error: capError }
+                toolUsage.record(toolName, false, toolResultCharsOf(refused))
+                return refused
               }
               // Fase 1 diet (S1): argumen divalidasi terhadap skema Zod
               // asli di sini (helper jsonSchema() AI SDK tidak
@@ -2219,9 +2392,18 @@ export class AllysseaAgentService implements Service {
               // yang menyebut batas asli supaya model memperbaiki sendiri.
               const parsed = def.inputSchema?.safeParse ? def.inputSchema.safeParse(args) : { success: true, data: args }
               if (!parsed.success) {
-                return { ok: false, error: formatZodErrorForLlm(parsed.error, toolName) }
+                const invalid = { ok: false, error: formatZodErrorForLlm(parsed.error, toolName) }
+                toolUsage.record(toolName, false, toolResultCharsOf(invalid))
+                return invalid
               }
-              return def.execute(parsed.data)
+              try {
+                const result = await def.execute(parsed.data)
+                toolUsage.record(toolName, !isSoftToolFailure(result), toolResultCharsOf(result))
+                return result
+              } catch (err) {
+                toolUsage.record(toolName, false, 0)
+                throw err
+              }
             },
           }),
         ] as const
@@ -2257,8 +2439,14 @@ export class AllysseaAgentService implements Service {
       apiKey: this.fallbackApiKey,
     })
 
+    // Fase 3: scratchpad rencana per turn. Model menulis rencana 1 baris
+    // `RENCANA: ...` di langkah pertama (diinstruksikan di prompt);
+    // prepareStep membawanya sebagai pesan sistem ke langkah berikut
+    // (sekali saja, lalu terbawa otomatis) dan dibuang setelah turn —
+    // tidak pernah masuk history DB (messages di sini in-memory).
     const runWithModel = async (targetModelId: string, useFallbackProvider = false, allowRetry = true) => {
       const activeProvider = useFallbackProvider ? fallbackProvider : provider
+      const scratchpad = new TurnScratchpad()
       try {
         const result = streamText({
           model: activeProvider(targetModelId),
@@ -2268,6 +2456,15 @@ export class AllysseaAgentService implements Service {
           tools: cappedAgentTools,
           stopWhen: stepCountIs(MAX_AGENT_STEPS),
           abortSignal: AbortSignal.timeout(AGENT_TIMEOUT_MS),
+          prepareStep: async ({ steps, stepNumber, messages: stepMessages }) => {
+            if (stepNumber === 0) return {}
+            const next = scratchpad.apply(
+              steps.map((s) => s.text),
+              stepMessages,
+            )
+            if (next === stepMessages) return {}
+            return { messages: [...next] }
+          },
         })
         const [text, steps, usage] = await Promise.all([result.text, result.steps, result.usage])
         return { text, steps, usage }
@@ -2320,7 +2517,14 @@ export class AllysseaAgentService implements Service {
       outputTokens: usage.outputTokens ?? 0,
       reasoningTokens: usage.outputTokenDetails?.reasoningTokens ?? 0,
       toolsCalled: [...toolsCalled],
-      toolResultChars: toolResultCharsUsed,
+      // Fase 3: toolResultChars diukur dari hasil tool yang benar-benar
+      // dikembalikan ke model (semua tool, via wrapper) — bukan dari
+      // penghitung anggaran yang hanya disentuh sebagian tool (dulu D2/D3
+      // tidak pernah dihitung sehingga turn D2-only melaporkan 0).
+      // toolResultCharsUsed tetap dipakai apa adanya untuk penegakan
+      // anggaran 150 ribu karakter di dalam execute tool.
+      toolUsage: toolUsage.snapshot(),
+      toolResultChars: toolUsage.totalResultChars,
       toolBudgetTruncated,
       contextPolicy: input.contextPolicy,
     }
@@ -2337,7 +2541,9 @@ export class AllysseaAgentService implements Service {
       'Chlona agentic turn completed',
     )
 
-    let finalText = text.trim() || 'Ada yang bisa aku bantu cek lagi?'
+    // Fase 3: rencana `RENCANA:` adalah catatan internal turn — jangan
+    // sampai terkirim ke user bila model menuliskannya sebagai teks.
+    let finalText = stripTurnScratchpad(text).trim() || 'Ada yang bisa aku bantu cek lagi?'
     // T3: bila model menulis `@Nama` (bukan `@<nomor>`), tulis ulang menjadi
     // token nomor hasil resolve supaya ping tetap terkirim.
     if (resolvedMentions.size > 0) {
