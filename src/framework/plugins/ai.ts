@@ -22,9 +22,9 @@ import {
   MAX_AI_INPUT_LENGTH,
   createAiHandler,
   describeImageWithAi,
-  generateImageWithAi,
   type AiTransport,
 } from '../../ai-handler.js'
+import { generateImageWithAi } from '../../services/image-generation-service.js'
 import { isSameJid } from '../../permissions.js'
 import { classifyAiError, formatRateLimitWait } from '../../services/rate-limit-gate.js'
 import { isGroupJid } from '../validation.js'

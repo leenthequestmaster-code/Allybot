@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import pino from 'pino'
-import { generateImageWithAi, AiHandlerError } from '../dist/ai-handler.js'
+import { AiHandlerError } from '../dist/ai-handler.js'
+import { generateImageWithAi } from '../dist/services/image-generation-service.js'
 import { matchNaturalLanguageCommand, createAiPlugin } from '../dist/framework/plugins/ai.js'
 import {
   buildAnimePrompt,
