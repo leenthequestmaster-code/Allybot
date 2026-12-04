@@ -31,7 +31,13 @@ import type { AfkService } from './afk-service.js'
 import type { ChessService } from './chess-service.js'
 import { parseNaturalTimeIndonesian, parseRecapDateRange, formatWibDateTime } from './natural-time.js'
 import { getJadwal } from './sholat-api.js'
-import { getStaffDirectory, type LookupResult } from './staff-directory-service.js'
+import {
+  getStaffDirectory,
+  phoneDigitsOfJid,
+  type LookupResult,
+  type MentionTargetStatus,
+  type StaffDirectoryService,
+} from './staff-directory-service.js'
 import Database from 'better-sqlite3'
 import { initSqliteDatabase } from '../storage-helpers.js'
 
@@ -243,6 +249,119 @@ export function rewriteMentionNameTokens(
       const rewritten = out.replace(pattern, `$1@${r.bare}`)
       if (rewritten !== out) out = rewritten
     }
+  }
+  return out
+}
+
+/**
+ * Token mention buram per turn: model hanya melihat `@tagN`, JID/nomor
+ * tidak pernah masuk hasil tool maupun konteks model. Terjemahan
+ * `@tagN` -> `@<nomor>` terjadi server-side di teks final sebelum
+ * dikirim (rewriteMentionOpaqueTokens).
+ */
+export function createMentionTokenAssigner(): {
+  tokenFor: (jid: string) => string
+  tokens: ReadonlyMap<string, string>
+} {
+  const byJid = new Map<string, string>()
+  return {
+    tokenFor: (jid: string): string => {
+      const existing = byJid.get(jid)
+      if (existing) return existing
+      const token = `@tag${byJid.size + 1}`
+      byJid.set(jid, token)
+      return token
+    },
+    tokens: byJid,
+  }
+}
+
+export interface DirectoryMentionMatch {
+  readonly query: string
+  readonly name: string
+  readonly jid: string
+  readonly bare: string
+}
+
+export type DirectoryMentionSkipReason =
+  | MentionTargetStatus
+  | 'not_in_group'
+  | 'digit_collision'
+  | 'duplicate'
+
+export interface DirectoryMentionSkipped {
+  readonly query: string
+  readonly reason: DirectoryMentionSkipReason
+}
+
+/**
+ * Jalur direktori resolve_group_mentions (seam teruji): nama/alias/
+ * jabatan dari staff-directory-service -> JID anggota grup ini lewat
+ * 4 digit akhir. Digit HARUS unik di grup; tabrakan tidak dipetakan,
+ * LID tidak pernah diresolusi (bukan nomor telepon), istilah
+ * contextOnly + alias ambigu + jabatan (role) tidak pernah jadi target
+ * unik. Hasil ini SERVER-SIDE — JID tidak pernah keluar ke model;
+ * tool hanya mengembalikan token buram `@tagN`. Diekspor supaya bisa
+ * diuji tanpa menjalankan model.
+ */
+export function resolveDirectoryMentions(
+  queries: readonly string[],
+  groupJids: readonly string[],
+  directory: StaffDirectoryService = getStaffDirectory(),
+): { matches: DirectoryMentionMatch[]; skipped: DirectoryMentionSkipped[] } {
+  const matches: DirectoryMentionMatch[] = []
+  const skipped: DirectoryMentionSkipped[] = []
+  const seenQueries = new Set<string>()
+  const seenJids = new Set<string>()
+  for (const rawQuery of queries.slice(0, 5)) {
+    const q = rawQuery.trim().replace(/^@/, '').toLowerCase().replace(/\s+/g, ' ').trim()
+    if (!q) continue
+    if (seenQueries.has(q)) {
+      skipped.push({ query: rawQuery, reason: 'duplicate' })
+      continue
+    }
+    seenQueries.add(q)
+    const target = directory.resolveMentionTarget(rawQuery)
+    if (target.status !== 'unique' || !target.digits) {
+      skipped.push({ query: rawQuery, reason: target.status })
+      continue
+    }
+    const holders = groupJids.filter((jid) => phoneDigitsOfJid(jid) === target.digits)
+    if (holders.length === 0) {
+      skipped.push({ query: rawQuery, reason: 'not_in_group' })
+      continue
+    }
+    if (holders.length > 1) {
+      skipped.push({ query: rawQuery, reason: 'digit_collision' })
+      continue
+    }
+    const jid = holders[0]!
+    if (seenJids.has(jid)) {
+      skipped.push({ query: rawQuery, reason: 'duplicate' })
+      continue
+    }
+    seenJids.add(jid)
+    const bare = jid.split('@')[0]?.split(':')[0] ?? ''
+    matches.push({ query: rawQuery, name: target.displayName ?? rawQuery, jid, bare })
+  }
+  return { matches, skipped }
+}
+
+/**
+ * Tulis ulang token buram `@tagN` menjadi `@<nomor>` di teks final
+ * sebelum dikirim, supaya ping WhatsApp terkirim. Dipanggil SEBELUM
+ * rewriteMentionNameTokens. Fungsi murni — bisa diuji tanpa model.
+ */
+export function rewriteMentionOpaqueTokens(
+  text: string,
+  resolved: ReadonlyArray<{ readonly token: string; readonly bare: string }>,
+): string {
+  let out = text
+  for (const r of resolved) {
+    if (!r.token || !r.bare || out.includes(`@${r.bare}`)) continue
+    const escaped = r.token.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+    const pattern = new RegExp(`(^|[\\s,.;:!?()\\[\\]"'])${escaped}(?=$|[\\s,.;:!?()\\[\\]"'])`, 'gi')
+    out = out.replace(pattern, `$1@${r.bare}`)
   }
   return out
 }
@@ -771,7 +890,7 @@ export function buildAgentToolRulesBlock(): string {
     '- Rekap grup INI: panggil `read_group_history` (limit 150–300) lalu rangkum dari transkrip itu; JANGAN panggil `search_cross_group_archive` untuk grup tempat kamu berada. Ingat: 50 pesan terakhir grup ini sudah ada di konteksmu; bila rapat baru saja selesai, rangkum langsung dari situ. Bila user menyebut tanggal/periode (mis. "tanggal 30", "kemarin", "30 Nov"), isi `date` dengan tanggal itu (dan `endDate` bila rentang beberapa hari) — JANGAN memanggil tanpa `date` lalu merangkum pesan terbaru sebagai tanggal yang diminta.',
     '- Info dunia/lore/panduan Allyssea atau cek Sona/karakter: panggil `search_knowledge_vault` / tool Sona.',
     '- Lapor spam/toxic/pelanggaran UU OOC atau minta mute/warn: panggil `run_moderation_triage`.',
-    '- Tag/ping member tertentu: panggil `resolve_group_mentions` dengan nama panggilan / nama karakter / nomor orangnya, lalu tulis `@<nomor>` persis seperti token hasil tool (maks 5 orang). Bila hasil kosong, JANGAN jawab orang itu tidak ada di grup — sebutkan cakupan yang dicek (direktori nama member + 50 pesan terakhir + daftar anggota dari metadata tanpa nama) dan minta nomornya atau suruh ia reply-mention orang itu. Jika Admin/Owner minta `@semua`/`@all`/tagall, panggil `tag_all_group_members`.',
+    '- Tag/ping member tertentu: panggil `resolve_group_mentions` dengan nama panggilan / nama karakter / alias direktori / nomor orangnya, lalu tulis token `@tagN` persis seperti hasil tool (maks 5 orang) — JANGAN tulis nomor. Bila hasil kosong, JANGAN jawab orang itu tidak ada di grup — sebutkan cakupan yang dicek (direktori staff + direktori nama member + 50 pesan terakhir + daftar anggota dari metadata tanpa nama) dan alasan di `unresolved` (ambigu → minta klarifikasi; bukan nama / jabatan → jelaskan), lalu minta nomornya atau suruh ia reply-mention orang itu. Jika Admin/Owner minta `@semua`/`@all`/tagall, panggil `tag_all_group_members`.',
     '- GROUNDING (JANGAN HALUSINASI): jangan menyatakan fakta tentang anggota, grup, atau arsip dari dugaan. Bila hasil tool kosong atau sesuatu tidak ada di konteksmu, katakan apa yang kamu cek dan sejauh apa — jangan menyimpulkan "tidak ada". Bila tidak yakin, tanyakan balik / minta nomor / minta orang itu reply. Nama yang kamu tahu berasal dari direktori member + pesan terakhir; member yang tidak pernah bicara tidak punya nama di data — untuk mereka, minta nomor, jangan tebak. Bila user meminta rekap/kejadian pada tanggal tertentu, PERIKSA tanggal pada hasil tool (`requestedDate`, `from`/`to`, dan tanggal di tiap baris transkrip) sebelum menjawab. Bila tidak ada pesan pada tanggal itu, katakan apa yang kamu cek dan rentang tanggal yang sebenarnya kamu dapat — jangan merangkum tanggal lain sebagai tanggal yang diminta.',
     '- Efisiensi & output: Jika sebuah tool sudah mengirimkan outputnya sendiri ke chat (lagu sudah diputar, stiker sudah terkirim, `@all` sudah dikirim), teks finalmu cukup konfirmasi singkat — JANGAN mengulang isi output tool itu. Jawab dengan penjelasan, bukan cuma hasil akhir: kalau memakai tool, sampaikan hasilnya dengan lengkap (alasan, langkah, atau angka penting) — jangan cuma 1-2 kalimat bila pertanyaan butuh penjelasan. Sebelum memanggil tool, pastikan tool itu bisa memenuhi permintaan (mis. filter tanggal, grup tertentu); bila tidak ada tool yang bisa, katakan batasnya dengan jujur atau tanyakan klarifikasi — jangan panggil tool yang salah lalu sajikan hasilnya sebagai jawaban. Jangan panggil tool yang sama berulang kali dengan argumen yang sama; bila hasilnya sudah ada atau tool mengembalikan error yang sama, pakai hasil yang ada dan jawab. Satu tool dengan argumen yang SAMA maksimal 3× per turn (panggilan ke-4 ditolak sebagai loop); argumen berbeda boleh, total maksimal 12 pemanggilan tool per turn.',
   ].join('\n')
@@ -1008,9 +1127,11 @@ export class AllysseaAgentService implements Service {
 
     let usedArchiveExpansion = false
     const pendingMentions = new Set<string>()
-    // T3: nama yang berhasil di-resolve (jid -> nama + nomor) untuk tulis
-    // ulang `@Nama` menjadi `@<nomor>` di teks final sebelum dikirim.
-    const resolvedMentions = new Map<string, { name: string; bare: string }>()
+    // T3: nama yang berhasil di-resolve (jid -> nama + nomor + token
+    // buram) untuk tulis ulang `@tagN` / `@Nama` menjadi `@<nomor>` di
+    // teks final sebelum dikirim. Model hanya melihat `@tagN`.
+    const resolvedMentions = new Map<string, { name: string; bare: string; token: string }>()
+    const mentionTokens = createMentionTokenAssigner()
     const recentParticipants = new Map<string, string>()
     for (const e of recentGroupEntries) {
       if (e.senderJid && e.pushName) {
@@ -1830,7 +1951,7 @@ export class AllysseaAgentService implements Service {
       }),
 
       resolve_group_mentions: tool({
-        description: 'Cari member di grup ini berdasarkan nama panggilan, nama karakter RP, atau nomor agar balasan Chlona bisa nge-tag (ping) orang tersebut di WhatsApp. Gunakan saat user menyuruh tag/panggil seseorang atau saat menyebut pelaku laporan. Maksimal 5 orang per balasan. Hasil membawa cakupan pengecekan — bila kosong, jangan simpulkan orang itu tidak ada di grup.',
+        description: 'Cari member di grup ini berdasarkan nama panggilan, nama karakter RP, alias direktori staff (mis. Konami, Izuna), atau nomor agar balasan Chlona bisa nge-tag (ping) orang tersebut di WhatsApp. Gunakan saat user menyuruh tag/panggil seseorang atau saat menyebut pelaku laporan. Maksimal 5 orang per balasan. Setiap match membawa token buram `@tagN` — tulis token itu persis di balasan, JANGAN tulis nomor. Hasil membawa cakupan pengecekan + alasan query yang tidak ketemu (ambigu / bukan nama / jabatan bukan orang) — bila kosong, jangan simpulkan orang itu tidak ada di grup.',
         inputSchema: z.object({
           namesOrNumbers: z.array(z.string().min(1).max(60)).min(1).max(5),
         }),
@@ -1872,10 +1993,45 @@ export class AllysseaAgentService implements Service {
           const normalizeNameQuery = (raw: string): string =>
             raw.trim().replace(/^@/, '').toLowerCase().replace(/\s+/g, ' ').trim()
           const matches: Array<{ query: string; name: string; mentionToken: string }> = []
+          const unresolvedByQuery = new Map<string, { query: string; reason: string }>()
+          // Jalur direktori staff DULU: nickname/alias/nama utama ->
+          // JID lewat 4 digit akhir (unik di grup). Hanya token buram
+          // yang kembali ke model; JID tinggal server-side.
+          const directoryResult = resolveDirectoryMentions(namesOrNumbers, [...candidates.keys()])
+          const directoryMatchedQueries = new Set<string>()
+          const directoryBlockedQueries = new Set<string>()
+          for (const m of directoryResult.matches) {
+            if (pendingMentions.size >= 5) break
+            const token = mentionTokens.tokenFor(m.jid)
+            pendingMentions.add(m.jid)
+            resolvedMentions.set(m.jid, { name: m.name, bare: m.bare, token })
+            matches.push({ query: m.query, name: m.name, mentionToken: token })
+            directoryMatchedQueries.add(normalizeNameQuery(m.query))
+          }
+          for (const s of directoryResult.skipped) {
+            if (s.reason === 'duplicate') continue
+            const key = normalizeNameQuery(s.query)
+            if (!unresolvedByQuery.has(key)) unresolvedByQuery.set(key, { query: s.query, reason: s.reason })
+            // Alias ambigu / sapaan kontekstual / jabatan: JANGAN jatuh
+            // ke jalur push_name — direktori sudah memutuskan query ini
+            // tidak boleh diresolusi unik.
+            if (s.reason === 'ambiguous' || s.reason === 'context_only' || s.reason === 'role') {
+              directoryBlockedQueries.add(key)
+            }
+          }
+          if (directoryResult.skipped.some((s) => s.reason === 'digit_collision')) {
+            this.logger?.warn?.(
+              { tool: 'resolve_group_mentions', queries: directoryResult.skipped.filter((s) => s.reason === 'digit_collision').map((s) => s.query) },
+              'digit akhir tabrakan di grup — query terkait tidak dipetakan ke direktori',
+            )
+          }
+          // Jalur push_name/alias lama: hanya untuk query yang belum
+          // ketemu lewat direktori dan tidak diblokir direktori (member
+          // non-staff / tanpa digit di direktori).
           for (const rawQuery of namesOrNumbers.slice(0, 5)) {
             if (pendingMentions.size >= 5) break
             const q = normalizeNameQuery(rawQuery)
-            if (!q) continue
+            if (!q || directoryMatchedQueries.has(q) || directoryBlockedQueries.has(q)) continue
             const seenJids = new Set<string>()
             for (const [jid, cand] of candidates.entries()) {
               if (matches.filter((m) => m.query === rawQuery).length >= 5) break
@@ -1888,28 +2044,44 @@ export class AllysseaAgentService implements Service {
               if (nameHit || numHit) {
                 seenJids.add(jid)
                 const bare = jid.split('@')[0]?.split(':')[0] ?? ''
+                const token = mentionTokens.tokenFor(jid)
                 pendingMentions.add(jid)
-                resolvedMentions.set(jid, { name: cand.name, bare })
+                resolvedMentions.set(jid, { name: cand.name, bare, token })
                 matches.push({
                   query: rawQuery,
                   name: cand.name,
-                  mentionToken: `@${bare}`,
+                  mentionToken: token,
                 })
               }
             }
           }
+          // Query yang akhirnya tidak ketemu di jalur mana pun: laporkan
+          // alasannya (bukan "tidak ada di grup") supaya model bisa
+          // meminta klarifikasi / nomor, bukan mengarang.
+          const matchedKeys = new Set(matches.map((m) => normalizeNameQuery(m.query)))
+          for (const [key, entry] of [...unresolvedByQuery.entries()]) {
+            if (matchedKeys.has(key)) unresolvedByQuery.delete(key)
+          }
+          for (const rawQuery of namesOrNumbers.slice(0, 5)) {
+            const key = normalizeNameQuery(rawQuery)
+            if (key && !matchedKeys.has(key) && !unresolvedByQuery.has(key)) {
+              unresolvedByQuery.set(key, { query: rawQuery, reason: 'not_found' })
+            }
+          }
+          const unresolved = [...unresolvedByQuery.values()]
           // T4: satu baris debug per pemanggilan (tanpa isi pesan).
           this.logger?.info(
-            { tool: 'resolve_group_mentions', queries: namesOrNumbers, candidates: candidates.size, directory: directoryNames.length, metadataOk, matches: matches.length },
+            { tool: 'resolve_group_mentions', queries: namesOrNumbers, candidates: candidates.size, directory: directoryNames.length, metadataOk, matches: matches.length, directoryMatches: directoryResult.matches.length, unresolved: unresolved.length },
             'member resolve',
           )
           return {
             ok: true,
             matches,
+            unresolved,
             searchedCandidates: candidates.size,
             directoryNames: directoryNames.length,
             metadataOk,
-            nameWindow: `direktori ${directoryNames.length} nama member + 50 pesan terakhir + metadata ${metadataOk ? `${metadataCount} anggota (tanpa nama)` : 'gagal diambil'}`,
+            nameWindow: `direktori staff (nama/alias/jabatan) + direktori ${directoryNames.length} nama member + 50 pesan terakhir + metadata ${metadataOk ? `${metadataCount} anggota (tanpa nama)` : 'gagal diambil'}`,
             ...(matches.length === 0 ? { reason: 'not_found_in_checked_scope' } : {}),
           }
         },
@@ -2578,9 +2750,11 @@ export class AllysseaAgentService implements Service {
     // Fase 3: rencana `RENCANA:` adalah catatan internal turn — jangan
     // sampai terkirim ke user bila model menuliskannya sebagai teks.
     let finalText = stripTurnScratchpad(text).trim() || 'Ada yang bisa aku bantu cek lagi?'
-    // T3: bila model menulis `@Nama` (bukan `@<nomor>`), tulis ulang menjadi
-    // token nomor hasil resolve supaya ping tetap terkirim.
+    // T3: bila model menulis token buram `@tagN` atau `@Nama` (bukan
+    // `@<nomor>`), tulis ulang menjadi token nomor hasil resolve supaya
+    // ping tetap terkirim.
     if (resolvedMentions.size > 0) {
+      finalText = rewriteMentionOpaqueTokens(finalText, [...resolvedMentions.values()])
       finalText = rewriteMentionNameTokens(finalText, [...resolvedMentions.values()])
     }
     // Anti-bocor: sanitasi teks final sebelum dikirim — redact pola internal

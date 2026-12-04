@@ -10,6 +10,10 @@
 // cocokkan digit akhir JID telepon lewat group_members; 4 digit HARUS
 // unik di grup itu, bila tabrakan jangan dipetakan + catat. JID tidak
 // pernah masuk hasil tool.
+// Nama/alias -> orang untuk tagging (resolveMentionTarget): kembalikan
+// 4 digit akhir bila unik; pemetaan digit -> JID terjadi di agent
+// service atas anggota grup itu, hasil tool hanya membawa token buram
+// @tagN — JID/nomor tidak pernah masuk konteks model.
 //
 // ATURAN KERAS (di kode, bukan hanya prompt):
 // 1. Istilah contextOnly (papa/mama/mom — sapaan kontekstual peran
@@ -100,6 +104,21 @@ export interface FailedLookup {
 
 export type LookupResult = PersonLookup | RoleLookup | NicknameLookup | FailedLookup
 
+export type MentionTargetStatus =
+  | 'unique'
+  | 'ambiguous'
+  | 'context_only'
+  | 'role'
+  | 'not_found'
+
+export interface MentionTargetResolution {
+  readonly status: MentionTargetStatus
+  /** 4 digit akhir — hanya bila status 'unique'. */
+  readonly digits?: string
+  /** Nama tampilan untuk hasil tool — hanya bila status 'unique'. */
+  readonly displayName?: string
+}
+
 export interface GroupMemberInput {
   readonly senderJid: string
   readonly pushName: string
@@ -133,7 +152,7 @@ export function normalizePersonQuery(raw: string): string {
   return raw.trim().toLowerCase().replace(/\s+/g, ' ')
 }
 
-function digitsOfJid(jid: string): string | null {
+export function phoneDigitsOfJid(jid: string): string | null {
   // Hanya JID telepon (@s.whatsapp.net) yang punya digit akhir nomor.
   // LID (@lid) adalah pengenal acak — digit akhirnya bukan nomor telepon.
   if (!jid.endsWith('@s.whatsapp.net')) return null
@@ -342,6 +361,68 @@ export class StaffDirectoryService {
     }
   }
 
+  /**
+   * Resolusi nama/alias/jabatan -> target mention (dipakai
+   * resolve_group_mentions). Mengembalikan 4 digit akhir bila query
+   * menunjuk SATU orang; bila tidak, status penolakan supaya tool bisa
+   * menjelaskan tanpa menebak. Aturan keras yang sama seperti lookup():
+   * contextOnly tidak pernah diresolusi, alias >1 orang tidak pernah
+   * unik, jabatan (role) bukan orang. TIDAK PERNAH mengembalikan
+   * JID/nomor — pemetaan digit -> JID terjadi di agent service atas
+   * daftar anggota grup itu.
+   */
+  resolveMentionTarget(query: string, groupName?: string): MentionTargetResolution {
+    const q = normalizePersonQuery(query)
+    if (!q) return { status: 'not_found' }
+    if (this.contextOnlyTerms.has(q)) return { status: 'context_only' }
+    const found = this.lookup(query, groupName)
+    if (found.found) {
+      if (found.kind === 'person') {
+        const person = this.people.find((p) => p.primaryName === found.primaryName)
+        if (person) return { status: 'unique', digits: person.digits, displayName: person.primaryName }
+        return { status: 'not_found' }
+      }
+      if (found.kind === 'nickname') {
+        const nick = this.nicknames.find(
+          (e) => normalizePersonQuery(e.nickname) === normalizePersonQuery(found.nickname)
+            && groupMatches(e.group, groupName),
+        )
+        if (nick) return { status: 'unique', digits: nick.digits, displayName: nick.nickname }
+        return { status: 'not_found' }
+      }
+      // kind 'role': jabatan menunjuk banyak orang — bukan target mention.
+      return { status: 'role' }
+    }
+    if (found.kind === 'ambiguous') return { status: 'ambiguous' }
+    if (found.kind === 'context_only') return { status: 'context_only' }
+    // Pencocokan persis gagal: coba substring longgar atas nama/alias
+    // staff (min 3 karakter). Tepat 1 orang -> unik, >1 -> ambigu,
+    // 0 -> coba substring nickname terkonfirmasi.
+    if (q.length >= 3) {
+      const loosePersons: StaffPerson[] = []
+      for (const p of this.people) {
+        const names = [p.primaryName, ...p.aliases]
+        if (names.some((n) => normalizePersonQuery(n).includes(q))) loosePersons.push(p)
+      }
+      const uniquePersons = [...new Set(loosePersons)]
+      if (uniquePersons.length === 1) {
+        const person = uniquePersons[0]!
+        return { status: 'unique', digits: person.digits, displayName: person.primaryName }
+      }
+      if (uniquePersons.length > 1) return { status: 'ambiguous' }
+      const looseNicks = this.nicknames.filter(
+        (e) => normalizePersonQuery(e.nickname).includes(q) && groupMatches(e.group, groupName),
+      )
+      const looseDigits = [...new Set(looseNicks.map((e) => e.digits))]
+      if (looseDigits.length === 1) {
+        const nick = looseNicks[0]!
+        return { status: 'unique', digits: nick.digits, displayName: nick.nickname }
+      }
+      if (looseDigits.length > 1) return { status: 'ambiguous' }
+    }
+    return { status: 'not_found' }
+  }
+
   private lookupRole(q: string): RoleLookup | FailedLookup | null {
     const canonical = ROLE_ALIASES[q]
     const exactRoles = new Set<string>()
@@ -417,7 +498,7 @@ export class StaffDirectoryService {
   ): ResolveGroupMembersResult {
     const digitCounts = new Map<string, number>()
     const digitsByIndex: (string | null)[] = members.map((m) => {
-      const d = digitsOfJid(m.senderJid)
+      const d = phoneDigitsOfJid(m.senderJid)
       if (d) digitCounts.set(d, (digitCounts.get(d) ?? 0) + 1)
       return d
     })
