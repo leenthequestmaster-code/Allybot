@@ -954,6 +954,49 @@ export class AllybotMemoryService implements Service {
     }
   }
 
+  /**
+   * D3 (integrasi direktori staff): sama seperti listDirectoryMembers,
+   * TAPI menyertakan sender_jid — INTERNAL ONLY. Dipakai agent service
+   * untuk memetakan JID -> nama utama staff / nickname terkonfirmasi
+   * lewat StaffDirectoryService, lalu JID DIBUANG sebelum hasil tool
+   * dikembalikan ke model. Metode ini TIDAK PERNAH dipanggil dari
+   * jalur yang mengembalikan hasil ke model/user. Read-only.
+   */
+  async listDirectoryMembersWithJids(
+    groupJid: string,
+    limit = 50,
+  ): Promise<{
+    total: number
+    members: readonly { senderJid: string; pushName: string; lastSeen: string | null }[]
+  }> {
+    if (!this.sql) return { total: 0, members: [] }
+    const capped = Math.min(Math.max(limit, 1), 200)
+    const countRows = await this.sql`
+      SELECT COUNT(*)::int AS total
+      FROM allybot_memory.group_members
+      WHERE group_jid = ${groupJid} AND is_member = TRUE
+    `
+    const total = Number(countRows[0]?.total ?? 0)
+    if (total === 0) return { total: 0, members: [] }
+    const rows = await this.sql`
+      SELECT sender_jid, push_name, last_seen_ms
+      FROM allybot_memory.group_members
+      WHERE group_jid = ${groupJid} AND is_member = TRUE
+      ORDER BY last_seen_ms DESC
+      LIMIT ${capped}
+    `
+    return {
+      total,
+      members: rows.map((r) => ({
+        senderJid: String(r.sender_jid),
+        pushName: String(r.push_name),
+        lastSeen: r.last_seen_ms == null || Number(r.last_seen_ms) <= 0
+          ? null
+          : new Date(Number(r.last_seen_ms)).toISOString(),
+      })),
+    }
+  }
+
   async searchGroupArchive(
     query: string,
     _allowedGroupJids?: readonly string[],
