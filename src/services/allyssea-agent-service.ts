@@ -21,6 +21,11 @@ import { isRateLimitError, noteRateLimit, parseRateLimitResetMs, RateLimitError,
 import { sanitizeAiOutput } from './output-sanitizer.js'
 import { formatZodErrorForLlm, getSlimInputSchema } from './wire-schema-slim.js'
 import type { AiTurn } from './ai-memory-service.js'
+import {
+  clampHistoryWindowHours,
+  HISTORY_DEFAULT_WINDOW_HOURS,
+  HISTORY_TOOL_MAX_ENTRIES,
+} from './chat-history-service.js'
 import type { ChatHistoryService } from './chat-history-service.js'
 import { classifyGroupTier, isAllowedAgentSlotKey, isSuspiciousMemoryText, normalizeArchiveTokens, type AllybotMemoryService } from './allybot-memory-service.js'
 import type { AllysseaRpBridgeService } from './allyssea-rp-bridge.js'
@@ -379,7 +384,10 @@ export function rewriteMentionOpaqueTokens(
 // getIdentityAliases saja. JID/nomor TIDAK PERNAH masuk hasil tool:
 // kutipan disensor lewat redactMentionTokensForModel (token target ->
 // @Nama, token lain -> @[tag], digit panjang -> [nomor]).
-export const MENTION_BUFFER_LIMIT = 400
+// Batas pindai who_mentioned: 5.000 entri ekor buffer — cukup menjangkau
+// 24 jam penuh di grup aktif (cap lama 400 hanya menjangkau hitungan
+// menit). Pemindaian memakai getMessagesSince (filter waktu server-side).
+export const MENTION_BUFFER_LIMIT = 5000
 export const MENTION_BUFFER_TTL_HOURS = 24
 export const WHO_MENTIONED_MAX_MATCHES = 20
 export const WHO_MENTIONED_SNIPPET_CHARS = 200
@@ -1151,7 +1159,7 @@ export const AGENT_TOOL_RECIPES: readonly string[] = [
   '"guidernya mana / siapa CST?" → D4 lookup_person "CST" (daftar 7 CST + catatan piket) atau D3 kind=members + saring peran CST.',
   '"coba lihat X" / "bagian Y juga" → D4 lookup_person nama/jabatan itu (dari pesan + jawaban sebelumnya).',
   '"tolong tag mereka" → resolve_group_mentions nama-nama dari jawaban sebelumnya.',
-  '"siapa yang nge-tag/mention X?" → D5 who_mentioned (target + since bila disebut); JANGAN read_group_history saja.',
+  '"siapa yang nge-tag/mention X?" → D5 who_mentioned (target + since bila disebut, jangkauan 24 jam); JANGAN read_group_history saja.',
 ]
 
 export function buildAgentToolRulesBlock(): string {
@@ -1167,7 +1175,7 @@ export function buildAgentToolRulesBlock(): string {
     '- Resep komposisi (D1=`search_cross_group_archive`, D2=`archive_aggregate`, D3=`list_directory`, D4=`lookup_person`, D5=`who_mentioned` — ikuti pola ini, jangan improvisasi tool):\n' +
       AGENT_TOOL_RECIPES.map((r, i) => `  ${i + 1}. ${r}`).join('\n'),
     '- Panggil member dengan nama utama; alias boleh disebut sebagai alias; Papa/Mama/mom bukan nama.',
-    '- Rekap grup INI: panggil `read_group_history` (limit 150–300) lalu rangkum dari transkrip itu; JANGAN panggil `search_cross_group_archive` untuk grup tempat kamu berada. Ingat: 50 pesan terakhir grup ini sudah ada di konteksmu; bila rapat baru saja selesai, rangkum langsung dari situ. Bila user menyebut tanggal/periode (mis. "tanggal 30", "kemarin", "30 Nov"), isi `date` dengan tanggal itu (dan `endDate` bila rentang beberapa hari) — JANGAN memanggil tanpa `date` lalu merangkum pesan terbaru sebagai tanggal yang diminta.',
+    '- Rekap grup INI: panggil `read_group_history` (jendela waktu: default 1 jam terakhir, `hours` hingga 24) lalu rangkum dari transkrip itu; JANGAN panggil `search_cross_group_archive` untuk grup tempat kamu berada. Ingat: 50 pesan terakhir grup ini sudah ada di konteksmu; bila rapat baru saja selesai, rangkum langsung dari situ. Bila user menyebut tanggal/periode (mis. "tanggal 30", "kemarin", "30 Nov"), isi `date` dengan tanggal itu (dan `endDate` bila rentang beberapa hari) — JANGAN memanggil tanpa `date` lalu merangkum pesan terbaru sebagai tanggal yang diminta.',
     '- Info dunia/lore/panduan Allyssea atau cek Sona/karakter: panggil `search_knowledge_vault` / tool Sona.',
     '- Lapor spam/toxic/pelanggaran UU OOC atau minta mute/warn: panggil `run_moderation_triage`.',
     '- Tag/ping member tertentu: panggil `resolve_group_mentions` dengan nama panggilan / nama karakter / alias direktori / nomor orangnya, lalu tulis token `@tagN` persis seperti hasil tool (maks 5 orang) — JANGAN tulis nomor. Bila hasil kosong, JANGAN jawab orang itu tidak ada di grup — sebutkan cakupan yang dicek (direktori staff + direktori nama member + 50 pesan terakhir + daftar anggota dari metadata tanpa nama) dan alasan di `unresolved` (ambigu → minta klarifikasi; bukan nama / jabatan → jelaskan), lalu minta nomornya atau suruh ia reply-mention orang itu. Jika Admin/Owner minta `@semua`/`@all`/tagall, panggil `tag_all_group_members`.',
@@ -1536,13 +1544,14 @@ export class AllysseaAgentService implements Service {
 
     const agentTools = {
       read_group_history: tool({
-        description: 'Baca riwayat obrolan grup ini — pesan terbaru, atau pesan pada tanggal/periode tertentu bila user menyebutnya (isi `date`, mis. "30 Nov" / "kemarin" / "2026-11-30"). Hasil memuat tanggal tiap pesan beserta rentang `from`/`to` — periksa tanggalnya sebelum merangkum.',
+        description: 'Baca riwayat obrolan grup ini dalam jendela WAKTU — default 1 jam terakhir, `hours` hingga 24 — atau pesan pada tanggal/periode tertentu bila user menyebutnya (isi `date`, mis. "30 Nov" / "kemarin" / "2026-11-30"). Hasil memuat tanggal tiap pesan beserta rentang `from`/`to` dan amplop cakupan (`windowHours`, `scanned`, `partial`) — periksa tanggalnya sebelum merangkum.',
         inputSchema: z.object({
-          limit: z.number().int().min(10).max(800).default(150),
-          date: z.string().min(2).max(40).optional().describe('Tanggal yang diminta bila user menyebut tanggal/periode tertentu, mis. "30 Nov", "kemarin", "2026-11-30", "tanggal 30". Kosongkan untuk pesan terbaru.'),
+          limit: z.number().int().min(10).max(500).default(150),
+          hours: z.number().min(1).max(24).default(1).describe('Jendela waktu dalam jam (1-24) bila tanpa `date`: 1 = 1 jam terakhir. Diabaikan bila `date` diisi.'),
+          date: z.string().min(2).max(40).optional().describe('Tanggal yang diminta bila user menyebut tanggal/periode tertentu, mis. "30 Nov", "kemarin", "2026-11-30", "tanggal 30". Kosongkan untuk jendela waktu terbaru.'),
           endDate: z.string().min(2).max(40).optional().describe('Akhir rentang (inklusif) bila user meminta beberapa hari, mis. "2 Des". Kosongkan bila hanya satu hari.'),
         }),
-        execute: async ({ limit, date, endDate }) => {
+        execute: async ({ limit, hours, date, endDate }) => {
           toolsCalled.push('read_group_history')
           if (!isGroup) return { available: false, reason: 'Bukan ruang grup.' }
           if (limit > 120) usedArchiveExpansion = true
@@ -1600,31 +1609,58 @@ export class AllysseaAgentService implements Service {
             }
           }
 
-          if (ltmMemory?.isEnabled && limit > 120) {
-            const rows = await ltmMemory.getArchiveMessages(input.message.remoteJid, limit)
-            if (rows.length > 0) {
-              const lines = rows.map((r) => formatChatLine(r.timestampMs, r.pushName, r.senderJid, r.text))
-              const { from, to } = rangeOf(rows)
-              this.logger?.info({ tool: 'read_group_history', source: 'postgres_archive', limit, hits: rows.length, from, to }, 'archive search')
-              return {
-                source: 'postgres_archive',
-                count: rows.length,
-                from,
-                to,
-                transcript: applyTurnToolBudget(sanitizeUntrustedTranscript(lines, archiveBudgetChars), 'read_group_history'),
-              }
+          // Tanpa tanggal: jendela WAKTU dari buffer rolling (Redis 24 jam).
+          // `limit` di jalur ini tidak berlaku — yang mengendalikan adalah
+          // `hours` (default 1, maks 24, dijepit server-side) + katup
+          // 500 entri. Jalur D1 arsip (`date`) di atas TIDAK berubah.
+          const windowHours = clampHistoryWindowHours(hours ?? HISTORY_DEFAULT_WINDOW_HOURS)
+          const nowMs = Date.now()
+          const sinceMs = nowMs - windowHours * 60 * 60 * 1000
+          const win = chatHistory
+            ? await chatHistory.getMessagesSince(input.message.remoteJid, sinceMs, {
+                maxReturn: HISTORY_TOOL_MAX_ENTRIES,
+                scanLimit: HISTORY_TOOL_MAX_ENTRIES,
+                nowMs,
+              })
+            : null
+          let entries: readonly { timestamp: number; pushName: string; senderJid: string; text: string }[] =
+            win?.entries ?? []
+          let source: 'redis_rolling' | 'postgres_archive' = 'redis_rolling'
+          let scanned = win?.scanned ?? 0
+          let partial = win?.partial ?? false
+          // Fallback arsip PG bila buffer rolling kosong (mis. Redis baru
+          // pulih): tetap disaring ke jendela yang sama, bukan pesan terbaru
+          // tanpa batas waktu.
+          if (entries.length === 0 && ltmMemory?.isEnabled) {
+            const rows = await ltmMemory.getArchiveMessages(input.message.remoteJid, HISTORY_TOOL_MAX_ENTRIES, nowMs)
+            const inWindow = rows.filter((r) => r.timestampMs >= sinceMs)
+            if (inWindow.length > 0) {
+              entries = inWindow
+                .slice(-HISTORY_TOOL_MAX_ENTRIES)
+                .map((r) => ({ timestamp: r.timestampMs, pushName: r.pushName, senderJid: r.senderJid, text: r.text }))
+              source = 'postgres_archive'
+              scanned = rows.length
+              partial =
+                rows.length >= HISTORY_TOOL_MAX_ENTRIES &&
+                rows[rows.length - 1]!.timestampMs >= sinceMs
             }
           }
-
-          const entries = chatHistory ? await chatHistory.getRecentMessages(input.message.remoteJid, limit) : []
           const lines = entries.map((e) => formatChatLine(e.timestamp, e.pushName, e.senderJid, e.text))
           const { from, to } = rangeOf(entries.map((e) => ({ timestampMs: e.timestamp })))
-          this.logger?.info({ tool: 'read_group_history', source: 'redis_rolling', limit, hits: entries.length, from, to }, 'archive search')
+          this.logger?.info(
+            { tool: 'read_group_history', source, windowHours, limit: HISTORY_TOOL_MAX_ENTRIES, hits: entries.length, scanned, from, to, partial },
+            'archive search',
+          )
           return {
-            source: 'redis_rolling',
+            source,
             count: entries.length,
+            scanned,
+            windowHours,
+            windowFrom: new Date(sinceMs).toISOString(),
+            windowTo: new Date(nowMs).toISOString(),
             from,
             to,
+            partial,
             transcript: applyTurnToolBudget(sanitizeUntrustedTranscript(lines, archiveBudgetChars), 'read_group_history'),
           }
         },
@@ -2237,7 +2273,7 @@ export class AllysseaAgentService implements Service {
       // kode, lihat forceMentionTool) supaya model tidak menjawab dari
       // read_group_history / transkrip 50 pesan.
       who_mentioned: tool({
-        description: 'Cari SIAPA yang me-mention (nge-tag) seseorang di grup INI dari buffer pesan live (maks 400 pesan / 24 jam terakhir). Dipakai untuk pertanyaan "siapa yang nge-tag/mention X?" — BUKAN untuk men-tag orang (itu resolve_group_mentions). `target` nama/alias orangnya, "aku" berarti pengirim pesan ini; `since` awal rentang bila user menyebut waktu ("hari ini", "kemarin", "4 Des"). Hasil membawa amplop bukti (from/to, scanned, totalMatches, coverage) — bila coverage out_of_window, katakan jujur mention yang dicari di luar jangkauan, JANGAN jawab "tidak ada". Kutipan sudah disensor (token target jadi @Nama, token lain @[tag]); nomor/JID tidak pernah tampil.',
+        description: 'Cari SIAPA yang me-mention (nge-tag) seseorang di grup INI dari buffer pesan live 24 jam terakhir (maks 5000 pesan dipindai). Dipakai untuk pertanyaan "siapa yang nge-tag/mention X?" — BUKAN untuk men-tag orang (itu resolve_group_mentions). `target` nama/alias orangnya, "aku" berarti pengirim pesan ini; `since` awal rentang bila user menyebut waktu ("hari ini", "kemarin", "4 Des"). Hasil membawa amplop bukti (from/to, scanned, totalMatches, coverage) — bila coverage out_of_window, katakan jujur mention yang dicari di luar jangkauan, JANGAN jawab "tidak ada". Kutipan sudah disensor (token target jadi @Nama, token lain @[tag]); nomor/JID tidak pernah tampil.',
         inputSchema: z.object({
           target: z.string().min(1).max(80).describe('Nama, alias, atau nickname orang yang di-tag (mis. "Vallen", "Konami"). "aku" berarti pengirim pesan ini.'),
           since: z.string().min(2).max(40).optional().describe('Awal rentang yang ditanya bila user menyebut waktu (mis. "hari ini", "kemarin", "4 Des"). Kosongkan bila tidak disebut.'),
@@ -2278,31 +2314,48 @@ export class AllysseaAgentService implements Service {
               // metadata gagal: kandidat tinggal direktori + transkrip
             }
           }
-          // Jendela buffer live dulu — semua jalur kembali (termasuk
-          // target gagal diresolusi) membawa amplop cakupan ini.
-          const entries = chatHistory ? await chatHistory.getRecentMessages(input.message.remoteJid, MENTION_BUFFER_LIMIT) : []
-          const sortedTimestamps = entries.map((e) => e.timestamp).sort((a, b) => a - b)
-          const windowFromMs = sortedTimestamps.length > 0 ? sortedTimestamps[0]! : null
-          const windowToMs = sortedTimestamps.length > 0 ? sortedTimestamps[sortedTimestamps.length - 1]! : null
-          const window = {
-            from: windowFromMs === null ? null : new Date(windowFromMs).toISOString(),
-            to: windowToMs === null ? null : new Date(windowToMs).toISOString(),
-            scanned: entries.length,
-            bufferLimit: MENTION_BUFFER_LIMIT,
-            bufferTtlHours: MENTION_BUFFER_TTL_HOURS,
-            partial: entries.length >= MENTION_BUFFER_LIMIT,
-            metadataOk,
-            metadataCount,
-          }
+          // `since` dulu: awal rentang yang diminta (bila disebut), lalu
+          // pindai berbasis WAKTU — buffer hanya menjangkau 24 jam, jadi
+          // awal jendela dijepit ke 24 jam terakhir; cakupan tetap dinilai
+          // terhadap `since` yang diminta (bukan yang dijepit).
           let requestedSinceMs: number | null = null
           let requestedSinceLabel: string | null = null
           if (since?.trim()) {
             const parsed = parseRecapDateRange(since)
             if (!parsed) {
-              return { ok: false, error: `Waktu "${since}" tidak dapat dipahami. Minta user menyebut waktu dengan jelas (mis. "hari ini", "kemarin", atau "4 Des").`, target, ...window, totalMatches: 0, coverage: 'invalid_since' as const }
+              return { ok: false, error: `Waktu "${since}" tidak dapat dipahami. Minta user menyebut waktu dengan jelas (mis. "hari ini", "kemarin", atau "4 Des").`, target, scanned: 0, totalMatches: 0, coverage: 'invalid_since' as const }
             }
             requestedSinceMs = parsed.startMs
             requestedSinceLabel = parsed.label
+          }
+          const mentionNowMs = Date.now()
+          const windowStartMs =
+            requestedSinceMs === null
+              ? mentionNowMs - MENTION_BUFFER_TTL_HOURS * 60 * 60 * 1000
+              : Math.max(requestedSinceMs, mentionNowMs - MENTION_BUFFER_TTL_HOURS * 60 * 60 * 1000)
+          // Jendela buffer live — semua jalur kembali (termasuk target gagal
+          // diresolusi) membawa amplop cakupan ini. `from`/`to` adalah
+          // jangkauan buffer yang dipindai (untuk penilaian cakupan), bukan
+          // rentang match.
+          const mentionWin = chatHistory
+            ? await chatHistory.getMessagesSince(input.message.remoteJid, windowStartMs, {
+                maxReturn: MENTION_BUFFER_LIMIT,
+                scanLimit: MENTION_BUFFER_LIMIT,
+                nowMs: mentionNowMs,
+              })
+            : null
+          const entries = mentionWin?.entries ?? []
+          const bufferFromMs = mentionWin?.bufferFromMs ?? null
+          const bufferToMs = mentionWin?.bufferToMs ?? null
+          const window = {
+            from: bufferFromMs === null ? null : new Date(bufferFromMs).toISOString(),
+            to: bufferToMs === null ? null : new Date(bufferToMs).toISOString(),
+            scanned: mentionWin?.scanned ?? 0,
+            bufferLimit: MENTION_BUFFER_LIMIT,
+            bufferTtlHours: MENTION_BUFFER_TTL_HOURS,
+            partial: mentionWin?.partial ?? false,
+            metadataOk,
+            metadataCount,
           }
           const resolved = resolveWhoMentionedTarget({
             query: target,
@@ -2317,7 +2370,7 @@ export class AllysseaAgentService implements Service {
               ok: false,
               target,
               targetStatus: resolved.status,
-              coverage: assessMentionCoverage(entries.length, windowFromMs, requestedSinceMs),
+              coverage: assessMentionCoverage(mentionWin?.scanned ?? 0, bufferFromMs, requestedSinceMs),
               ...(requestedSinceLabel ? { requestedSince: requestedSinceLabel } : {}),
               ...window,
               totalMatches: 0,
@@ -2332,7 +2385,7 @@ export class AllysseaAgentService implements Service {
             }
             return entry.pushName
           })
-          const coverage = assessMentionCoverage(scan.scanned, scan.fromMs, requestedSinceMs)
+          const coverage = assessMentionCoverage(mentionWin?.scanned ?? 0, bufferFromMs, requestedSinceMs)
           const matches = scan.matches.map((m) => ({
             sender: m.senderName,
             timeWib: m.timeWib,
