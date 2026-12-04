@@ -20,7 +20,7 @@ export interface ChatHistoryServiceOptions {
   readonly ttlSeconds?: number
 }
 
-const DEFAULT_MAX_ITEMS = 400
+const DEFAULT_MAX_ITEMS = 10_000
 const DEFAULT_TTL_SECONDS = 86_400 // 24 hours
 
 export class ChatHistoryService implements Service {

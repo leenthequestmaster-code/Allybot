@@ -20,7 +20,7 @@ import {
 } from '../dist/services/allyssea-agent-service.js'
 import { AllybotMemoryService, classifyGroupTier, classifySlotCategory, hashMemoryKey } from '../dist/services/allybot-memory-service.js'
 
-test('Phase 1 STM upgrades: AiMemoryService defaults to 60 turns / 24h & ChatHistoryService keeps 400 items + messageId', async () => {
+test('Phase 1 STM upgrades: AiMemoryService defaults to 60 turns / 24h & ChatHistoryService keeps 10000 items + messageId', async () => {
   const mem = new AiMemoryService()
   for (let i = 1; i <= 35; i++) {
     await mem.appendExchange('1203630001@g.us', '628111@s.whatsapp.net', `u${i}`, `a${i}`)
@@ -30,7 +30,7 @@ test('Phase 1 STM upgrades: AiMemoryService defaults to 60 turns / 24h & ChatHis
   assert.equal(turns[0].content, 'u6')
 
   const ch = new ChatHistoryService()
-  for (let i = 1; i <= 420; i++) {
+  for (let i = 1; i <= 10_020; i++) {
     await ch.recordMessage({
       id: `MSG-${i}`,
       remoteJid: '1203630001@g.us',
@@ -42,11 +42,36 @@ test('Phase 1 STM upgrades: AiMemoryService defaults to 60 turns / 24h & ChatHis
       fromMe: false,
     })
   }
-  const recent = await ch.getRecentMessages('1203630001@g.us', 400)
-  assert.equal(recent.length, 400)
+  const recent = await ch.getRecentMessages('1203630001@g.us', 10_000)
+  assert.equal(recent.length, 10_000)
   assert.equal(recent[0].messageId, 'MSG-21')
-  assert.equal(recent[399].messageId, 'MSG-420')
-  assert.equal(recent[399].quotedMessageId, 'MSG-419')
+  assert.equal(recent[9_999].messageId, 'MSG-10020')
+  assert.equal(recent[9_999].quotedMessageId, 'MSG-10019')
+})
+
+test('ChatHistoryService defaults: cap 10.000 entri/grup + TTL 24 jam diteruskan ke Redis', async () => {
+  const calls = []
+  const fakeRedis = {
+    isEnabled: true,
+    enqueueBounded: async (key, _item, maxItems, ttlSeconds) => {
+      calls.push({ key, maxItems, ttlSeconds })
+      return { ok: true }
+    },
+  }
+  const ch = new ChatHistoryService(undefined, { redis: fakeRedis })
+  await ch.recordMessage({
+    id: 'MSG-T1',
+    remoteJid: '1203630002@g.us',
+    senderJid: '6280000000001@s.whatsapp.net',
+    pushName: 'Member Biasa',
+    text: 'halo',
+    timestamp: 1_700_000_000_000,
+    fromMe: false,
+  })
+  assert.equal(calls.length, 1)
+  assert.equal(calls[0].key, 'chat:history:1203630002@g.us')
+  assert.equal(calls[0].maxItems, 10_000)
+  assert.equal(calls[0].ttlSeconds, 86_400)
 })
 
 test('ChlonaWakeGate distinguishes addressed-to-bot vs talking-about-bot in groups', () => {

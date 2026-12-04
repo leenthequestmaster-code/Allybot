@@ -199,6 +199,21 @@ test('D5 pindai: urutan kronologis dipertahankan walau buffer acak; 21 match -> 
   assert.match(scan.matches[0].timeWib, /20\.00/)
 })
 
+test('D5 pindai: buffer besar (5.000 entri sintetis) terpindai penuh, match di ujung buffer ketemu', () => {
+  // Cap buffer naik 400 -> 10.000: pemindaian harus tetap mencakup seluruh
+  // buffer, bukan hanya 400 entri pertama. Data sintetis (konvensi file ini).
+  const digits = new Set(['6280000002392'])
+  const many = Array.from({ length: 5000 }, (_, i) =>
+    entry(i, OTHER_JID, 'Member Biasa', i === 4999 ? 'terakhir @6280000002392' : `pesan ${i}`),
+  )
+  const scan = scanBufferForMentions(many, digits, resolveName)
+  assert.equal(scan.scanned, 5000)
+  assert.equal(scan.totalMatches, 1)
+  assert.equal(scan.matches.length, 1)
+  assert.equal(scan.matches[0].senderName, 'Member Biasa')
+  assert.match(scan.matches[0].text, /terakhir @6280000002392/)
+})
+
 test('D5 cakupan: kosong -> empty; sejak sebelum jendela -> out_of_window; di dalam -> in_window', () => {
   assert.equal(assessMentionCoverage(0, null, null), 'empty')
   assert.equal(assessMentionCoverage(100, T0, T0 - 24 * 60 * 60_000), 'out_of_window')
