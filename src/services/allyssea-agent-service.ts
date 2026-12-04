@@ -1159,7 +1159,7 @@ export const AGENT_TOOL_RECIPES: readonly string[] = [
   '"guidernya mana / siapa CST?" → D4 lookup_person "CST" (daftar 7 CST + catatan piket) atau D3 kind=members + saring peran CST.',
   '"coba lihat X" / "bagian Y juga" → D4 lookup_person nama/jabatan itu (dari pesan + jawaban sebelumnya).',
   '"tolong tag mereka" → resolve_group_mentions nama-nama dari jawaban sebelumnya.',
-  '"siapa yang nge-tag/mention X?" → D5 who_mentioned (target + since bila disebut); JANGAN read_group_history saja.',
+  '"siapa yang nge-tag/mention X?" → D5 who_mentioned (target + since bila disebut, jangkauan 24 jam); JANGAN read_group_history saja.',
 ]
 
 export function buildAgentToolRulesBlock(): string {
@@ -1175,7 +1175,7 @@ export function buildAgentToolRulesBlock(): string {
     '- Resep komposisi (D1=`search_cross_group_archive`, D2=`archive_aggregate`, D3=`list_directory`, D4=`lookup_person`, D5=`who_mentioned` — ikuti pola ini, jangan improvisasi tool):\n' +
       AGENT_TOOL_RECIPES.map((r, i) => `  ${i + 1}. ${r}`).join('\n'),
     '- Panggil member dengan nama utama; alias boleh disebut sebagai alias; Papa/Mama/mom bukan nama.',
-    '- Rekap grup INI: panggil `read_group_history` (limit 150–300) lalu rangkum dari transkrip itu; JANGAN panggil `search_cross_group_archive` untuk grup tempat kamu berada. Ingat: 50 pesan terakhir grup ini sudah ada di konteksmu; bila rapat baru saja selesai, rangkum langsung dari situ. Bila user menyebut tanggal/periode (mis. "tanggal 30", "kemarin", "30 Nov"), isi `date` dengan tanggal itu (dan `endDate` bila rentang beberapa hari) — JANGAN memanggil tanpa `date` lalu merangkum pesan terbaru sebagai tanggal yang diminta.',
+    '- Rekap grup INI: panggil `read_group_history` (jendela waktu: default 1 jam terakhir, `hours` hingga 24) lalu rangkum dari transkrip itu; JANGAN panggil `search_cross_group_archive` untuk grup tempat kamu berada. Ingat: 50 pesan terakhir grup ini sudah ada di konteksmu; bila rapat baru saja selesai, rangkum langsung dari situ. Bila user menyebut tanggal/periode (mis. "tanggal 30", "kemarin", "30 Nov"), isi `date` dengan tanggal itu (dan `endDate` bila rentang beberapa hari) — JANGAN memanggil tanpa `date` lalu merangkum pesan terbaru sebagai tanggal yang diminta.',
     '- Info dunia/lore/panduan Allyssea atau cek Sona/karakter: panggil `search_knowledge_vault` / tool Sona.',
     '- Lapor spam/toxic/pelanggaran UU OOC atau minta mute/warn: panggil `run_moderation_triage`.',
     '- Tag/ping member tertentu: panggil `resolve_group_mentions` dengan nama panggilan / nama karakter / alias direktori / nomor orangnya, lalu tulis token `@tagN` persis seperti hasil tool (maks 5 orang) — JANGAN tulis nomor. Bila hasil kosong, JANGAN jawab orang itu tidak ada di grup — sebutkan cakupan yang dicek (direktori staff + direktori nama member + 50 pesan terakhir + daftar anggota dari metadata tanpa nama) dan alasan di `unresolved` (ambigu → minta klarifikasi; bukan nama / jabatan → jelaskan), lalu minta nomornya atau suruh ia reply-mention orang itu. Jika Admin/Owner minta `@semua`/`@all`/tagall, panggil `tag_all_group_members`.',
