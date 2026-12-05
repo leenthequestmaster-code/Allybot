@@ -87,10 +87,10 @@ test('R-J2-01: parseAdditionalOwnerJids parses the env allowlist', () => {
 })
 
 test('R-J2-01: loadConfig accepts a valid allowlist and rejects a malformed one', () => {
-  const ok = loadConfig({ BOT_ADDITIONAL_OWNER_JIDS: '628120000002@s.whatsapp.net,100000000000003@lid' })
+  const ok = loadConfig({ BOT_ADDITIONAL_OWNER_JIDS: '628120000002@s.whatsapp.net,100000000000003@lid', SUGGEST_SECRET: 'test-suggestion-secret-key', MENFESS_SECRET: 'test-menfess-secret-key' })
   assert.equal(ok.BOT_ADDITIONAL_OWNER_JIDS, '628120000002@s.whatsapp.net,100000000000003@lid')
   assert.throws(
-    () => loadConfig({ BOT_ADDITIONAL_OWNER_JIDS: 'not-an-identity' }),
+    () => loadConfig({ BOT_ADDITIONAL_OWNER_JIDS: 'not-an-identity', SUGGEST_SECRET: 'test-suggestion-secret-key', MENFESS_SECRET: 'test-menfess-secret-key' }),
     /BOT_ADDITIONAL_OWNER_JIDS/,
   )
 })
