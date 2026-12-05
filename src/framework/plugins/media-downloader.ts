@@ -4,13 +4,24 @@ import {
   MEDIA_COMMAND_COOLDOWN_MS,
   defaultDownloadYouTubeMedia,
 } from './media-common.js'
-import { resolveTikWm, resolveMedia, fetchMediaBuffer, extractMediaUrl } from '../../services/multidl.js'
+import { resolveTikWm as defaultResolveTikWm, resolveMedia, fetchMediaBuffer as defaultFetchMediaBuffer, extractMediaUrl } from '../../services/multidl.js'
 
 export type YouTubeDownloaderFn = (url: string, kind: 'audio' | 'video') => Promise<{ data: Uint8Array; mimeType: string; fileName: string; kind: 'audio' | 'video' }>
+
+export interface TikTokMediaDeps {
+  readonly resolveTikWm: typeof defaultResolveTikWm
+  readonly fetchMediaBuffer: typeof defaultFetchMediaBuffer
+}
+
+const defaultTikTokMediaDeps: TikTokMediaDeps = {
+  resolveTikWm: defaultResolveTikWm,
+  fetchMediaBuffer: defaultFetchMediaBuffer,
+}
 
 export function registerMediaDownloaderCommands(
   context: PluginContext,
   ytDownloader: YouTubeDownloaderFn = defaultDownloadYouTubeMedia,
+  tikDeps: TikTokMediaDeps = defaultTikTokMediaDeps,
 ): void {
       context.commands.register({
         name: 'ytmp3',
@@ -120,8 +131,20 @@ export function registerMediaDownloaderCommands(
             await commandContext.reply(`Format: ${commandContext.prefix}yt2 [mp3|mp4] <url youtube>\nContoh:\n• ${commandContext.prefix}yt2 https://youtu.be/dQw4w9WgXcQ (video)\n• ${commandContext.prefix}yt2 mp3 https://youtu.be/dQw4w9WgXcQ (audio)`)
             return
           }
-          await commandContext.react('⏳')
+          const quotaService = Boolean(commandContext.services?.has?.('quota'))
+            ? commandContext.services.get<QuotaService>('quota')
+            : undefined
+          const senderJid = commandContext.message.senderJid ?? commandContext.message.remoteJid
+          // Capability check before reserving: a transport without sendMedia
+          // must never leak a reservation (cf. R-J1-02 family).
           if (!commandContext.whatsapp.sendMedia) return
+          const reservation = quotaService?.reserveQuota(senderJid, 'downloader')
+          if (reservation && !reservation.ok) {
+            await commandContext.reply(`Limit harian download kamu sudah habis (0/${reservation.limit}). Donasi seikhlasnya via !donasi untuk menaikkan limit hingga 50x/hari seumur hidup!`)
+            return
+          }
+
+          await commandContext.react('⏳')
           try {
             const result = await ytDownloader(url, kind)
             await commandContext.whatsapp.sendMedia(commandContext.message.remoteJid, {
@@ -130,7 +153,9 @@ export function registerMediaDownloaderCommands(
               mimeType: result.mimeType,
               fileName: kind === 'audio' ? 'audio.mp3' : 'video.mp4',
             })
+            quotaService?.commitQuota(senderJid, 'downloader')
           } catch (error) {
+            quotaService?.refundQuota(senderJid, 'downloader')
             commandContext.logger.warn({ errorName: error instanceof Error ? error.name : 'UnknownError' }, 'yt2 download failed')
             await commandContext.reply(`Waduh, ${kind === 'audio' ? 'audio' : 'video'}-nya gagal diambil nih. Coba link yang lain ya~ 🙏`)
           }
@@ -168,13 +193,13 @@ export function registerMediaDownloaderCommands(
           await commandContext.react('⏳')
 
           try {
-            const info = await resolveTikWm(targetUrl)
+            const info = await tikDeps.resolveTikWm(targetUrl)
             if (!info || !info.playUrl) {
               await commandContext.reply('Waduh, video TikTok ini nggak bisa diambil nih. Pastikan linknya publik ya~ 🙏')
               return
             }
 
-            const buf = await fetchMediaBuffer(info.playUrl, 25 * 1024 * 1024)
+            const buf = await tikDeps.fetchMediaBuffer(info.playUrl, 25 * 1024 * 1024)
             if (!buf) {
               await commandContext.reply('Waduh, ukuran video TikTok terlalu besar (maksimal 25 MB) atau gagal diunduh ya~ 🙏')
               return
@@ -217,18 +242,31 @@ export function registerMediaDownloaderCommands(
             return
           }
 
+          const quotaService = Boolean(commandContext.services?.has?.('quota'))
+            ? commandContext.services.get<QuotaService>('quota')
+            : undefined
+          const senderJid = commandContext.message.senderJid ?? commandContext.message.remoteJid
+          // Capability check before reserving (see yt2 above).
           if (!commandContext.whatsapp.sendMedia) return
+          const reservation = quotaService?.reserveQuota(senderJid, 'downloader')
+          if (reservation && !reservation.ok) {
+            await commandContext.reply(`Limit harian download kamu sudah habis (0/${reservation.limit}). Donasi seikhlasnya via !donasi untuk menaikkan limit hingga 50x/hari seumur hidup!`)
+            return
+          }
+
           await commandContext.react('⏳')
 
           try {
-            const info = await resolveTikWm(targetUrl)
+            const info = await tikDeps.resolveTikWm(targetUrl)
             if (!info || !info.musicUrl) {
+              quotaService?.refundQuota(senderJid, 'downloader')
               await commandContext.reply('Waduh, audio TikTok ini nggak tersedia atau linknya tidak valid ya~ 🙏')
               return
             }
 
-            const buf = await fetchMediaBuffer(info.musicUrl, 10 * 1024 * 1024)
+            const buf = await tikDeps.fetchMediaBuffer(info.musicUrl, 10 * 1024 * 1024)
             if (!buf) {
+              quotaService?.refundQuota(senderJid, 'downloader')
               await commandContext.reply('Waduh, audio TikTok gagal diunduh atau ukurannya terlalu besar ya~ 🙏')
               return
             }
@@ -239,7 +277,9 @@ export function registerMediaDownloaderCommands(
               mimeType: 'audio/mp4',
               fileName: `${info.id || 'tiktok_audio'}.mp3`,
             })
+            quotaService?.commitQuota(senderJid, 'downloader')
           } catch (error) {
+            quotaService?.refundQuota(senderJid, 'downloader')
             commandContext.logger.warn({ error }, 'tiktok audio download failed')
             await commandContext.reply('Waduh, gagal ngambil audio TikTok nih. Coba sebentar lagi ya~ 🙏')
           }
