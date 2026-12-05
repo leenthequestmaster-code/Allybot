@@ -90,7 +90,6 @@ const SERVICE_NAMES = [
   'arcade',
   'reminder',
   'note',
-  'aegis-queue',
   'menfess',
   'video',
 ]
