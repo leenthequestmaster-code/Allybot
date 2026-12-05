@@ -1039,7 +1039,11 @@ export class AgentToolUsageTracker {
 
 // Scratchpad rencana per turn: model menulis satu baris `RENCANA: ...`
 // di langkah pertama; diekstrak (maks ~200 karakter) dan dibawa sebagai
-// pesan sistem ke langkah berikut; dibuang setelah turn selesai.
+// instruksi langkah berikut; dibuang setelah turn selesai.
+// Rencana TIDAK PERNAH jadi pesan `role: 'system'` di `messages`:
+// AI SDK v7 menolak pesan sistem di tengah percakapan
+// (InvalidPromptError, standardizePrompt) dan turn mati dengan jawaban
+// kosong — insiden 5 Des 2026 06:40–06:41 WIB (3 turn, 0 token).
 export function extractTurnScratchpad(text: string): string | null {
   const match = text.match(/^\s*RENCANA:\s*(.+?)\s*$/im)
   if (!match?.[1]) return null
@@ -1065,19 +1069,24 @@ export class TurnScratchpad {
     return this.plan
   }
 
-  // Terima teks langkah-langkah sejauh ini + messages saat ini.
-  // Mengembalikan messages dengan pesan rencana ditambahkan (sekali saja),
-  // atau array yang SAMA (referensi identik) bila belum ada rencana /
-  // rencana sudah disuntik — pemanggil memakai perbandingan referensi
-  // untuk tahu apakah ada yang berubah.
-  apply(stepTexts: readonly string[], messages: readonly ModelMessage[]): readonly ModelMessage[] {
-    if (this.injected) return messages
+  // Catat rencana dari teks langkah-langkah sejauh ini (sekali saja).
+  // Mengembalikan true bila ada rencana baru yang siap dipakai sebagai
+  // instruksi langkah berikut, false bila belum ada rencana / sudah dicatat.
+  capture(stepTexts: readonly string[]): boolean {
+    if (this.injected) return false
     if (this.plan === null) {
       this.plan = extractTurnScratchpad(stepTexts.join('\n'))
-      if (this.plan === null) return messages
+      if (this.plan === null) return false
     }
     this.injected = true
-    return [...messages, { role: 'system', content: `[RENCANA TURN INI: ${this.plan}]` }]
+    return true
+  }
+
+  // Teks instruksi langkah berikut: system prompt + rencana. Dipakai
+  // prepareStep sebagai `{ system }` — jalur yang didukung AI SDK v7
+  // (stepInstructions), bukan pesan di `messages`.
+  planInstructions(systemPrompt: string): string {
+    return this.plan === null ? systemPrompt : `${systemPrompt}\n[RENCANA TURN INI: ${this.plan}]`
   }
 }
 
@@ -1171,7 +1180,7 @@ export function buildAgentToolRulesBlock(): string {
     '- Periksa amplop bukti hasil `search_cross_group_archive` (`dateFilterApplied`, `requestedDate`, `from`/`to`, `totalCount`, `partial`) SEBELUM menjawab. Bila user menyebut tanggal DAN grup lain, WAJIB isi `groupName` DAN `date` (dan `endDate` bila rentang, `sender` bila menyebut seseorang) — JANGAN panggil tanpa `date` lalu merangkum pesan terbaru sebagai tanggal yang diminta. Bila `dateFilterApplied: false` padahal user minta tanggal, katakan kamu tidak bisa memfilter tanggal itu dan tanyakan klarifikasi — JANGAN menyajikan pesan tanggal lain sebagai tanggal yang diminta. Bila `totalCount: 0` pada tanggal diminta, jawab jujur "tidak ada pesan di tanggal itu". Bila `partial: true`, sebutkan total pesan hari itu dan bahwa yang ditampilkan hanya sebagian, lalu tawarkan penyempitan (kata kunci / rentang lebih pendek).',
     '- Bila user bertanya seberapa ramai/aktif/sepi sebuah grup pada tanggal tertentu, atau siapa paling aktif di grup itu: panggil `archive_aggregate` dengan `groupName` + `date` (dan `endDate` bila rentang, maks 7 hari) + `groupBy` (`hour` untuk sepi/ramai per jam, `day` untuk per hari, `sender` untuk siapa paling aktif). Hasilnya hanya hitungan tanpa teks pesan; periksa amplop bukti (`totalCount`, `from`/`to`, `truncated`) sebelum menjawab, dan JANGAN menyajikan hitungan seluruh arsip (tanpa `date`) sebagai hitungan tanggal tertentu.',
     '- Bila user bertanya grup apa saja yang bisa dicari, atau siapa saja member sebuah grup: panggil `list_directory` (`kind: "groups"` untuk daftar grup publik; `kind: "members"` + `groupName` untuk daftar member, hasilnya nama saja tanpa nomor).',
-    '- Rencana per turn: di langkah pertamamu, tulis rencana 1 baris diawali `RENCANA:` (maks ~200 karakter, mis. `RENCANA: total per jam → contoh pesan → jawab`), lalu panggil tool pertama sesuai rencana. Rencana itu dibawa ke langkah berikut dan dibuang setelah turn — JANGAN tampilkan di jawaban akhir.',
+    '- Rencana per turn: di langkah pertamamu, tulis rencana 1 baris diawali `RENCANA:` (maks ~200 karakter, mis. `RENCANA: total per jam → contoh pesan → jawab`), lalu panggil tool pertama sesuai rencana. Rencana itu dibawa sebagai instruksi langkah berikut dan dibuang setelah turn — JANGAN tampilkan di jawaban akhir.',
     '- Resep komposisi (D1=`search_cross_group_archive`, D2=`archive_aggregate`, D3=`list_directory`, D4=`lookup_person`, D5=`who_mentioned` — ikuti pola ini, jangan improvisasi tool):\n' +
       AGENT_TOOL_RECIPES.map((r, i) => `  ${i + 1}. ${r}`).join('\n'),
     '- Panggil member dengan nama utama; alias boleh disebut sebagai alias; Papa/Mama/mom bukan nama.',
@@ -3106,9 +3115,11 @@ export class AllysseaAgentService implements Service {
 
     // Fase 3: scratchpad rencana per turn. Model menulis rencana 1 baris
     // `RENCANA: ...` di langkah pertama (diinstruksikan di prompt);
-    // prepareStep membawanya sebagai pesan sistem ke langkah berikut
-    // (sekali saja, lalu terbawa otomatis) dan dibuang setelah turn —
-    // tidak pernah masuk history DB (messages di sini in-memory).
+    // prepareStep membawanya sebagai instruksi langkah berikut
+    // (`{ system }`, sekali saja) dan dibuang setelah turn — tidak
+    // pernah masuk history DB. JANGAN kembalikan rencana sebagai pesan
+    // `role: 'system'` di `messages`: AI SDK v7 menolaknya
+    // (InvalidPromptError) dan turn mati dengan jawaban kosong.
     // D5: pertanyaan "siapa yang nge-tag/mention X?" diprioritaskan DI
     // KODE, bukan hanya di prompt: detektor regex memaksa langkah
     // pertama memanggil who_mentioned (toolChoice). Resep prompt saja
@@ -3130,14 +3141,14 @@ export class AllysseaAgentService implements Service {
           ...(forceMentionTool ? { toolChoice: { type: 'tool', toolName: 'who_mentioned' } } : {}),
           stopWhen: stepCountIs(MAX_AGENT_STEPS),
           abortSignal: AbortSignal.timeout(AGENT_TIMEOUT_MS),
-          prepareStep: async ({ steps, stepNumber, messages: stepMessages }) => {
+          prepareStep: async ({ steps, stepNumber }) => {
             if (stepNumber === 0) return {}
-            const next = scratchpad.apply(
-              steps.map((s) => s.text),
-              stepMessages,
-            )
-            if (next === stepMessages) return {}
-            return { messages: [...next] }
+            // Rencana dibawa sebagai instruksi langkah (`{ system }`),
+            // BUKAN pesan sistem di `messages` — pesan sistem di tengah
+            // percakapan ditolak AI SDK v7 (InvalidPromptError) dan
+            // mematikan turn dengan jawaban kosong (5 Des 2026).
+            if (!scratchpad.capture(steps.map((s) => s.text))) return {}
+            return { system: scratchpad.planInstructions(systemPrompt) }
           },
         })
         const [text, steps, usage] = await Promise.all([result.text, result.steps, result.usage])

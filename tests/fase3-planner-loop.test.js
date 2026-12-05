@@ -82,23 +82,35 @@ test('Fase 3 scratchpad: diekstrak dari baris RENCANA, dicap 200 karakter', () =
   assert.equal(long?.length, 200)
 })
 
-test('Fase 3 scratchpad: ditulis langkah pertama, dibawa ke langkah berikut (sekali)', () => {
+test('Fase 3 scratchpad: ditulis langkah pertama, dibawa sebagai instruksi langkah berikut (sekali)', () => {
   const pad = new TurnScratchpad()
-  const base = [{ role: 'user', content: 'cek Guide 4 Des, sepi kah?' }]
-  // Langkah 0 belum menulis rencana -> messages tidak berubah (referensi sama).
-  const unchanged = pad.apply([], base)
-  assert.equal(unchanged, base)
+  // Langkah 0 belum menulis rencana -> tidak ada yang dicatat.
+  assert.equal(pad.capture([]), false)
   assert.equal(pad.getPlan(), null)
-  // Langkah pertama menulis rencana -> disuntik sebagai pesan sistem.
-  const withPlan = pad.apply(['RENCANA: total per jam → contoh pesan → jawab'], base)
-  assert.notEqual(withPlan, base)
-  assert.equal(withPlan.length, 2)
-  assert.equal(withPlan[1].role, 'system')
-  assert.match(withPlan[1].content, /RENCANA TURN INI: total per jam/)
+  assert.equal(pad.planInstructions('SISTEM'), 'SISTEM')
+  // Langkah pertama menulis rencana -> dicatat sekali, dibawa sebagai
+  // teks instruksi (prepareStep `{ system }`), BUKAN pesan sistem.
+  assert.equal(pad.capture(['RENCANA: total per jam → contoh pesan → jawab']), true)
   assert.equal(pad.getPlan(), 'total per jam → contoh pesan → jawab')
-  // Langkah berikut: tidak diduplikasi, referensi sama (sudah terbawa).
-  const carried = pad.apply(['RENCANA: total per jam → contoh pesan → jawab', 'teks langkah 2'], withPlan)
-  assert.equal(carried, withPlan)
+  const instructions = pad.planInstructions('SISTEM')
+  assert.match(instructions, /^SISTEM\n\[RENCANA TURN INI: total per jam → contoh pesan → jawab\]$/)
+  // Langkah berikut: tidak dicatat ulang.
+  assert.equal(pad.capture(['RENCANA: total per jam → contoh pesan → jawab', 'teks langkah 2']), false)
+  assert.equal(pad.planInstructions('SISTEM'), instructions)
+})
+
+test('Fase 3 scratchpad REGRESI 5 Des 2026: rencana tidak pernah jadi pesan role system', () => {
+  // AI SDK v7 standardizePrompt menolak pesan `role: 'system'` di tengah
+  // percakapan (InvalidPromptError) — turn 06:40/06:41 mati 0 token dan
+  // berakhir kalimat kaleng. TurnScratchpad tidak lagi punya API yang
+  // mengembalikan messages: satu-satunya jalur keluar adalah teks
+  // instruksi untuk prepareStep `{ system }`.
+  const pad = new TurnScratchpad()
+  assert.equal(typeof pad.apply, 'undefined')
+  pad.capture(['RENCANA: total per jam → jawab'])
+  const out = pad.planInstructions('SISTEM')
+  assert.equal(typeof out, 'string')
+  assert.ok(!out.includes(`'system'`) || out.includes('RENCANA TURN INI'))
 })
 
 test('Fase 3 scratchpad: baris RENCANA tidak terkirim ke user', () => {
