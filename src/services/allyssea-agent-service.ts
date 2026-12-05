@@ -13,6 +13,7 @@ import type {
   ServiceContext,
   ServiceRegistryLike,
   WhatsAppPort,
+  CommandDispatchResult,
 } from '../framework/contracts.js'
 import { isGroupJid } from '../framework/validation.js'
 import { isSameJid } from '../permissions.js'
@@ -965,6 +966,36 @@ function catalogGroupFor(cmd: { readonly name: string; readonly category?: strin
   if (category === 'system' || category === 'developer' || category === 'owner' || category === 'general') return 'Info & Sistem'
   if (CATALOG_MEDIA_NAMES.has(cmd.name.toLowerCase())) return 'Stiker & Media'
   return 'Cari & Utilitas'
+}
+
+// A-M4: pesan kegagalan dispatch untuk model — dari hasil nyata
+// CommandRegistry.dispatch, bukan `ok:true` palsu. Dipakai
+// `dispatch_bot_tool` dan `flow_studio` bila status bukan 'ok'.
+export function describeDispatchFailure(
+  commandName: string,
+  result: CommandDispatchResult,
+): string {
+  switch (result.status) {
+    case 'failed':
+      return `Command ${commandName} gagal dijalankan. Coba lagi sebentar ya~`
+    case 'denied': {
+      const why: Record<string, string> = {
+        permission: 'kamu belum punya izin untuk command ini',
+        validation: 'argumennya belum lengkap atau belum benar',
+        cooldown: 'command ini masih cooldown',
+        'rate-limit': 'terlalu banyak command dalam waktu singkat',
+        'scope-group': 'command ini cuma bisa di dalam grup',
+        'scope-private': 'command ini cuma bisa di private chat',
+        'scope-internal': 'command ini tidak tersedia untuk publik',
+      }
+      const detail = why[result.reason ?? ''] ?? 'command ini tidak dapat dijalankan saat ini'
+      return `Command ${commandName} tidak dapat dijalankan: ${detail}.`
+    }
+    case 'not-found':
+      return `Command ${commandName} tidak ditemukan.`
+    default:
+      return `Command ${commandName} tidak dapat dijalankan saat ini.`
+  }
 }
 
 export function buildDispatchCatalog(commands: CommandRegistryLike): string {
@@ -3543,7 +3574,12 @@ export class AllysseaAgentService implements Service {
           }
           mediaToolDispatches += 1
           const syntheticText = `${input.prefix}${cmd.name}${argsText.trim() ? ` ${argsText.trim()}` : ''}`
-          await input.commands.dispatch({ ...input.message, text: syntheticText })
+          const dispatchResult = await input.commands.dispatch({ ...input.message, text: syntheticText })
+          // A-M4: dispatch mengembalikan hasil nyata — laporkan gagal bila
+          // command ditolak atau handler-nya gagal, jangan `ok:true` palsu.
+          if (dispatchResult.status !== 'ok') {
+            return { ok: false, error: describeDispatchFailure(cmd.name, dispatchResult) }
+          }
           return { ok: true, executed: syntheticText }
         },
       }),
@@ -3574,7 +3610,11 @@ export class AllysseaAgentService implements Service {
             mode === 'video'
               ? `${input.prefix}vid --dur=${durationSeconds} ${cleanPrompt}`
               : `${input.prefix}img ${cleanPrompt}`
-          await input.commands.dispatch({ ...input.message, text: syntheticText })
+          const dispatchResult = await input.commands.dispatch({ ...input.message, text: syntheticText })
+          // A-M4: sama seperti dispatch_bot_tool — hasil nyata, bukan sukses palsu.
+          if (dispatchResult.status !== 'ok') {
+            return { ok: false, error: describeDispatchFailure(targetCmdName, dispatchResult) }
+          }
           return { ok: true, mode, durationSeconds: mode === 'video' ? durationSeconds : undefined, executed: syntheticText }
         },
       }),
