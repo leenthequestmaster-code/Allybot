@@ -7,6 +7,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import {
+  AGENT_TOOL_RECIPES,
   resolveArchiveGroup,
   normalizeGroupName,
   summarizeToolResult,
@@ -212,4 +213,24 @@ test('grup typo: ambigu (dua grup sama dekatnya) tidak ditebak', () => {
   assert.equal(r.groupJid, undefined)
   assert.equal(r.groupNotFound, 'Gude')
   assert.deepEqual([...r.suggestedGroups].sort(), ['Guide Alpha', 'Guide Beta'])
+})
+
+test('kualitatif: aturan FAKTA/INDIKATOR/INTERPRETASI/KESIMPULAN ada di blok aturan', () => {
+  const rules = buildAgentToolRulesBlock()
+  assert.match(rules, /kualitas CST/)
+  assert.match(rules, /FAKTA/)
+  assert.match(rules, /INDIKATOR/)
+  assert.match(rules, /INTERPRETASI/)
+  assert.match(rules, /KESIMPULAN/)
+  assert.match(rules, /TIDAK bisa diukur dari arsip/)
+  assert.match(rules, /kecepatan balasan/)
+  assert.match(rules, /jadwal piket/)
+  assert.match(rules, /jangan nilai|tidak boleh keluar/)
+})
+
+test('kualitatif: resep tetap 11 dan total <= 1.200 karakter', () => {
+  assert.equal(AGENT_TOOL_RECIPES.length, 11)
+  const total = AGENT_TOOL_RECIPES.reduce((n, r) => n + r.length, 0)
+  assert.ok(total <= 1200, `total resep ${total} melebihi anggaran`)
+  assert.ok(AGENT_TOOL_RECIPES[7].includes('kualitas CST'))
 })

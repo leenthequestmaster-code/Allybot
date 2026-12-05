@@ -150,7 +150,7 @@ test('Fase 3 prompt: 11 resep komposisi, total <= ~1.200 karakter', (t) => {
   const total = AGENT_TOOL_RECIPES.reduce((n, r) => n + r.length, 0)
   t.diagnostic(`total karakter 11 resep: ${total} (anggaran <= ~1.200)`)
   assert.ok(total <= 1200, `total resep ${total} melebihi anggaran ~1.200`)
-  assert.equal(total, 1172)
+  assert.equal(total, 1183) // +11 dari resep 8 ("kualitas CST?"), 2026-12-05
   // Resep memakai singkatan D1/D2/D3/D4/D5 (legendanya ada di bullet
   // resep di blok aturan tool); nama lengkap tool diperiksa di test
   // blok di bawah.
