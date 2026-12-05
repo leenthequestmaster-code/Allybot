@@ -24,6 +24,7 @@ import { createCommunityPlugin } from './framework/plugins/community.js'
 import { remoteOpsPlugin } from './framework/plugins/remote-ops.js'
 
 import { utilityPlugin } from './framework/plugins/utility.js'
+import { userToolsPlugin } from './framework/plugins/user-tools.js'
 import { mediaPlugin, createMediaPlugin } from './framework/plugins/media.js'
 import { spotifyPlugin } from './framework/plugins/spotify.js'
 import { createVerifyPlugin } from './framework/plugins/verify.js'
@@ -69,6 +70,7 @@ import { LivingModeratorService } from './services/living-moderator-service.js'
 import { SleepConsolidationService } from './services/sleep-consolidation-service.js'
 import { AegisQueueService } from './services/aegis-queue/index.js'
 import { ReminderService } from './services/reminder-service.js'
+import { NoteService } from './services/note-service.js'
 import { reminderPlugin } from './framework/plugins/reminder.js'
 import { certificatePlugin } from './framework/plugins/certificate.js'
 import { exifPlugin } from './framework/plugins/exif.js'
@@ -159,6 +161,7 @@ async function main(): Promise<void> {
   )
   framework.registerService(new AegisQueueService(whatsapp, logger, { redis }))
   framework.registerService(new ReminderService(config.DATABASE_PATH, whatsapp, logger))
+  framework.registerService(new NoteService(config.DATABASE_PATH, logger))
   const groupSafetyService = new GroupSafetyService(config.DATABASE_PATH, logger, {
     whatsapp,
     botOwnerJid: config.BOT_OWNER_JID,
@@ -251,6 +254,7 @@ async function main(): Promise<void> {
   framework.registerPlugin(createModerationSuitePlugin(whatsapp))
   framework.registerPlugin(createGroupSetupMissionPlugin(whatsapp))
   framework.registerPlugin(utilityPlugin)
+  framework.registerPlugin(userToolsPlugin)
   framework.registerPlugin(reminderPlugin)
   framework.registerPlugin(certificatePlugin)
   framework.registerPlugin(createAfkPlugin(whatsapp))
