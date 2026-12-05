@@ -1,4 +1,4 @@
-import { loadConfig, publicConfig } from './config.js'
+import { loadConfig, parseAdditionalOwnerJids, publicConfig } from './config.js'
 import { errorMessage } from './errors.js'
 import { AppLifecycle } from './lifecycle.js'
 import { ApplicationFramework } from './framework/application.js'
@@ -199,7 +199,11 @@ async function main(): Promise<void> {
       // fail-soft: direktori member tidak boleh mengganggu pesan
     }
   })
-  const gatekeeperService = new GatekeeperService(config.DATABASE_PATH, logger, config.BOT_OWNER_JID, { whatsapp, redis })
+  const gatekeeperService = new GatekeeperService(config.DATABASE_PATH, logger, config.BOT_OWNER_JID, {
+    whatsapp,
+    redis,
+    additionalOwnerJids: parseAdditionalOwnerJids(config.BOT_ADDITIONAL_OWNER_JIDS),
+  })
   framework.registerService(gatekeeperService)
   // T7: rekam pemetaan LID -> nomor telepon setiap kali transport memetakannya.
   whatsapp.onIdentityResolved = (lidJid, phoneJid) => {
