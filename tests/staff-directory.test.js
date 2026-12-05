@@ -306,7 +306,7 @@ test('2026-12-05: "Kaze" -> Hao (person, CST, alias Kaze)', () => {
   }
   // Digit Hao tetap bisa dicari; resolve mention unik ke Hao.
   assert.equal(svc.lookup('8899').primaryName, 'Hao')
-  assert.deepEqual(svc.resolveMentionTarget('Kaze'), { status: 'unique', digits: '8899', displayName: 'Hao' })
+  assert.deepEqual(svc.resolveMentionTarget('Kaze'), { status: 'unique', digits: '8899', displayName: 'Hao', role: 'Community Support Team' })
 })
 
 test('2026-12-05: "Raka" terdata sebagai alias Aratta (2 peran, CST + Blacksmith)', () => {
@@ -323,21 +323,14 @@ test('2026-12-05: "Raka" terdata sebagai alias Aratta (2 peran, CST + Blacksmith
   noJidLeak(byName)
 })
 
-// BUG RESOLVER TERDOKUMENTASI (bukan perilaku benar — JANGAN jadikan
-// test ini green dengan mengubah ekspektasi): lookup('Raka') saat ini
-// tertelan aturan substring jabatan di lookupRole() SEBELUM cocok
-// persis alias staff diperiksa — 'raka' adalah substring 'saRAKAn'
-// (Archon of Sarakan, Samirah) — sehingga lookup mengembalikan kind
-// 'role', dan resolveMentionTarget('Raka') status 'role' (bukan unik).
-// Perbaikan (pekerjaan tagging berikutnya, BUKAN PR ini): periksa
-// cocok-persis nama/alias staff SEBELUM substring jabatan, atau
-// batasi substring jabatan ke batas kata. Test di-skip sampai
-// perbaikan itu mendarat.
-test('2026-12-05: lookup("Raka") -> Aratta (MENUNGGU perbaikan resolver)', { skip: 'resolver menelan "Raka" sebagai substring jabatan "Archon of Sarakan" — lihat komentar di atas' }, () => {
+// DIPERBAIKI 2026-12-05 (paket uji skala): lookup() kini memeriksa
+// cocok-persis nama/alias staff SEBELUM jabatan, dan substring jabatan
+// dibatasi ke awalan kata — "Raka" -> Aratta, "kana" bukan lagi jabatan.
+test('2026-12-05: lookup("Raka") -> Aratta', () => {
   const svc = getStaffDirectory()
   const res = svc.lookup('Raka')
   assert.equal(res.found, true)
   assert.equal(res.kind, 'person')
   assert.equal(res.primaryName, 'Aratta')
-  assert.deepEqual(svc.resolveMentionTarget('Raka'), { status: 'unique', digits: '0599', displayName: 'Aratta' })
+  assert.deepEqual(svc.resolveMentionTarget('Raka'), { status: 'unique', digits: '0599', displayName: 'Aratta', role: 'Community Support Team' })
 })

@@ -51,6 +51,7 @@ function safeFailureMessage(error: unknown): string {
   if (classified.kind === 'rate_limit') return 'Kuota AI lagi habis, coba lagi ' + formatRateLimitWait(classified.resetMs ?? 60_000) + ' ya~ 🙏'
   if (classified.kind === 'timeout') return 'Koneksi AI timeout nih, coba beberapa saat lagi ya~ 🙏'
   if (classified.kind === 'empty') return 'AI mengembalikan jawaban kosong, coba beberapa saat lagi ya~ 🙏'
+  if (classified.kind === 'provider_down') return 'AI lagi tidak bisa dijangkau sama sekali — semua jalur sudah dicoba dan gagal. Coba lagi beberapa menit ya~ 🙏'
   return 'Lagi pusing nih, coba beberapa saat lagi ya~ 🤖🙏'
 }
 

@@ -144,6 +144,88 @@ export function normalizeArchiveTokens(query: string): string[] {
     .filter((t) => t.length >= 2 && !ARCHIVE_STOPWORDS_ID.has(t))
 }
 
+/**
+ * Tool terpadu `query_database` (paket uji skala, 2026-12-05): satu titik
+ * tanya read-only ke database — spesifikasi terstruktur, BUKAN SQL mentah.
+ * Tabel/kolom allowlist; semua nilai di-parameterize; JID/nomor tidak
+ * pernah keluar (hanya 4 digit akhir); tanggal WIB dikonversi server-side;
+ * hasil membawa amplop bukti (totalCount, from/to, partial). Tabel virtual
+ * `staff` TIDAK ada di sini — ditangani agent service dari direktori JSON.
+ */
+export type QueryDatabaseTable =
+  | 'public_group_chat_archive'
+  | 'pillar_group_chat_archive'
+  | 'group_chat_archive'
+  | 'group_members'
+  | 'user_memory_slots'
+
+export interface QueryDatabaseWhere {
+  readonly sender?: string
+  readonly pushName?: string
+  readonly dateFrom?: string
+  readonly dateTo?: string
+  readonly keyword?: string
+  readonly role?: string
+  readonly slotKey?: string
+  readonly isMember?: boolean
+}
+
+export interface QueryDatabaseSpec {
+  readonly table: QueryDatabaseTable
+  readonly agg?: 'count' | 'group_by'
+  readonly groupBy?: 'sender' | 'hour' | 'day'
+  readonly where?: QueryDatabaseWhere
+  readonly orderBy?: 'count_desc' | 'count_asc' | 'date_desc' | 'date_asc' | 'name_asc'
+  readonly limit?: number
+  readonly includeText?: boolean
+}
+
+export interface QueryDatabaseResult {
+  readonly ok: boolean
+  readonly table: string
+  readonly filtersApplied: Record<string, unknown>
+  readonly fromWib: string | null
+  readonly toWib: string | null
+  readonly totalCount: number
+  readonly returnedCount: number
+  readonly partial: boolean
+  readonly rows?: readonly Record<string, unknown>[]
+  readonly buckets?: readonly { readonly key: string; readonly count: number }[]
+  readonly error?: string
+}
+
+/** Awal hari WIB (YYYY-MM-DD) sebagai epoch ms; null bila tanggal tidak valid. */
+export function wibDateStartMs(date: string): number | null {
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(date.trim())
+  if (!m) return null
+  const y = Number(m[1])
+  const mo = Number(m[2])
+  const d = Number(m[3])
+  if (mo < 1 || mo > 12 || d < 1 || d > 31) return null
+  const ms = Date.UTC(y, mo - 1, d) - 7 * 3_600_000
+  const check = new Date(ms + 7 * 3_600_000)
+  if (check.getUTCFullYear() !== y || check.getUTCMonth() !== mo - 1 || check.getUTCDate() !== d) return null
+  return ms
+}
+
+/** Epoch ms -> 'YYYY-MM-DD HH:mm' WIB. */
+export function formatWibMs(ms: number): string {
+  return new Date(ms + 7 * 3_600_000).toISOString().slice(0, 16).replace('T', ' ')
+}
+
+function digitsOfJid(jid: string): string {
+  const bare = String(jid).split('@')[0]?.split(':')[0] ?? ''
+  return bare.slice(-4)
+}
+
+const QUERY_DATABASE_TABLES: Record<QueryDatabaseTable, string> = {
+  public_group_chat_archive: 'allybot_memory.public_group_chat_archive',
+  pillar_group_chat_archive: 'allybot_memory.pillar_group_chat_archive',
+  group_chat_archive: 'allybot_memory.group_chat_archive',
+  group_members: 'allybot_memory.group_members',
+  user_memory_slots: 'allybot_memory.user_memory_slots',
+}
+
 export class AllybotMemoryService implements Service {
   readonly name = 'allybot-memory'
   private sql: Sql | null = null
@@ -1175,6 +1257,286 @@ export class AllybotMemoryService implements Service {
         OR push_name ILIKE ANY (${tokenPatterns})
       ))
     `
+  }
+
+
+
+
+  /**
+   * query_database: tanya read-only terstruktur (lihat tipe di atas).
+   * `groupJid` = grup yang ditanya (grup ini atau hasil resolve groupName
+   * oleh pemanggil); wajib untuk arsip + group_members. Tabel virtual
+   * `staff` tidak sampai ke sini. Semua hasil membawa amplop bukti.
+   */
+  async queryDatabase(
+    spec: QueryDatabaseSpec,
+    groupJid?: string | null,
+  ): Promise<QueryDatabaseResult> {
+    const where = spec.where ?? {}
+    const limit = Math.min(Math.max(spec.limit ?? 50, 1), 150)
+    const filtersApplied: Record<string, unknown> = { table: spec.table }
+    if (spec.agg) filtersApplied.agg = spec.agg
+    if (spec.groupBy) filtersApplied.groupBy = spec.groupBy
+    if (where.sender) filtersApplied.sender = where.sender
+    if (where.pushName) filtersApplied.pushName = where.pushName
+    if (where.dateFrom) filtersApplied.dateFrom = where.dateFrom
+    if (where.dateTo) filtersApplied.dateTo = where.dateTo
+    if (where.keyword) filtersApplied.keyword = where.keyword
+    if (where.role) filtersApplied.role = where.role
+    if (where.slotKey) filtersApplied.slotKey = where.slotKey
+    if (where.isMember !== undefined) filtersApplied.isMember = where.isMember
+    const fail = (error: string): QueryDatabaseResult => ({
+      ok: false,
+      table: spec.table,
+      filtersApplied,
+      fromWib: null,
+      toWib: null,
+      totalCount: 0,
+      returnedCount: 0,
+      partial: false,
+      error,
+    })
+    const tbl = QUERY_DATABASE_TABLES[spec.table]
+    if (!tbl) return fail(`tabel tidak diizinkan: ${String(spec.table)}`)
+    if (!this.sql) return fail('database tidak tersedia')
+    // Tanggal WIB -> epoch, server-side (model tidak pernah menghitung epoch).
+    let fromMs: number | null = null
+    let toMs: number | null = null
+    if (where.dateFrom) {
+      fromMs = wibDateStartMs(where.dateFrom)
+      if (fromMs === null) return fail(`dateFrom tidak valid (pakai YYYY-MM-DD): ${where.dateFrom}`)
+    }
+    if (where.dateTo) {
+      const start = wibDateStartMs(where.dateTo)
+      if (start === null) return fail(`dateTo tidak valid (pakai YYYY-MM-DD): ${where.dateTo}`)
+      toMs = start + 24 * 3_600_000
+    }
+    if (fromMs !== null && toMs !== null && toMs <= fromMs) return fail('dateTo harus setelah dateFrom')
+    const isArchive = spec.table.endsWith('_group_chat_archive')
+    const scopeGroupJid = groupJid ?? null
+    if (isArchive && !scopeGroupJid) return fail('arsip butuh grup — isi groupName atau tanya dari dalam grup')
+    if (spec.table === 'group_members' && !scopeGroupJid) return fail('group_members butuh grup — isi groupName atau tanya dari dalam grup')
+    // Pola filter pengirim: nama -> push_name ILIKE; digit -> ekor sender_jid.
+    const senderFrag = where.sender?.trim() || null
+    const senderDigits = senderFrag && /^\d{2,}$/.test(senderFrag) ? senderFrag : null
+    const senderNamePat = senderFrag ? `%${senderFrag}%` : null
+    const senderDigitsPat = senderDigits ? `%${senderDigits}` : null
+    const pushPat = where.pushName?.trim() ? `%${where.pushName.trim()}%` : null
+    const keyword = where.keyword?.trim() || null
+    const keywordPat = keyword ? `%${keyword}%` : null
+
+    if (isArchive) {
+      const whereSql = this.sql`
+        group_jid = ${scopeGroupJid}
+        AND (${fromMs}::bigint IS NULL OR timestamp_ms >= ${fromMs})
+        AND (${toMs}::bigint IS NULL OR timestamp_ms < ${toMs})
+        AND (${senderNamePat}::text IS NULL OR push_name ILIKE ${senderNamePat} OR (${senderDigitsPat}::text IS NOT NULL AND sender_jid LIKE ${senderDigitsPat}))
+        AND (${pushPat}::text IS NULL OR push_name ILIKE ${pushPat})
+        AND (${keyword}::text IS NULL OR (fts_vector @@ to_tsquery('simple', ${keyword}) OR text ILIKE ${keywordPat}))
+      `
+      if (spec.agg === 'group_by' && spec.groupBy !== 'sender' && spec.groupBy !== 'hour' && spec.groupBy !== 'day') {
+        return fail('groupBy untuk arsip hanya sender/hour/day')
+      }
+      const countRows = await this.sql`
+        SELECT COUNT(*)::int AS total,
+               MIN(timestamp_ms)::bigint AS from_ms,
+               MAX(timestamp_ms)::bigint AS to_ms
+        FROM ${this.sql(tbl)}
+        WHERE ${whereSql}
+      `
+      const total = Number(countRows[0]?.total ?? 0)
+      const fromWib = countRows[0]?.from_ms == null ? null : formatWibMs(Number(countRows[0].from_ms))
+      const toWib = countRows[0]?.to_ms == null ? null : formatWibMs(Number(countRows[0].to_ms))
+      const base = { ok: true, table: spec.table, filtersApplied, fromWib, toWib, totalCount: total }
+      if (spec.agg === 'count') return { ...base, returnedCount: 0, partial: false }
+      if (spec.agg === 'group_by') {
+        const limitPlusOne = limit + 1
+        if (spec.groupBy === 'sender') {
+          const rows = await this.sql`
+            SELECT bucket_label, bucket_count FROM (
+              SELECT MAX(push_name) AS bucket_label, COUNT(*)::int AS bucket_count
+              FROM ${this.sql(tbl)}
+              WHERE ${whereSql}
+              GROUP BY sender_jid
+            ) AS g
+            ORDER BY bucket_count DESC, bucket_label COLLATE "C" ASC
+            LIMIT ${limitPlusOne}
+          `
+          const partial = rows.length > limit
+          const buckets = rows.slice(0, limit).map((r) => ({ key: String(r.bucket_label ?? ''), count: Number(r.bucket_count ?? 0) }))
+          return { ...base, returnedCount: buckets.length, partial, buckets }
+        }
+        const keyExpr = spec.groupBy === 'hour'
+          ? this.sql`to_char((to_timestamp(timestamp_ms::double precision / 1000) AT TIME ZONE 'Asia/Jakarta'), 'HH24')`
+          : this.sql`to_char((to_timestamp(timestamp_ms::double precision / 1000) AT TIME ZONE 'Asia/Jakarta'), 'YYYY-MM-DD')`
+        const rows = await this.sql`
+          SELECT bucket_key, bucket_count FROM (
+            SELECT ${keyExpr} AS bucket_key, COUNT(*)::int AS bucket_count
+            FROM ${this.sql(tbl)}
+            WHERE ${whereSql}
+            GROUP BY bucket_key
+          ) AS g
+          ORDER BY bucket_count DESC, bucket_key COLLATE "C" ASC
+          LIMIT ${limitPlusOne}
+        `
+        const partial = rows.length > limit
+        const buckets = rows.slice(0, limit).map((r) => ({ key: String(r.bucket_key ?? ''), count: Number(r.bucket_count ?? 0) }))
+        return { ...base, returnedCount: buckets.length, partial, buckets }
+      }
+      const includeText = spec.includeText === true
+      const rows = spec.orderBy === 'date_asc'
+        ? await this.sql`
+            SELECT push_name, sender_jid, timestamp_ms, text
+            FROM ${this.sql(tbl)}
+            WHERE ${whereSql}
+            ORDER BY timestamp_ms ASC
+            LIMIT ${limit}
+          `
+        : spec.orderBy === 'name_asc'
+          ? await this.sql`
+              SELECT push_name, sender_jid, timestamp_ms, text
+              FROM ${this.sql(tbl)}
+              WHERE ${whereSql}
+              ORDER BY push_name COLLATE "C" ASC, timestamp_ms DESC
+              LIMIT ${limit}
+            `
+          : await this.sql`
+              SELECT push_name, sender_jid, timestamp_ms, text
+              FROM ${this.sql(tbl)}
+              WHERE ${whereSql}
+              ORDER BY timestamp_ms DESC
+              LIMIT ${limit}
+            `
+      return {
+        ...base,
+        returnedCount: rows.length,
+        partial: total > rows.length,
+        rows: rows.map((r) => ({
+          timeWib: formatWibMs(Number(r.timestamp_ms)),
+          senderName: String(r.push_name),
+          digits: digitsOfJid(String(r.sender_jid)),
+          ...(includeText ? { text: String(r.text ?? '').slice(0, 300) } : {}),
+        })),
+      }
+    }
+
+    if (spec.table === 'group_members') {
+      const isMember = where.isMember ?? null
+      const whereSql = this.sql`
+        group_jid = ${scopeGroupJid}
+        AND (${pushPat}::text IS NULL OR push_name ILIKE ${pushPat})
+        AND (${senderNamePat}::text IS NULL OR push_name ILIKE ${senderNamePat} OR (${senderDigitsPat}::text IS NOT NULL AND sender_jid LIKE ${senderDigitsPat}))
+        AND (${isMember}::boolean IS NULL OR is_member = ${isMember})
+        AND (${fromMs}::bigint IS NULL OR last_seen_ms >= ${fromMs})
+        AND (${toMs}::bigint IS NULL OR last_seen_ms < ${toMs})
+      `
+      if (spec.agg === 'group_by') return fail('groupBy tidak berlaku untuk group_members')
+      const countRows = await this.sql`
+        SELECT COUNT(*)::int AS total,
+               MIN(last_seen_ms)::bigint AS from_ms,
+               MAX(last_seen_ms)::bigint AS to_ms
+        FROM ${this.sql(tbl)}
+        WHERE ${whereSql}
+      `
+      const total = Number(countRows[0]?.total ?? 0)
+      const fromWib = countRows[0]?.from_ms == null ? null : formatWibMs(Number(countRows[0].from_ms))
+      const toWib = countRows[0]?.to_ms == null ? null : formatWibMs(Number(countRows[0].to_ms))
+      const base = { ok: true, table: spec.table, filtersApplied, fromWib, toWib, totalCount: total }
+      if (spec.agg === 'count') return { ...base, returnedCount: 0, partial: false }
+      const rows = spec.orderBy === 'name_asc'
+        ? await this.sql`
+            SELECT push_name, sender_jid, is_member, last_seen_ms
+            FROM ${this.sql(tbl)}
+            WHERE ${whereSql}
+            ORDER BY push_name COLLATE "C" ASC
+            LIMIT ${limit}
+          `
+        : await this.sql`
+            SELECT push_name, sender_jid, is_member, last_seen_ms
+            FROM ${this.sql(tbl)}
+            WHERE ${whereSql}
+            ORDER BY last_seen_ms DESC NULLS LAST
+            LIMIT ${limit}
+          `
+      return {
+        ...base,
+        returnedCount: rows.length,
+        partial: total > rows.length,
+        rows: rows.map((r) => ({
+          senderName: String(r.push_name),
+          digits: digitsOfJid(String(r.sender_jid)),
+          isMember: Boolean(r.is_member),
+          lastSeenWib: r.last_seen_ms == null ? null : formatWibMs(Number(r.last_seen_ms)),
+        })),
+      }
+    }
+
+    // user_memory_slots: butuh sender (nama/alias/digit) atau slotKey.
+    if (!where.sender && !where.slotKey) {
+      return fail('user_memory_slots butuh where.sender (nama/alias/digit) atau where.slotKey')
+    }
+    let senderKey: string | null = null
+    if (where.sender) {
+      if (!scopeGroupJid) return fail('where.sender butuh grup — isi groupName atau tanya dari dalam grup')
+      const frag = where.sender.trim()
+      const digits = /^\d{2,}$/.test(frag) ? frag : null
+      const namePat = `%${frag}%`
+      const digitsPat = digits ? `%${digits}` : null
+      const found = await this.sql`
+        SELECT sender_jid
+        FROM ${this.sql('allybot_memory.group_members')}
+        WHERE group_jid = ${scopeGroupJid}
+          AND (push_name ILIKE ${namePat} OR (${digitsPat}::text IS NOT NULL AND sender_jid LIKE ${digitsPat}))
+        LIMIT 2
+      `
+      if (found.length === 0) {
+        return {
+          ok: true,
+          table: spec.table,
+          filtersApplied: { ...filtersApplied, senderUnresolved: where.sender },
+          fromWib: null,
+          toWib: null,
+          totalCount: 0,
+          returnedCount: 0,
+          partial: false,
+          rows: [],
+        }
+      }
+      if (found.length > 1) return fail(`pengirim "${where.sender}" cocok dengan lebih dari 1 orang — sebutkan digit/nama yang lebih spesifik`)
+      senderKey = hashMemoryKey(String(found[0]!.sender_jid))
+      filtersApplied.senderDigits = digitsOfJid(String(found[0]!.sender_jid))
+    }
+    const slotKey = where.slotKey?.trim() || null
+    if (spec.agg === 'group_by') return fail('groupBy tidak berlaku untuk user_memory_slots')
+    const slotCountRows = await this.sql`
+      SELECT COUNT(*)::int AS total
+      FROM ${this.sql(tbl)}
+      WHERE (${senderKey}::text IS NULL OR sender_key = ${senderKey})
+        AND (${slotKey}::text IS NULL OR slot_key = ${slotKey})
+    `
+    const slotTotal = Number(slotCountRows[0]?.total ?? 0)
+    const slotBase = { ok: true, table: spec.table, filtersApplied, fromWib: null, toWib: null, totalCount: slotTotal }
+    if (spec.agg === 'count') return { ...slotBase, returnedCount: 0, partial: false }
+    const slotRows = await this.sql`
+      SELECT slot_key, slot_value, slot_category, source
+      FROM ${this.sql(tbl)}
+      WHERE (${senderKey}::text IS NULL OR sender_key = ${senderKey})
+        AND (${slotKey}::text IS NULL OR slot_key = ${slotKey})
+      ORDER BY slot_key ASC
+      LIMIT ${limit}
+    `
+    return {
+      ...slotBase,
+      returnedCount: slotRows.length,
+      partial: slotTotal > slotRows.length,
+      rows: slotRows.map((r) => ({
+        slotKey: String(r.slot_key),
+        slotValue: String(r.slot_value ?? '').slice(0, 200),
+        slotCategory: String(r.slot_category ?? ''),
+        source: String(r.source ?? ''),
+        ...(senderKey && typeof filtersApplied.senderDigits === 'string' ? { digits: filtersApplied.senderDigits } : {}),
+      })),
+    }
   }
 
   /**

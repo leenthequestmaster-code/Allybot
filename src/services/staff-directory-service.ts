@@ -118,6 +118,8 @@ export interface MentionTargetResolution {
   readonly digits?: string
   /** Nama tampilan untuk hasil tool — hanya bila status 'unique'. */
   readonly displayName?: string
+  /** Jabatan pertama dari direktori — hanya bila status 'unique' dan orangnya staff. */
+  readonly role?: string
 }
 
 export interface GroupMemberInput {
@@ -274,6 +276,11 @@ export class StaffDirectoryService {
     return this.nicknames.length
   }
 
+  /** Semua orang di direktori (untuk tabel virtual `staff` query_database). */
+  allPeople(): readonly StaffPerson[] {
+    return this.people
+  }
+
   listByRole(role: string): readonly StaffPerson[] {
     const needle = normalizePersonQuery(role)
     return this.people.filter((p) => p.roles.some((r) => normalizePersonQuery(r) === needle))
@@ -290,8 +297,9 @@ export class StaffDirectoryService {
 
   /**
    * lookup_person (D4): cari orang dari nama / alias / 4 digit / jabatan.
-   * Urutan: istilah contextOnly -> digit -> jabatan -> nama/alias staff
-   * -> nickname terkonfirmasi. TIDAK PERNAH mengembalikan JID/nomor.
+   * Urutan: istilah contextOnly -> digit -> nama/alias staff persis ->
+   * jabatan persis -> nickname terkonfirmasi -> jabatan awalan kata.
+   * TIDAK PERNAH mengembalikan JID/nomor.
    */
   lookup(query: string, groupName?: string): LookupResult {
     const q = normalizePersonQuery(query)
@@ -320,11 +328,10 @@ export class StaffDirectoryService {
         message: `Tidak ditemukan orang dengan 4 digit akhir "${q}" di direktori. Cek ejaannya atau tanya Vallen.`,
       }
     }
-    // Jabatan: cocok persis, atau alias peran (cst/guider), atau
-    // substring jabatan (min 4 karakter, mis. "artificer").
-    const roleHit = this.lookupRole(q)
-    if (roleHit) return roleHit
-    // Nama / alias staff (cocok persis, tak peduli kapitalisasi).
+    // Nama / alias staff DULU (cocok persis, tak peduli kapitalisasi):
+    // nama orang lebih spesifik daripada jabatan. Dulu jabatan dicek
+    // lebih dulu sehingga "Raka" tertelan menjadi "Archon of Sarakan"
+    // sebelum alias Aratta sempat diperiksa (5 Des 2026).
     const staffMatches = this.byAlias.get(q) ?? []
     if (staffMatches.length === 1) return toPersonLookup(staffMatches[0]!)
     if (staffMatches.length > 1) {
@@ -336,6 +343,9 @@ export class StaffDirectoryService {
         candidates: staffMatches.map((p) => p.primaryName),
       }
     }
+    // Jabatan: cocok persis, atau alias peran (cst/guider).
+    const roleHit = this.lookupRoleExact(q)
+    if (roleHit) return roleHit
     // Fallback: nickname member terkonfirmasi (grup disaring bila disebut).
     const nickMatches = this.nicknames.filter(
       (e) => normalizePersonQuery(e.nickname) === q && groupMatches(e.group, groupName),
@@ -353,6 +363,11 @@ export class StaffDirectoryService {
         candidates: nickMatches.map((e) => `${e.nickname} (${e.group})`),
       }
     }
+    // Jabatan longgar: awalan kata saja (mis. "sara" -> Sarakan,
+    // "astra" -> Astrentia). "raka"/"kana" BUKAN awalan kata
+    // "sarakan" sehingga tidak lagi tertelan menjadi jabatan.
+    const rolePrefixHit = this.lookupRoleWordPrefix(q)
+    if (rolePrefixHit) return rolePrefixHit
     return {
       found: false,
       kind: 'not_found',
@@ -380,7 +395,7 @@ export class StaffDirectoryService {
     if (found.found) {
       if (found.kind === 'person') {
         const person = this.people.find((p) => p.primaryName === found.primaryName)
-        if (person) return { status: 'unique', digits: person.digits, displayName: person.primaryName }
+        if (person) return { status: 'unique', digits: person.digits, displayName: person.primaryName, ...(person.roles[0] ? { role: person.roles[0] } : {}) }
         return { status: 'not_found' }
       }
       if (found.kind === 'nickname') {
@@ -388,7 +403,10 @@ export class StaffDirectoryService {
           (e) => normalizePersonQuery(e.nickname) === normalizePersonQuery(found.nickname)
             && groupMatches(e.group, groupName),
         )
-        if (nick) return { status: 'unique', digits: nick.digits, displayName: nick.nickname }
+        if (nick) {
+          const person = this.people.find((p) => p.digits === nick.digits)
+          return { status: 'unique', digits: nick.digits, displayName: nick.nickname, ...(person?.roles[0] ? { role: person.roles[0] } : {}) }
+        }
         return { status: 'not_found' }
       }
       // kind 'role': jabatan menunjuk banyak orang — bukan target mention.
@@ -408,7 +426,7 @@ export class StaffDirectoryService {
       const uniquePersons = [...new Set(loosePersons)]
       if (uniquePersons.length === 1) {
         const person = uniquePersons[0]!
-        return { status: 'unique', digits: person.digits, displayName: person.primaryName }
+        return { status: 'unique', digits: person.digits, displayName: person.primaryName, ...(person.roles[0] ? { role: person.roles[0] } : {}) }
       }
       if (uniquePersons.length > 1) return { status: 'ambiguous' }
       const looseNicks = this.nicknames.filter(
@@ -424,38 +442,20 @@ export class StaffDirectoryService {
     return { status: 'not_found' }
   }
 
-  private lookupRole(q: string): RoleLookup | FailedLookup | null {
-    const canonical = ROLE_ALIASES[q]
-    const exactRoles = new Set<string>()
+  /** Semua nama jabatan: bentuk ternormalisasi -> nama tampil aslinya. */
+  private allRoles(): { normalized: string; display: string }[] {
+    const seen = new Map<string, string>()
     for (const p of this.people) {
-      for (const r of p.roles) exactRoles.add(normalizePersonQuery(r))
-    }
-    let roleName: string | null = null
-    if (canonical) {
-      roleName = canonical
-    } else if (exactRoles.has(q)) {
-      roleName = this.people
-        .flatMap((p) => p.roles)
-        .find((r) => normalizePersonQuery(r) === q) ?? q
-    } else if (q.length >= 4) {
-      const partial = [...exactRoles].filter((r) => r.includes(q))
-      if (partial.length === 1) {
-        roleName = this.people
-          .flatMap((p) => p.roles)
-          .find((r) => normalizePersonQuery(r) === partial[0]) ?? partial[0]
-      } else if (partial.length > 1) {
-        return {
-          found: false,
-          kind: 'ambiguous',
-          query: q,
-          message: `"${q}" cocok dengan beberapa jabatan — sebutkan jabatan lengkapnya.`,
-          candidates: partial.map((r) => this.people
-            .flatMap((p) => p.roles)
-            .find((full) => normalizePersonQuery(full) === r) ?? r),
-        }
+      for (const r of p.roles) {
+        const n = normalizePersonQuery(r)
+        if (!seen.has(n)) seen.set(n, r)
       }
     }
-    if (!roleName) return null
+    return [...seen.entries()].map(([normalized, display]) => ({ normalized, display }))
+  }
+
+  /** Bangun hasil RoleLookup untuk satu nama jabatan (tampil). */
+  private roleLookupFor(roleName: string): RoleLookup | null {
     const people = this.listByRole(roleName)
     if (people.length === 0) return null
     return {
@@ -470,6 +470,37 @@ export class StaffDirectoryService {
         source: p.source,
       })),
       ...(normalizePersonQuery(roleName) === 'community support team' ? { note: CST_NOTE } : {}),
+    }
+  }
+
+  /** Jabatan cocok persis, atau alias peran (cst/guider). Tanpa substring. */
+  private lookupRoleExact(q: string): RoleLookup | FailedLookup | null {
+    const canonical = ROLE_ALIASES[q]
+    if (canonical) return this.roleLookupFor(canonical)
+    const hit = this.allRoles().find((r) => r.normalized === q)
+    if (!hit) return null
+    return this.roleLookupFor(hit.display)
+  }
+
+  /**
+   * Jabatan longgar: q harus SAMA DENGAN satu kata jabatan atau AWALAN
+   * dari satu kata (min 4 karakter). "sara" -> Sarakan, "astra" ->
+   * Astrentia, "magi" -> Magi Astrentia. "raka"/"kana" bukan awalan kata
+   * "sarakan" sehingga tidak lagi tertelan menjadi jabatan (5 Des 2026).
+   */
+  private lookupRoleWordPrefix(q: string): RoleLookup | FailedLookup | null {
+    if (q.length < 4) return null
+    const matched = this.allRoles().filter((r) =>
+      r.normalized.split(/\s+/).some((word) => word === q || word.startsWith(q)),
+    )
+    if (matched.length === 0) return null
+    if (matched.length === 1) return this.roleLookupFor(matched[0]!.display)
+    return {
+      found: false,
+      kind: 'ambiguous',
+      query: q,
+      message: `"${q}" cocok dengan beberapa jabatan — sebutkan jabatan lengkapnya.`,
+      candidates: matched.map((r) => r.display),
     }
   }
 

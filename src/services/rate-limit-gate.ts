@@ -22,7 +22,7 @@ export class RateLimitError extends Error {
   }
 }
 
-export type AiFailureKind = 'rate_limit' | 'timeout' | 'empty' | 'provider'
+export type AiFailureKind = 'rate_limit' | 'timeout' | 'empty' | 'provider_down' | 'provider'
 
 export interface ClassifiedAiError {
   readonly kind: AiFailureKind
@@ -93,7 +93,44 @@ export function classifyAiError(error: unknown): ClassifiedAiError {
   const name = error instanceof Error ? error.name : ''
   if (/EmptyProviderResponse|EmptyPrimaryModelResponse/i.test(message)) return { kind: 'empty' }
   if (/TimeoutError|AbortError|timed? ?out|ETIMEDOUT|aborted/i.test(`${name} ${message}`)) return { kind: 'timeout' }
+  if (isGatewayDownError(error)) return { kind: 'provider_down' }
   return { kind: 'provider' }
+}
+
+/**
+ * Kegagalan total gateway/combo (5 Des 2026): semua jalur sudah dicoba
+ * dan gagal — dibedakan dari 'provider' generik supaya pesan ke user
+ * bisa jujur ("semua jalur sudah dicoba") dan insiden bisa dilacak.
+ * Kriteria konservatif: status HTTP 502/503/504 atau pesan gateway
+ * yang dikenali. Bentuk respons xrouter saat combo gagal total masih
+ * dalam diagnosis terpisah — bila ditemukan penanda lain, tambahkan
+ * di sini (bukan menebak di tempat lain).
+ */
+export function isGatewayDownError(error: unknown): boolean {
+  const message = error instanceof Error ? error.message : typeof error === 'string' ? error : ''
+  const rawStatus =
+    (error as { status?: unknown; statusCode?: unknown; response?: { status?: unknown } } | null)?.status
+    ?? (error as { statusCode?: unknown } | null)?.statusCode
+    ?? (error as { response?: { status?: unknown } } | null)?.response?.status
+  if (typeof rawStatus === 'number' && (rawStatus === 502 || rawStatus === 503 || rawStatus === 504)) return true
+  return /bad gateway|service unavailable|gateway timeout/i.test(message)
+}
+
+/** Bentuk error akhir untuk log (M1-a): nama + status + 200 karakter pertama pesan. Tanpa isi pesan user. */
+export interface AiErrorDescription {
+  readonly name: string
+  readonly status?: number
+  readonly messageSnippet: string
+}
+export function describeAiError(error: unknown): AiErrorDescription {
+  const name = error instanceof Error ? error.name : typeof error === 'string' ? 'StringError' : 'UnknownError'
+  const message = error instanceof Error ? error.message : typeof error === 'string' ? error : ''
+  const rawStatus =
+    (error as { status?: unknown; statusCode?: unknown; response?: { status?: unknown } } | null)?.status
+    ?? (error as { statusCode?: unknown } | null)?.statusCode
+    ?? (error as { response?: { status?: unknown } } | null)?.response?.status
+  const status = typeof rawStatus === 'number' && Number.isFinite(rawStatus) ? rawStatus : undefined
+  return { name, ...(status !== undefined ? { status } : {}), messageSnippet: message.slice(0, 200) }
 }
 
 /** Human-friendly wait text, e.g. "8 detik", "~3 menit", "~23 menit". */

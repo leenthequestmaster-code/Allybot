@@ -17,7 +17,7 @@ import type {
 import { isGroupJid } from '../framework/validation.js'
 import { isSameJid } from '../permissions.js'
 import { buildNowWibHeader, buildPersonaSystemPrompt, CHLONA_CANONICAL_SAFETY_BLOCK, DEFAULT_CHLONA_PERSONA, type PersonaProfile } from './ai-persona-engine.js'
-import { isRateLimitError, noteRateLimit, parseRateLimitResetMs, RateLimitError, rateLimitWaitMs, sleep, waitForRateLimitGate } from './rate-limit-gate.js'
+import { describeAiError, isRateLimitError, noteRateLimit, parseRateLimitResetMs, RateLimitError, rateLimitWaitMs, sleep, waitForRateLimitGate } from './rate-limit-gate.js'
 import { sanitizeAiOutput } from './output-sanitizer.js'
 import { formatZodErrorForLlm, getSlimInputSchema } from './wire-schema-slim.js'
 import type { AiTurn } from './ai-memory-service.js'
@@ -27,7 +27,7 @@ import {
   HISTORY_TOOL_MAX_ENTRIES,
 } from './chat-history-service.js'
 import type { ChatHistoryService } from './chat-history-service.js'
-import { classifyGroupTier, isAllowedAgentSlotKey, isSuspiciousMemoryText, normalizeArchiveTokens, type AllybotMemoryService } from './allybot-memory-service.js'
+import { classifyGroupTier, isAllowedAgentSlotKey, isSuspiciousMemoryText, normalizeArchiveTokens, type AllybotMemoryService, type QueryDatabaseSpec } from './allybot-memory-service.js'
 import type { AllysseaRpBridgeService } from './allyssea-rp-bridge.js'
 import type { LivingModeratorService } from './living-moderator-service.js'
 import type { SandboxComputeService } from './sandbox-compute-service.js'
@@ -405,6 +405,8 @@ export interface DirectoryMentionMatch {
   readonly name: string
   readonly jid: string
   readonly bare: string
+  /** Jabatan pertama dari direktori — membedakan nama mirip (Renzz vs Reyhan). */
+  readonly role?: string
 }
 
 export type DirectoryMentionSkipReason =
@@ -428,6 +430,49 @@ export interface DirectoryMentionSkipped {
  * tool hanya mengembalikan token buram `@tagN`. Diekspor supaya bisa
  * diuji tanpa menjalankan model.
  */
+/** TTL set peserta terakhir yang berhasil dibaca per grup (fallback metadata). */
+export const LAST_GOOD_PARTICIPANTS_TTL_MS = 15 * 60_000
+
+/**
+ * Kanonikalisasi kunci kandidat tagging: `@lid` yang punya pemetaan
+ * identity_map menjadi bentuk `@s.whatsapp.net` supaya orang yang
+ * sama tidak dihitung dua kali (LID + nomor). Tanpa pemetaan, JID
+ * dikembalikan apa adanya.
+ */
+export function canonicalCandidateJid(
+  getAliases: ((jid: string) => readonly string[]) | undefined,
+  jid: string,
+): string {
+  const aliases = getAliases?.(jid) ?? [jid]
+  return aliases.find((a) => a.endsWith('@s.whatsapp.net')) ?? jid
+}
+
+/**
+ * Tambah satu kandidat ke Map dengan kunci kanonik. Bila kunci sudah
+ * ada: nama direktori/transkrip (bukan digit mentah) menang, nama
+ * pertama (paling baru dilihat) dipertahankan, alias digabung.
+ * Mengembalikan kunci kanonik yang dipakai.
+ */
+export function addCandidateTo(
+  map: Map<string, { name: string; aliases: readonly string[] }>,
+  getAliases: ((jid: string) => readonly string[]) | undefined,
+  jid: string,
+  name: string,
+  aliases: readonly string[],
+): string {
+  const key = canonicalCandidateJid(getAliases, jid)
+  const prev = map.get(key)
+  if (!prev) {
+    map.set(key, { name, aliases })
+    return key
+  }
+  const prevIsDigits = /^\d+$/.test(prev.name)
+  const merged = [...new Set([...prev.aliases, ...aliases])]
+  if (prevIsDigits && !/^\d+$/.test(name)) map.set(key, { name, aliases: merged })
+  else map.set(key, { name: prev.name, aliases: merged })
+  return key
+}
+
 export function resolveDirectoryMentions(
   queries: readonly string[],
   groupJids: readonly string[],
@@ -466,7 +511,7 @@ export function resolveDirectoryMentions(
     }
     seenJids.add(jid)
     const bare = jid.split('@')[0]?.split(':')[0] ?? ''
-    matches.push({ query: rawQuery, name: target.displayName ?? rawQuery, jid, bare })
+    matches.push({ query: rawQuery, name: target.displayName ?? rawQuery, jid, bare, ...(target.role ? { role: target.role } : {}) })
   }
   return { matches, skipped }
 }
@@ -1016,6 +1061,9 @@ export interface AgentTelemetryRecord {
   readonly toolResultChars: number
   readonly toolBudgetTruncated: boolean
   readonly contextPolicy: string
+  readonly attempts?: number
+  readonly attemptTokens?: number
+  readonly stepInputTokens?: readonly number[]
 }
 
 export interface AgentRunInput {
@@ -1097,8 +1145,12 @@ export function buildToolCallCapKey(toolName: string, args: unknown): string {
 // (ke-4 ditolak sebagai loop); argumen berbeda diizinkan; total maksimal
 // 12 pemanggilan tool per turn. check() mengembalikan pesan penolakan
 // untuk model, atau null bila panggilan boleh jalan.
+// M2-e: rem per NAMA tool — read_group_history maks 2x/turn walau
+// argumennya berbeda (deretan tanggal berbeda tetap satu tarikan besar).
+const PER_TOOL_MAX_CALLS: Readonly<Record<string, number>> = { read_group_history: 2 }
 export class ToolCallCap {
   private readonly counts = new Map<string, number>()
+  private readonly perToolCounts = new Map<string, number>()
   private total = 0
 
   check(toolName: string, args: unknown): string | null {
@@ -1108,6 +1160,12 @@ export class ToolCallCap {
     this.counts.set(key, count)
     if (count > MAX_SAME_TOOL_ARGS_CALLS) {
       return `Tool ${toolName} dengan argumen yang sama sudah dipanggil ${MAX_SAME_TOOL_ARGS_CALLS}x di turn ini - pakai hasil yang sudah ada dan jawab.`
+    }
+    const perToolCount = (this.perToolCounts.get(toolName) ?? 0) + 1
+    this.perToolCounts.set(toolName, perToolCount)
+    const perToolMax = PER_TOOL_MAX_CALLS[toolName]
+    if (perToolMax !== undefined && perToolCount > perToolMax) {
+      return `Tool ${toolName} sudah dipanggil ${perToolMax}x di turn ini — pakai hasil yang sudah ada (atau archive_aggregate untuk hitungan) dan jawab.`
     }
     if (this.total > MAX_TOOL_CALLS_PER_TURN) {
       return `Sudah ${MAX_TOOL_CALLS_PER_TURN} pemanggilan tool di turn ini - jawab dari hasil yang sudah ada.`
@@ -1258,6 +1316,43 @@ export function summarizeToolResult(toolName: string, result: unknown): string {
   return `${toolName} — ${parts.join(', ')}`
 }
 
+// Give-up deterministik (paket uji skala, 5 Des 2026): model sering
+// memanggil tool berulang kali setelah hasil kosong sampai langkah
+// habis tanpa jawaban akhir (33 trial tanpa jawaban + 49 fragmen sampah
+// di full-run 1.076). Setelah 2 hasil kosong BERTURUT-TURUT, prepareStep
+// memaksa model menjawab (toolChoice 'none') dari bukti yang ada.
+export const GIVE_UP_EMPTY_THRESHOLD = 2
+export const GIVE_UP_INSTRUCTIONS =
+  'Dua hasil tool terakhir kosong (tidak ditemukan / 0 hasil). BERHENTI memanggil tool. Jawab SEKARANG dari bukti yang sudah ada: sebutkan apa yang sudah dicek dan simpulkan "tidak bisa dipastikan" bila bukti tidak cukup. JANGAN memanggil tool lagi.'
+export function isEmptyToolResult(toolName: string, result: unknown): boolean {
+  if (result === null || result === undefined) return true
+  if (Array.isArray(result)) return result.length === 0
+  if (typeof result !== 'object') return String(result).trim() === ''
+  const r = result as Record<string, unknown>
+  if (typeof r.error === 'string' && r.error) return true
+  if (r.ok === false) return true
+  if (r.found === false) return true
+  if (typeof r.totalCount === 'number') return r.totalCount === 0
+  if (typeof r.total === 'number') return r.total === 0
+  if (typeof r.totalMatches === 'number') return r.totalMatches === 0
+  if (typeof r.hits === 'number') return r.hits === 0
+  for (const key of ['matches', 'people', 'buckets', 'members', 'entries', 'messages', 'rows'] as const) {
+    if (Array.isArray(r[key])) return (r[key] as unknown[]).length === 0
+  }
+  if (typeof r.transcript === 'string') return r.transcript.trim() === ''
+  return false
+}
+
+// Fragmen sampah (full-run 1.076, 55x = 5,1%): model mengembalikan dua
+// baris mirip instruksi sistem sebagai jawaban akhir, hampir selalu
+// setelah satu lookup_person not_found. Bukan jawaban — perlakukan
+// seperti teks kosong (retry sekali, lalu pesan status jujur).
+export function isGarbageFragmentText(text: string): boolean {
+  const t = text.trim()
+  if (!t || t.length > 200) return false
+  return /^##\s*direct answer\b[\s\S]{0,120}?proceeding straight to the technical detail\.?\s*$/i.test(t)
+}
+
 // Pesan status jujur bila turn berakhir dengan teks kosong. Menyebut
 // APA yang sudah diperiksa — tidak pernah kalimat kaleng generik.
 export function buildHonestEmptyReply(toolResults: readonly TurnToolResult[], maxChars = 900): string {
@@ -1399,8 +1494,10 @@ export function buildLookupPersonResult(name: string, groupName?: string): Looku
 }
 
 // Fase 3: peta pack + resep komposisi di blok aturan tool.
-// 11 resep total 1154 karakter (anggaran <= ~1.200) — pendek, tanpa
-// contoh panjang, tanpa menduplikasi blok kanonik anti-bocor.
+// 12 resep (anggaran lunak ~1.500 karakter; naik dari 11/1154 saat paket
+// uji skala — resep query_database + alias-resolve; pemotongan system
+// prompt tetap di dailyCharCap) — pendek, tanpa contoh panjang, tanpa
+// menduplikasi blok kanonik anti-bocor.
 // D1/D2/D3/D4/D5 adalah singkatan lokal yang didefinisikan di bullet
 // resep di bawah. Integrasi direktori staff: resep 6 diperbarui lewat
 // D4 lookup_person (dulu D3 dulu), resep 8 baru untuk CST. Perbaikan
@@ -1413,12 +1510,13 @@ export const AGENT_TOOL_RECIPES: readonly string[] = [
   'bandingkan 2 grup → D2 dua kali (satu per grup, rentang sama); bandingkan totalCount.',
   'tag orang paling aktif → D2 groupBy=sender → resolve_group_mentions → tag; jangan tebak nama.',
   'laporkan pelanggaran → D1/D2 kumpulkan bukti dulu → run_moderation_triage → sampaikan putusan yang diusulkan.',
-  '"siapa X?" → D4 lookup_person dulu (nama/alias/digit/jabatan), lalu D3 kind=members, lalu D2 groupBy=sender; jangan hanya cari vault.',
+  '"siapa X?" / "apakah X anggota grup?" / "pesan itu dikirim siapa?" → D4 lookup_person dulu untuk resolve alias → nama utama (mis. Valen→Vallen, Aizori→Zori), BARU D3 kind=members / jawab identitas; untuk pengirim pesan, query_database group_members by push_name; jangan jawab dari daftar nama sebelum resolve.',
   '"cek grup saat ini / baik-baik saja?" → D1 date=tanggal hari ini, sort=chronological, limit 50 + D2 groupBy=hour; JANGAN pakai pencarian relevansi tanpa tanggal.',
   '"guidernya mana / siapa / kualitas CST?" → D4 lookup_person "CST" (daftar 9 CST + catatan piket) atau D3 kind=members + saring peran CST.',
   '"coba lihat X" / "bagian Y juga" → D4 lookup_person nama/jabatan itu (dari pesan + jawaban sebelumnya).',
   '"tolong tag mereka" → resolve_group_mentions nama-nama dari jawaban sebelumnya.',
   '"siapa yang nge-tag/mention X?" → D5 who_mentioned (target + since bila disebut, jangkauan 24 jam); JANGAN read_group_history saja.',
+  '"berapa jumlah staff / CST / Archon?" → query_database tabel staff (count / group_by role) atau D4 "CST"; kutip total dari amplop, JANGAN jumlahkan bucket sendiri.',
 ]
 
 export function buildAgentToolRulesBlock(): string {
@@ -1426,16 +1524,18 @@ export function buildAgentToolRulesBlock(): string {
     'ATURAN WAJIB PEMANGGILAN TOOL:',
     '- Command bot: Untuk fitur di [DAFTAR COMMAND BOT], WAJIB panggil `dispatch_bot_tool` dengan `commandName` persis nama command dan `argsText` = argumennya. Contoh lintas pola: Pinterest -> `commandName: "pin", argsText: "<kata kunci>"`; putar lagu -> `commandName: "play", argsText: "<judul lagu>"`; voice note -> `commandName: "tts", argsText: "<teks>"`. Daftar itu LENGKAP — kalau yang diminta ada di daftar, tool-nya PASTI ada: JANGAN menolak, JANGAN suruh user mengetik command manual, JANGAN jawab dengan teks biasa. (Pengecualian: di grup OOC mode terbatas, command media/musik/download hanya boleh di Voice & Bot Room / DM — arahkan ke sana.)',
     '- Buat/edit gambar atau video AI di Bot Room / DM: panggil `flow_studio`.',
-    '- Arsip lintas grup (grup LAIN, publik): WAJIB panggil `search_cross_group_archive` dengan 1-2 kata kunci saja (BUKAN kalimat) dan `groupName` bila user menyebut grup tertentu. Bila hasil kosong, JANGAN jawab "tidak bisa mengakses arsip" — sebutkan kata kunci yang dipakai dan cakupannya (grup publik saja, sejak awal arsip tiap grup (lihat `archiveStart` di hasil tool)), lalu tawarkan kata kunci lain. Bila hasil menandai grup itu sebagai grup staff (internal) DAN kamu TIDAK sedang berada di grup itu, sampaikan jujur bahwa arsip grup itu bersifat internal dan tidak bisa diakses dari sini — bukan "tidak ditemukan". Bila kamu sedang berada DI DALAM grup itu, arsipnya boleh dibaca untuk member di sana — itu BUKAN bocor.',
+    '- Arsip lintas grup (grup LAIN, publik): WAJIB panggil `search_cross_group_archive` dengan 1-2 kata kunci saja (BUKAN kalimat) dan `groupName` bila user menyebut grup tertentu. Bila hasil kosong, JANGAN jawab "tidak bisa mengakses arsip" — sebutkan kata kunci yang dipakai dan cakupannya (grup publik saja, sejak awal arsip tiap grup (lihat `archiveStart` di hasil tool)), lalu tawarkan kata kunci lain. Bila hasil menandai grup itu sebagai grup staff (internal) DAN kamu TIDAK sedang berada di grup itu, sampaikan jujur bahwa arsip grup itu bersifat internal dan tidak bisa diakses dari sini — bukan "tidak ditemukan". Bila kamu sedang berada DI DALAM grup itu, arsipnya boleh dibaca untuk member di sana — itu BUKAN bocor. `groupName` hanya dari nama yang user sebut atau daftar `list_directory` kind=groups — JANGAN menebak nama grup (string kosong, bintang, atau all).',
     '- Periksa amplop bukti hasil `search_cross_group_archive` (`dateFilterApplied`, `requestedDate`, `from`/`to`, `totalCount`, `partial`) SEBELUM menjawab. Bila user menyebut tanggal DAN grup lain, WAJIB isi `groupName` DAN `date` (dan `endDate` bila rentang, `sender` bila menyebut seseorang) — JANGAN panggil tanpa `date` lalu merangkum pesan terbaru sebagai tanggal yang diminta. Bila `dateFilterApplied: false` padahal user minta tanggal, katakan kamu tidak bisa memfilter tanggal itu dan tanyakan klarifikasi — JANGAN menyajikan pesan tanggal lain sebagai tanggal yang diminta. Bila `totalCount: 0` pada tanggal diminta, jawab jujur "tidak ada pesan di tanggal itu". Bila `partial: true`, sebutkan total pesan hari itu dan bahwa yang ditampilkan hanya sebagian, lalu tawarkan penyempitan (kata kunci / rentang lebih pendek).',
-    '- Bila user bertanya seberapa ramai/aktif/sepi sebuah grup pada tanggal tertentu, atau siapa paling aktif di grup itu: panggil `archive_aggregate` dengan `groupName` + `date` (dan `endDate` bila rentang, maks 7 hari) + `groupBy` (`hour` untuk sepi/ramai per jam, `day` untuk per hari, `sender` untuk siapa paling aktif). Hasilnya hanya hitungan tanpa teks pesan; periksa amplop bukti (`totalCount`, `from`/`to`, `archiveStart`/`archiveEnd`, `truncated`) sebelum menjawab, dan JANGAN menyajikan hitungan seluruh arsip (tanpa `date`) sebagai hitungan tanggal tertentu.',
+    '- Bila user bertanya seberapa ramai/aktif/sepi sebuah grup pada tanggal tertentu, atau siapa paling aktif di grup itu: panggil `archive_aggregate` dengan `groupName` + `date` (dan `endDate` bila rentang, maks 7 hari) + `groupBy` (`hour` untuk sepi/ramai per jam, `day` untuk per hari, `sender` untuk siapa paling aktif). Hasilnya hanya hitungan tanpa teks pesan; periksa amplop bukti (`totalCount`, `from`/`to`, `archiveStart`/`archiveEnd`, `truncated`) sebelum menjawab, dan JANGAN menyajikan hitungan seluruh arsip (tanpa `date`) sebagai hitungan tanggal tertentu. Kutip `totalCount` dari amplop sebagai total — JANGAN jumlahkan bucket sendiri.',
     '- "Dari awal / sejak awal / sepanjang waktu / dari 28 September" (atau rentang lebih dari 7 hari): panggil `archive_aggregate` TANPA `date` — itu menghitung SELURUH arsip grup dan `archiveStart`/`archiveEnd` di hasil adalah cakupan sebenarnya. JANGAN mengarang rentang tanggal (mis. 29 Nov–5 Des) dan JANGAN menyajikan tanggal query sebagai awal arsip.',
     '- Pertanyaan kualitatif tanpa metrik ("kualitas CST?", "kinerja guider?", "bagus tidaknya X?"): JANGAN mengarang penilaian. (1) Panggil D4 `lookup_person` (daftar + peran) + D2 `archive_aggregate` groupBy=sender untuk grup + rentang yang relevan; (2) sajikan dengan pemisahan eksplisit — FAKTA (angka dari tool: pesan per CST, pangsa dari total), INDIKATOR (apa yang angka itu tunjukkan, mis. paling aktif), INTERPRETASI (dugaan yang masih perlu bukti), KESIMPULAN (hanya bila bukti cukup; kalau tidak, katakan belum bisa disimpulkan); (3) sebutkan apa yang TIDAK bisa diukur dari arsip: kecepatan balasan, kepuasan member, penyelesaian masalah, dan jadwal piket (belum ada) — tanpa data itu, nilai "bagus/buruk" tidak boleh keluar.',
     '- Bila user bertanya grup apa saja yang bisa dicari, atau siapa saja member sebuah grup: panggil `list_directory` (`kind: "groups"` untuk daftar grup publik; `kind: "members"` + `groupName` untuk daftar member, hasilnya nama saja tanpa nomor).',
     '- Rencana per turn: di langkah pertamamu, tulis rencana 1 baris diawali `RENCANA:` (maks ~200 karakter, mis. `RENCANA: total per jam → contoh pesan → jawab`), lalu panggil tool pertama sesuai rencana. Rencana itu dibawa sebagai instruksi langkah berikut dan dibuang setelah turn — JANGAN tampilkan di jawaban akhir.',
     '- Resep komposisi (D1=`search_cross_group_archive`, D2=`archive_aggregate`, D3=`list_directory`, D4=`lookup_person`, D5=`who_mentioned` — ikuti pola ini, jangan improvisasi tool):\n' +
       AGENT_TOOL_RECIPES.map((r, i) => `  ${i + 1}. ${r}`).join('\n'),
+    '- Tanya database langsung pakai `query_database` (read-only, BUKAN SQL): tabel `staff` (primaryName, aliases, roles, digits) | `group_members` (senderName, digits, isMember, lastSeenWib) | arsip `public_group_chat_archive` / `pillar_group_chat_archive` / `group_chat_archive` (timeWib, senderName, digits, text hanya bila includeText=true) | `user_memory_slots` (slotKey, slotValue). Filter `where`: groupName (dari list_directory), sender (nama/alias/digit), pushName, dateFrom/dateTo `YYYY-MM-DD` WIB, keyword, role, slotKey, isMember. Agregasi: `agg: "count"` atau `agg: "group_by"` + `groupBy` sender/hour/day/role. Limit maks 150, `includeText` default false. Hasil selalu membawa amplop — KUTIP `totalCount` dari amplop, jangan hitung sendiri; JID/nomor lengkap tidak pernah muncul, hanya 4 digit akhir.',
     '- Panggil member dengan nama utama; alias boleh disebut sebagai alias; Papa/Mama/mom bukan nama.',
+    '- Bila 2 hasil tool berturut-turut kosong (tidak ditemukan / 0 hasil), BERHENTI memanggil tool dan jawab dari bukti yang ada — sebutkan yang sudah dicek dan simpulkan "tidak bisa dipastikan" bila bukti tidak cukup.',
     '- Rekap grup INI: panggil `read_group_history` (jendela waktu: default 1 jam terakhir, `hours` hingga 24) lalu rangkum dari transkrip itu; JANGAN panggil `search_cross_group_archive` untuk grup tempat kamu berada. Ingat: 50 pesan terakhir grup ini sudah ada di konteksmu; bila rapat baru saja selesai, rangkum langsung dari situ. Bila user menyebut tanggal/periode (mis. "tanggal 30", "kemarin", "30 Nov"), isi `date` dengan tanggal itu (dan `endDate` bila rentang beberapa hari) — JANGAN memanggil tanpa `date` lalu merangkum pesan terbaru sebagai tanggal yang diminta.',
     '- Info dunia/lore/panduan Allyssea atau cek Sona/karakter: panggil `search_knowledge_vault` / tool Sona.',
     '- Lapor spam/toxic/pelanggaran UU OOC atau minta mute/warn: panggil `run_moderation_triage`.',
@@ -1466,6 +1566,8 @@ export class AllysseaAgentService implements Service {
   private usageWarned80For = ''
   private usageWarned100For = ''
   private readonly telemetryLog: AgentTelemetryRecord[] = []
+  /** Set peserta terakhir yang berhasil dibaca per grup — fallback bila getGroupMetadata gagal. */
+  private readonly lastGoodParticipants = new Map<string, { jids: readonly string[]; atMs: number }>()
   // Rekap turn sebelumnya per (grup, pengirim) — in-process saja.
   private readonly prevTurnRecap = new Map<string, string>()
 
@@ -1542,26 +1644,26 @@ export class AllysseaAgentService implements Service {
     }
   }
 
-  recordDailyUsage(inputTokens: number, outputTokens: number, dateWib: string = wibDateString()): DailyUsageSummary {
+  recordDailyUsage(inputTokens: number, outputTokens: number, dateWib: string = wibDateString(), countTurn = true): DailyUsageSummary {
     const db = this.ensureUsageDb()
     let row: { inputTokens: number; outputTokens: number; turns: number }
     if (db) {
       db.prepare(`
         INSERT INTO agent_daily_usage (date, input_tokens, output_tokens, turns, updated_at)
-        VALUES (@date, @inputTokens, @outputTokens, 1, @now)
+        VALUES (@date, @inputTokens, @outputTokens, @turns, @now)
         ON CONFLICT(date) DO UPDATE SET
           input_tokens = input_tokens + excluded.input_tokens,
           output_tokens = output_tokens + excluded.output_tokens,
-          turns = turns + 1,
+          turns = turns + excluded.turns,
           updated_at = excluded.updated_at
-      `).run({ date: dateWib, inputTokens, outputTokens, now: Date.now() })
+      `).run({ date: dateWib, inputTokens, outputTokens, turns: countTurn ? 1 : 0, now: Date.now() })
       const found = db
         .prepare('SELECT input_tokens AS inputTokens, output_tokens AS outputTokens, turns FROM agent_daily_usage WHERE date = ?')
         .get(dateWib) as { inputTokens: number; outputTokens: number; turns: number }
       row = found
     } else {
       const prev = this.usageMemory.get(dateWib) ?? { inputTokens: 0, outputTokens: 0, turns: 0 }
-      row = { inputTokens: prev.inputTokens + inputTokens, outputTokens: prev.outputTokens + outputTokens, turns: prev.turns + 1 }
+      row = { inputTokens: prev.inputTokens + inputTokens, outputTokens: prev.outputTokens + outputTokens, turns: prev.turns + (countTurn ? 1 : 0) }
       this.usageMemory.set(dateWib, row)
     }
     const summary = this.summarizeUsage(dateWib, row)
@@ -1789,6 +1891,11 @@ export class AllysseaAgentService implements Service {
       .slice(0, dailyCharCap)
 
     const toolsCalled: string[] = []
+    // M2-a/M2-b: hitung SEMUA percobaan model dalam turn ini (bukan
+    // hanya yang terakhir) + token per langkah, untuk telemetri.
+    let attemptCount = 0
+    let attemptInputTokens = 0
+    let attemptOutputTokens = 0
     // Fase 3: telemetri per tool (nama + sukses/gagal + hitungan +
     // karakter hasil) — dicatat di wrapper tool di bawah, bukan di
     // tiap execute, supaya semua tool terhitung (D2/D3 sebelumnya 0).
@@ -1798,9 +1905,13 @@ export class AllysseaAgentService implements Service {
     // mengembalikan teks kosong setelah tool berhasil, dan rekap
     // antar-turn (komitmen berikutnya). Maks 12 entri (cap tool/turn).
     const toolResultLog: TurnToolResult[] = []
+    // Give-up deterministik: hasil kosong BERTURUT-TURUT; hasil berisi
+    // bukti me-reset hitungan (lihat prepareStep di runWithModel).
+    let consecutiveEmptyResults = 0
     const recordToolResult = (toolName: string, ok: boolean, result: unknown): void => {
       toolResultLog.push({ tool: toolName, ok, summary: summarizeToolResult(toolName, result) })
       if (toolResultLog.length > MAX_TOOL_CALLS_PER_TURN) toolResultLog.shift()
+      consecutiveEmptyResults = isEmptyToolResult(toolName, result) ? consecutiveEmptyResults + 1 : 0
     }
     let mediaToolDispatches = 0
 
@@ -1838,7 +1949,10 @@ export class AllysseaAgentService implements Service {
           toolsCalled.push('read_group_history')
           if (!isGroup) return { available: false, reason: 'Bukan ruang grup.' }
           if (limit > 120) usedArchiveExpansion = true
-          const archiveBudgetChars = Math.min(120_000, this.archiveTokenBudget * 3)
+          // M2-c: tarikan transkrip tunggal terbesar dipotong separuh —
+          // 60 ribu karakter (~240-400 baris) masih jauh di atas yang
+          // bisa dirangkum bermakna dalam satu jawaban.
+          const archiveBudgetChars = Math.min(60_000, this.archiveTokenBudget * 3)
           const rangeOf = (rows: readonly { timestampMs: number }[]): { from: string | null; to: string | null } => {
             if (rows.length === 0) return { from: null, to: null }
             let min = rows[0]!.timestampMs
@@ -2499,6 +2613,168 @@ export class AllysseaAgentService implements Service {
         },
       }),
 
+      query_database: tool({
+        description: 'Tanya database Allybot langsung dengan spesifikasi terstruktur (read-only, BUKAN SQL mentah). Tabel: `staff` (direktori: primaryName, aliases, roles, digits), `group_members` (member grup ini / grup lain via groupName), arsip `public_group_chat_archive` / `pillar_group_chat_archive` / `group_chat_archive` (pesan lama), `user_memory_slots` (slot nickname/nametag). Dipakai untuk pertanyaan hitungan ("berapa jumlah staff/CST?", "siapa paling aktif?", "berapa pesan tanggal X?"), daftar ("siapa saja member Guide?"), dan identitas pengirim ("pesan itu dikirim siapa?"). Hasil selalu membawa amplop (totalCount, from/to, partial) — KUTIP total dari amplop, jangan hitung sendiri. Tanggal pakai YYYY-MM-DD (WIB) — jangan hitung epoch sendiri. `includeText` default false (agregasi tanpa isi pesan). JID/nomor lengkap tidak pernah muncul — hanya 4 digit akhir.',
+        inputSchema: z.object({
+          table: z.enum(['public_group_chat_archive', 'pillar_group_chat_archive', 'group_chat_archive', 'group_members', 'user_memory_slots', 'staff']).describe('Tabel yang ditanya.'),
+          agg: z.enum(['count', 'group_by']).optional().describe('"count" = hanya total; "group_by" = hitungan per bucket (butuh groupBy).'),
+          groupBy: z.enum(['sender', 'hour', 'day', 'role']).optional().describe('Bucket agregasi: sender/hour/day (arsip), role (staff).'),
+          where: z.object({
+            groupName: z.string().min(2).max(80).optional().describe('Nama grup (dari list_directory kind=groups); kosong = grup ini.'),
+            sender: z.string().min(1).max(60).optional().describe('Nama/alias/digit pengirim.'),
+            pushName: z.string().min(1).max(120).optional().describe('Fragmen nama tampilan pengirim.'),
+            dateFrom: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional().describe('Awal rentang WIB (YYYY-MM-DD).'),
+            dateTo: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional().describe('Akhir rentang WIB (YYYY-MM-DD, inklusif).'),
+            keyword: z.string().min(1).max(140).optional().describe('Kata kunci isi pesan (arsip).'),
+            role: z.string().min(1).max(80).optional().describe('Jabatan (staff): mis. "Community Support Team", "CST", "Archon".'),
+            slotKey: z.string().min(1).max(80).optional().describe('Kunci slot (user_memory_slots): mis. "nickname".'),
+            isMember: z.boolean().optional().describe('Hanya member aktif (group_members).'),
+          }).optional(),
+          orderBy: z.enum(['count_desc', 'count_asc', 'date_desc', 'date_asc', 'name_asc']).optional(),
+          limit: z.number().int().min(1).max(150).optional().describe('Maks baris/bucket (default 50, maks 150).'),
+          includeText: z.boolean().optional().describe('Sertakan isi pesan (arsip saja; default false).'),
+        }),
+        execute: async ({ table, agg, groupBy, where, orderBy, limit, includeText }) => {
+          toolsCalled.push('query_database')
+          // Tabel virtual `staff`: dari direktori JSON, tanpa SQL.
+          if (table === 'staff') {
+            const norm = (s: string): string => s.trim().toLowerCase()
+            const STAFF_ROLE_ALIASES: Readonly<Record<string, string>> = {
+              cst: 'Community Support Team',
+              guider: 'Community Support Team',
+              'community support team': 'Community Support Team',
+            }
+            let filtered = [...getStaffDirectory().allPeople()]
+            if (where?.sender) {
+              const q = norm(where.sender)
+              const digits = /^\d+$/.test(q) ? q : null
+              filtered = filtered.filter((p) =>
+                norm(p.primaryName).includes(q) ||
+                p.aliases.some((a) => norm(a).includes(q)) ||
+                (digits !== null && p.digits.endsWith(digits)),
+              )
+            }
+            if (where?.role) {
+              const q = norm(where.role)
+              const canonical = STAFF_ROLE_ALIASES[q] ?? null
+              filtered = filtered.filter((p) =>
+                p.roles.some((r) => norm(r).includes(q) || (canonical !== null && norm(r) === norm(canonical))),
+              )
+            }
+            const totalCount = filtered.length
+            const cappedLimit = Math.min(Math.max(limit ?? 50, 1), 150)
+            const staffBase = {
+              ok: true,
+              table,
+              filtersApplied: {
+                table,
+                ...(where?.sender ? { sender: where.sender } : {}),
+                ...(where?.role ? { role: where.role } : {}),
+                ...(agg ? { agg } : {}),
+                ...(groupBy ? { groupBy } : {}),
+              },
+              fromWib: null,
+              toWib: null,
+              totalCount,
+            }
+            if (agg === 'count') return { ...staffBase, returnedCount: 0, partial: false }
+            if (agg === 'group_by') {
+              if (groupBy !== 'role') {
+                return { ...staffBase, returnedCount: 0, partial: false, error: 'groupBy untuk tabel staff hanya "role"' }
+              }
+              const counts = new Map<string, number>()
+              for (const p of filtered) {
+                for (const r of p.roles) counts.set(r, (counts.get(r) ?? 0) + 1)
+              }
+              const buckets = [...counts.entries()]
+                .map(([key, count]) => ({ key, count }))
+                .sort((a, b) => b.count - a.count || a.key.localeCompare(b.key))
+                .slice(0, cappedLimit)
+              return { ...staffBase, returnedCount: buckets.length, partial: false, buckets }
+            }
+            const sorted = orderBy === 'name_asc'
+              ? [...filtered].sort((a, b) => a.primaryName.localeCompare(b.primaryName))
+              : filtered
+            const rows = sorted.slice(0, cappedLimit).map((p) => ({
+              primaryName: p.primaryName,
+              aliases: [...p.aliases],
+              roles: [...p.roles],
+              digits: p.digits,
+              confidence: p.confidence,
+              source: p.source,
+            }))
+            return { ...staffBase, returnedCount: rows.length, partial: totalCount > rows.length, rows }
+          }
+          // Tabel SQL: groupName -> JID server-side (jangan pernah dari model).
+          const rawGroups = gatekeeper?.listOfficialGroups?.() ?? []
+          let groupJid: string | null = input.message.remoteJid ?? null
+          if (where?.groupName?.trim()) {
+            const resolved = resolveArchiveGroup(rawGroups, where.groupName, input.message.remoteJid)
+            if (resolved.groupNotFound) {
+              return {
+                ok: false,
+                table,
+                filtersApplied: { table, groupName: where.groupName },
+                fromWib: null,
+                toWib: null,
+                totalCount: 0,
+                returnedCount: 0,
+                partial: false,
+                error: 'group_not_found',
+                groupNotFound: resolved.groupNotFound,
+                availablePublicGroups: resolved.availablePublicGroups,
+                suggestedGroups: resolved.suggestedGroups ?? [],
+              }
+            }
+            if (resolved.staffGroup && !resolved.isOwnGroup) {
+              return {
+                ok: false,
+                table,
+                filtersApplied: { table, groupName: where.groupName },
+                fromWib: null,
+                toWib: null,
+                totalCount: 0,
+                returnedCount: 0,
+                partial: false,
+                isStaffGroup: true,
+                staffGroupName: resolved.staffGroup.name,
+                staffGroupTier: resolved.staffGroup.tier,
+                error: 'Grup itu bersifat internal dan tidak bisa diakses dari sini.',
+              }
+            }
+            if (resolved.groupJid) groupJid = resolved.groupJid
+          }
+          if (!ltmMemory) {
+            return {
+              ok: false,
+              table,
+              filtersApplied: { table },
+              fromWib: null,
+              toWib: null,
+              totalCount: 0,
+              returnedCount: 0,
+              partial: false,
+              error: 'database tidak tersedia',
+            }
+          }
+          const spec: QueryDatabaseSpec = {
+            table: table as QueryDatabaseSpec['table'],
+            ...(agg ? { agg } : {}),
+            ...(groupBy && groupBy !== 'role' ? { groupBy } : {}),
+            ...(where ? { where } : {}),
+            ...(orderBy ? { orderBy } : {}),
+            ...(limit !== undefined ? { limit } : {}),
+            ...(includeText !== undefined ? { includeText } : {}),
+          }
+          const result = await ltmMemory.queryDatabase(spec, groupJid)
+          this.logger?.info(
+            { tool: 'query_database', table, totalCount: result.totalCount, returnedCount: result.returnedCount, partial: result.partial },
+            'db query',
+          )
+          return result
+        },
+      }),
+
       lookup_person: tool({
         description: 'Cari siapa seseorang di Allyssea dari nama, alias, 4 digit akhir nomor, atau jabatan (mis. "Konami", "Izuna", "Head of Artificer", "CST"). Hasil: nama utama, alias, jabatan, confidence, sumber (bagan/arsip/Vallen) — TANPA nomor/JID. Bila nama dipakai >1 orang atau hanya sapaan kontekstual (Papa/Mama/mom), hasil menyatakan perlu klarifikasi / bukan nama orang — jangan ditebak.',
         inputSchema: z.object({
@@ -2559,15 +2835,13 @@ export class AllysseaAgentService implements Service {
             : []
           const candidates = new Map<string, { name: string; aliases: readonly string[] }>()
           for (const m of directoryNames) {
-            candidates.set(m.senderJid, { name: m.pushName, aliases: m.aliases })
+            addCandidateTo(candidates, getAliases, m.senderJid, m.pushName, m.aliases)
           }
           for (const [jid, name] of recentParticipants) {
-            const prev = candidates.get(jid)
-            candidates.set(jid, { name, aliases: prev?.aliases ?? [] })
+            addCandidateTo(candidates, getAliases, jid, name, [])
           }
           if (input.message.senderJid && input.message.pushName) {
-            const prev = candidates.get(input.message.senderJid)
-            candidates.set(input.message.senderJid, { name: input.message.pushName, aliases: prev?.aliases ?? [] })
+            addCandidateTo(candidates, getAliases, input.message.senderJid, input.message.pushName, [])
           }
           let metadataOk = false
           let metadataCount = 0
@@ -2577,7 +2851,7 @@ export class AllysseaAgentService implements Service {
               metadataOk = true
               metadataCount = meta.participants.length
               for (const p of meta.participants) {
-                if (!candidates.has(p.jid)) candidates.set(p.jid, { name: p.jid.split('@')[0] ?? p.jid, aliases: [] })
+                addCandidateTo(candidates, getAliases, p.jid, p.jid.split('@')[0] ?? p.jid, [])
               }
             } catch {
               // metadata gagal: kandidat tinggal direktori + transkrip
@@ -2689,33 +2963,54 @@ export class AllysseaAgentService implements Service {
           // T1: kandidat nama dari direktori member persisten (semua yang
           // pernah bicara di grup ini) + 50 pesan terakhir + pengirim.
           // Nama dari metadata WA tidak ada — metadata hanya memberi nomor.
+          // Kunci kandidat DIKANONIKALISASI lewat identity_map (LID -> nomor)
+          // supaya orang yang sama tidak dihitung dua kali.
+          const getAliases = (jid: string): readonly string[] => gatekeeper?.getIdentityAliases?.(jid) ?? [jid]
           const directoryNames = ltmMemory
             ? await ltmMemory.getGroupMemberNames(input.message.remoteJid).catch(() => [])
             : []
           const candidates = new Map<string, { name: string; aliases: readonly string[] }>()
+          let canonicalized = 0
+          const addCandidate = (jid: string, name: string, aliases: readonly string[]): void => {
+            const key = addCandidateTo(candidates, getAliases, jid, name, aliases)
+            if (key !== jid) canonicalized++
+          }
           for (const m of directoryNames) {
-            candidates.set(m.senderJid, { name: m.pushName, aliases: m.aliases })
+            addCandidate(m.senderJid, m.pushName, m.aliases)
           }
           for (const [jid, name] of recentParticipants) {
-            const prev = candidates.get(jid)
-            candidates.set(jid, { name, aliases: prev?.aliases ?? [] })
+            addCandidate(jid, name, [])
           }
           if (input.message.senderJid && input.message.pushName) {
-            const prev = candidates.get(input.message.senderJid)
-            candidates.set(input.message.senderJid, { name: input.message.pushName, aliases: prev?.aliases ?? [] })
+            addCandidate(input.message.senderJid, input.message.pushName, [])
           }
           let metadataOk = false
           let metadataCount = 0
+          let metadataFallback: 'cached' | undefined
           if (input.whatsapp?.getGroupMetadata) {
             try {
               const meta = await input.whatsapp.getGroupMetadata(input.message.remoteJid)
               metadataOk = true
               metadataCount = meta.participants.length
+              this.lastGoodParticipants.set(input.message.remoteJid, {
+                jids: meta.participants.map((p) => p.jid),
+                atMs: Date.now(),
+              })
               for (const p of meta.participants) {
-                if (!candidates.has(p.jid)) candidates.set(p.jid, { name: p.jid.split('@')[0] ?? p.jid, aliases: [] })
+                addCandidate(p.jid, p.jid.split('@')[0] ?? p.jid, [])
               }
             } catch {
-              // metadata gagal: kandidat tinggal dari direktori + transkrip; metadataOk=false memberitahu model
+              // metadata gagal: pakai set peserta terakhir yang berhasil
+              // dibaca (maks 15 menit) supaya universe tidak menyusut
+              // diam-diam; bila tidak ada cache, kandidat tinggal dari
+              // direktori + transkrip; metadataOk=false memberitahu model.
+              const cached = this.lastGoodParticipants.get(input.message.remoteJid)
+              if (cached && Date.now() - cached.atMs <= LAST_GOOD_PARTICIPANTS_TTL_MS) {
+                metadataFallback = 'cached'
+                for (const jid of cached.jids) {
+                  addCandidate(jid, jid.split('@')[0] ?? jid, [])
+                }
+              }
             }
           }
           const normalizeNameQuery = (raw: string): string =>
@@ -2733,7 +3028,7 @@ export class AllysseaAgentService implements Service {
             const token = mentionTokens.tokenFor(m.jid)
             pendingMentions.add(m.jid)
             resolvedMentions.set(m.jid, { name: m.name, bare: m.bare, token })
-            matches.push({ query: m.query, name: m.name, mentionToken: token })
+            matches.push({ query: m.query, name: m.name, mentionToken: token, ...(m.role ? { role: m.role } : {}) })
             directoryMatchedQueries.add(normalizeNameQuery(m.query))
           }
           for (const s of directoryResult.skipped) {
@@ -2761,7 +3056,7 @@ export class AllysseaAgentService implements Service {
             const q = normalizeNameQuery(rawQuery)
             if (!q || directoryMatchedQueries.has(q) || directoryBlockedQueries.has(q)) continue
             const seenJids = new Set<string>()
-            for (const [jid, cand] of candidates.entries()) {
+            for (const [jid, cand] of [...candidates.entries()].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))) {
               if (matches.filter((m) => m.query === rawQuery).length >= 5) break
               if (seenJids.has(jid)) continue
               const aliases = gatekeeper?.getIdentityAliases?.(jid) ?? [jid]
@@ -2799,7 +3094,7 @@ export class AllysseaAgentService implements Service {
           const unresolved = [...unresolvedByQuery.values()]
           // T4: satu baris debug per pemanggilan (tanpa isi pesan).
           this.logger?.info(
-            { tool: 'resolve_group_mentions', queries: namesOrNumbers, candidates: candidates.size, directory: directoryNames.length, metadataOk, matches: matches.length, directoryMatches: directoryResult.matches.length, unresolved: unresolved.length },
+            { tool: 'resolve_group_mentions', queries: namesOrNumbers, candidates: candidates.size, directory: directoryNames.length, metadataOk, metadataFallback, lidCandidates: [...candidates.keys()].filter((k) => k.endsWith('@lid')).length, canonicalized, matches: matches.length, directoryMatches: directoryResult.matches.length, unresolved: unresolved.length },
             'member resolve',
           )
           return {
@@ -2809,7 +3104,8 @@ export class AllysseaAgentService implements Service {
             searchedCandidates: candidates.size,
             directoryNames: directoryNames.length,
             metadataOk,
-            nameWindow: `direktori staff (nama/alias/jabatan) + direktori ${directoryNames.length} nama member + 50 pesan terakhir + metadata ${metadataOk ? `${metadataCount} anggota (tanpa nama)` : 'gagal diambil'}`,
+            ...(metadataFallback ? { metadataFallback } : {}),
+            nameWindow: `direktori staff (nama/alias/jabatan) + direktori ${directoryNames.length} nama member + 50 pesan terakhir + metadata ${metadataOk ? `${metadataCount} anggota (tanpa nama)` : metadataFallback === 'cached' ? 'gagal diambil — dipakai daftar anggota terakhir yang tersimpan' : 'gagal diambil'}`,
             ...(matches.length === 0 ? { reason: 'not_found_in_checked_scope' } : {}),
           }
         },
@@ -3411,6 +3707,15 @@ export class AllysseaAgentService implements Service {
           abortSignal: AbortSignal.timeout(AGENT_TIMEOUT_MS),
           prepareStep: async ({ steps, stepNumber }) => {
             if (stepNumber === 0) return {}
+            // Give-up deterministik: 2 hasil tool kosong berturut-turut
+            // -> paksa model menjawab dari bukti yang ada (toolChoice
+            // 'none'), bukan memanggil tool lagi sampai langkah habis.
+            if (consecutiveEmptyResults >= GIVE_UP_EMPTY_THRESHOLD) {
+              return {
+                system: `${scratchpad.planInstructions(systemPrompt)}\n${GIVE_UP_INSTRUCTIONS}`,
+                toolChoice: 'none',
+              }
+            }
             // Rencana dibawa sebagai instruksi langkah (`{ system }`),
             // BUKAN pesan sistem di `messages` — pesan sistem di tengah
             // percakapan ditolak AI SDK v7 (InvalidPromptError) dan
@@ -3420,6 +3725,13 @@ export class AllysseaAgentService implements Service {
           },
         })
         const [text, steps, usage] = await Promise.all([result.text, result.steps, result.usage])
+        // M2-a: hitung SEMUA percobaan (primer, retry 429, retry
+        // anti-menyerah, fallback) — bukan hanya percobaan terakhir.
+        // turns tidak dihitung di sini (sekali per turn di bawah).
+        this.recordDailyUsage(usage.inputTokens ?? 0, usage.outputTokens ?? 0, wibDateString(), false)
+        attemptCount += 1
+        attemptInputTokens += usage.inputTokens ?? 0
+        attemptOutputTokens += usage.outputTokens ?? 0
         return { text, steps, usage }
       } catch (error) {
         // P2.7: 429 dengan reset singkat (JetBrains ~2-8 detik) ditunggu
@@ -3455,6 +3767,13 @@ export class AllysseaAgentService implements Service {
         usedModelId = this.fallbackModelId
         ;({ text, steps, usage } = await runWithModel(this.fallbackModelId, true))
       } else {
+        // M1-a: catat bentuk error akhir supaya insiden berikutnya bisa
+        // diklasifikasi dari jurnal (bukan menebak dari "Lagi pusing").
+        const failure = describeAiError(primaryErr)
+        this.logger?.warn(
+          { errorName: failure.name, ...(failure.status !== undefined ? { status: failure.status } : {}), messageSnippet: failure.messageSnippet },
+          'Agent model failed with fallback disabled; failing total',
+        )
         throw primaryErr
       }
     }
@@ -3462,8 +3781,9 @@ export class AllysseaAgentService implements Service {
     // Anti-menyerah-diam-diam: teks kosong (atau hanya baris RENCANA)
     // setelah tool BERHASIL bukan jawaban — coba sekali lagi dengan
     // hasil tool di konteks; bila tetap kosong, pesan status jujur
-    // (di bawah) yang menyebut apa yang sudah diperiksa.
-    if (!stripTurnScratchpad(text).trim() && toolResultLog.some((r) => r.ok)) {
+    // (di bawah) yang menyebut apa yang sudah diperiksa. Fragmen sampah
+    // (## Direct Answer ...) diperlakukan sama seperti teks kosong.
+    if ((!stripTurnScratchpad(text).trim() || isGarbageFragmentText(text)) && toolResultLog.some((r) => r.ok)) {
       this.logger?.warn(
         { tools: toolResultLog.filter((r) => r.ok).map((r) => r.tool) },
         'Agent returned empty text after successful tools; retrying once with tool results in context',
@@ -3492,6 +3812,9 @@ export class AllysseaAgentService implements Service {
       outputTokens: usage.outputTokens ?? 0,
       reasoningTokens: usage.outputTokenDetails?.reasoningTokens ?? 0,
       toolsCalled: [...toolsCalled],
+      attempts: attemptCount,
+      attemptTokens: attemptInputTokens + attemptOutputTokens,
+      stepInputTokens: steps.map((s) => s.usage?.inputTokens ?? 0),
       // Fase 3: toolResultChars diukur dari hasil tool yang benar-benar
       // dikembalikan ke model (semua tool, via wrapper) — bukan dari
       // penghitung anggaran yang hanya disentuh sebagian tool (dulu D2/D3
@@ -3508,9 +3831,10 @@ export class AllysseaAgentService implements Service {
     if (this.telemetryLog.length > MAX_TELEMETRY_RECORDS) {
       this.telemetryLog.shift()
     }
-    // P1: akuntansi biaya harian — catat token turn ini ke penghitung
-    // kumulatif hari ini (SQLite bila tersedia, bila tidak in-memory).
-    const dailyUsage = this.recordDailyUsage(usage.inputTokens ?? 0, usage.outputTokens ?? 0)
+    // P1: akuntansi biaya harian — token tiap percobaan sudah dicatat di
+    // runWithModel (M2-a); panggilan ini hanya menghitung 1 turn (0 token)
+    // lalu membaca total hari ini (SQLite bila tersedia, bila tidak in-memory).
+    const dailyUsage = this.recordDailyUsage(0, 0)
     this.logger?.info(
       { agentTelemetry: telemetry, dailyTotalTokens: dailyUsage.totalTokens },
       'Chlona agentic turn completed',
@@ -3518,10 +3842,11 @@ export class AllysseaAgentService implements Service {
 
     // Fase 3: rencana `RENCANA:` adalah catatan internal turn — jangan
     // sampai terkirim ke user bila model menuliskannya sebagai teks.
-    // Teks kosong setelah semua upaya (termasuk retry) TIDAK PERNAH
-    // jadi kalimat kaleng generik — kirim status jujur dari hasil tool.
+    // Teks kosong / fragmen sampah setelah semua upaya (termasuk retry)
+    // TIDAK PERNAH jadi kalimat kaleng generik — kirim status jujur
+    // dari hasil tool.
     let finalText = stripTurnScratchpad(text).trim()
-    if (!finalText) {
+    if (!finalText || isGarbageFragmentText(finalText)) {
       finalText = buildHonestEmptyReply(toolResultLog)
       this.logger?.warn(
         { tools: toolResultLog.map((r) => r.tool) },
