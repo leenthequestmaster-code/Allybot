@@ -7,6 +7,7 @@ import { isGroupJid } from '../framework/validation.js'
 import {
   AGENT_PRIMARY_MODEL,
   sanitizeUntrustedTranscript,
+  type AllysseaAgentService,
 } from './allyssea-agent-service.js'
 import {
   ALLOWED_AGENT_USER_SLOTS,
@@ -156,6 +157,8 @@ export class SleepConsolidationService implements Service {
     readonly scopeType: 'dm' | 'group'
     readonly transcriptBlock: string
     readonly participants: readonly string[]
+    // G1: dipanggil dengan pemakaian token nyata chunk ini (bila ada).
+    readonly onUsage?: (inputTokens: number, outputTokens: number) => void
   }): Promise<ConsolidationOutput> {
     if (this.evaluator) {
       return await this.evaluator(params)
@@ -215,6 +218,14 @@ export class SleepConsolidationService implements Service {
       })
 
       const steps = await res.steps
+      // G1: catat pemakaian chunk ke akuntansi harian yang sama (A-H2).
+      try {
+        const usage = await res.usage
+        if (usage && params.onUsage) params.onUsage(usage.inputTokens ?? 0, usage.outputTokens ?? 0)
+      } catch {
+        // Pemakaian tidak tersedia — chunk tetap diproses; akuntansi
+        // turn agent (yang selalu tercatat) tetap menjadi sumber utama.
+      }
       if (!captured) {
         const tc = steps.flatMap((s) => s.toolCalls || []).find((c) => c.toolName === 'submit_consolidation')
         if (tc && 'input' in tc) {
@@ -276,6 +287,19 @@ export class SleepConsolidationService implements Service {
       return empty
     }
 
+    // A-H2/G1: jalur sistem latar ikut limit harian — pass dilewati
+    // diam-diam (log saja, tanpa spam ke user) saat limit tercapai.
+    // (Di produksi evaluator tidak pernah di-set; evaluator hanya
+    // pengganti model di test — gate tetap diberlakukan di sini.)
+    const agentSvc = getServiceSafe<AllysseaAgentService>(svcs, 'allyssea-agent')
+    if (agentSvc?.isDailyUsageLimitReached()) {
+      this.logger?.warn('sleep consolidation pass skipped: daily AI usage limit reached')
+      return empty
+    }
+    const recordChunkUsage = (inputTokens: number, outputTokens: number): void => {
+      agentSvc?.recordExternalUsage(inputTokens, outputTokens)
+    }
+
     this.running = true
     const startedAt = Date.now()
     let groupsProcessed = 0
@@ -319,6 +343,7 @@ export class SleepConsolidationService implements Service {
             scopeType: 'group',
             transcriptBlock: sanitizeUntrustedTranscript(lines, 50_000),
             participants: [...participantMap.keys()],
+            onUsage: recordChunkUsage,
           })
 
           const maxTs = rows[rows.length - 1]?.timestampMs ?? Date.now()
@@ -381,6 +406,7 @@ export class SleepConsolidationService implements Service {
               scopeType: 'dm',
               transcriptBlock: sanitizeUntrustedTranscript(lines, 40_000),
               participants: senderBare ? [senderBare] : [],
+              onUsage: recordChunkUsage,
             })
 
             const maxTs = freshTurns[freshTurns.length - 1]?.at ?? Date.now()

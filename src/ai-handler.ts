@@ -1,6 +1,6 @@
 import OpenAI from 'openai'
 import { buildNowWibHeader, buildPersonaSystemPrompt, CHLONA_CANONICAL_SAFETY_BLOCK, CHLONA_PERSONA_DIET } from './services/ai-persona-engine.js'
-import { classifyAiError, formatRateLimitWait, isRateLimitError, noteRateLimit, parseRateLimitResetMs, sleep, waitForRateLimitGate } from './services/rate-limit-gate.js'
+import { classifyAiError, DailyUsageLimitError, formatRateLimitWait, isRateLimitError, noteRateLimit, parseRateLimitResetMs, sleep, waitForRateLimitGate } from './services/rate-limit-gate.js'
 
 /**
  * Generic OpenAI-compatible AI provider.
@@ -50,6 +50,9 @@ export type CompletionRequest = {
 
 type CompletionResponse = {
   readonly content?: string | null
+  // G1: pemakaian token nyata dari respons provider (bila ada) — dipakai
+  // pemanggil untuk mencatat ke akuntansi harian yang sama (A-H2).
+  readonly usage?: { readonly inputTokens: number; readonly outputTokens: number }
 }
 
 export type AiTransport = (request: CompletionRequest) => Promise<CompletionResponse>
@@ -69,6 +72,12 @@ export interface AiHandlerOptions {
   readonly systemPrompt?: string
   readonly maxInputLength?: number
   readonly preserveNewlines?: boolean
+  // A-H2/G1: dipanggil sebelum tiap pemanggilan model; lempar
+  // DailyUsageLimitError bila limit harian tercapai (ditolak, bukan antre).
+  readonly checkDailyUsageLimit?: () => void
+  // G1: dipanggil dengan pemakaian token nyata tiap respons provider yang
+  // berhasil, supaya jalur non-agent ikut dihitung dalam limit harian.
+  readonly onUsage?: (inputTokens: number, outputTokens: number) => void
 }
 
 export type AiErrorCode = 'missing_api_key' | 'invalid_input' | 'provider_unavailable' | 'rate_limited' | 'timeout' | 'empty_response'
@@ -182,7 +191,12 @@ export function createOpenAiCompatibleTransport(options: { apiKey: string; baseU
         throw error
       }
     }
-    return { content: response.choices[0]?.message?.content }
+    return {
+      content: response.choices[0]?.message?.content,
+      ...(response.usage
+        ? { usage: { inputTokens: response.usage.prompt_tokens ?? 0, outputTokens: response.usage.completion_tokens ?? 0 } }
+        : {}),
+    }
   }
 }
 
@@ -212,6 +226,11 @@ export function createAiHandler(options: AiHandlerOptions = {}): (message: strin
     }
     if (!transport) throw new AiHandlerError('missing_api_key', 'AI provider belum dikonfigurasi.')
 
+    // A-H2/G1: gate limit harian sebelum membakar token apa pun. Error
+    // ini dilempar apa adanya (tidak dikonversi ke AiHandlerError) supaya
+    // pemanggil bisa memetakan ke pesan penolakan §9.2.
+    options.checkDailyUsageLimit?.()
+
     const extraPayload: Partial<CompletionRequest> = {
       ...(callOptions?.history && callOptions.history.length > 0 ? { history: callOptions.history } : {}),
       ...(callOptions?.systemPrompt ? { systemPrompt: callOptions.systemPrompt } : {}),
@@ -219,10 +238,13 @@ export function createAiHandler(options: AiHandlerOptions = {}): (message: strin
 
     let primaryError: unknown
     try {
-      const primary = boundedOutput((await transport({ model: primaryModel, userMessage: input, ...extraPayload })).content ?? '')
+      const primaryRes = await transport({ model: primaryModel, userMessage: input, ...extraPayload })
+      if (primaryRes.usage) options.onUsage?.(primaryRes.usage.inputTokens, primaryRes.usage.outputTokens)
+      const primary = boundedOutput(primaryRes.content ?? '')
       if (primary) return primary
       primaryError = new Error('EmptyProviderResponse')
     } catch (error) {
+      if (error instanceof DailyUsageLimitError) throw error
       if (error instanceof AiHandlerError && error.code === 'invalid_input') {
         throw error
       }
@@ -232,11 +254,16 @@ export function createAiHandler(options: AiHandlerOptions = {}): (message: strin
 
     if (!fallbackEnabled) throw toHonestAiError(primaryError)
 
+    // A-H2/G1: cek ulang sebelum fallback membakar token kedua.
+    options.checkDailyUsageLimit?.()
     try {
-      const fallback = boundedOutput((await fallbackTransport!({ model: fallbackModel, userMessage: input, ...extraPayload })).content ?? '')
+      const fallbackRes = await fallbackTransport!({ model: fallbackModel, userMessage: input, ...extraPayload })
+      if (fallbackRes.usage) options.onUsage?.(fallbackRes.usage.inputTokens, fallbackRes.usage.outputTokens)
+      const fallback = boundedOutput(fallbackRes.content ?? '')
       if (fallback) return fallback
       throw new Error('EmptyProviderResponse')
     } catch (fallbackError) {
+      if (fallbackError instanceof DailyUsageLimitError) throw fallbackError
       if (fallbackError instanceof AiHandlerError && fallbackError.code === 'invalid_input') {
         throw fallbackError
       }
@@ -252,7 +279,7 @@ export const chatCompletion = createAiHandler()
 export async function describeImageWithAi(
   dataUrl: string,
   prompt?: string,
-  options: { apiKey?: string; baseUrl?: string; model?: string; maxTokens?: number } = {},
+  options: { apiKey?: string; baseUrl?: string; model?: string; maxTokens?: number; onUsage?: (inputTokens: number, outputTokens: number) => void } = {},
 ): Promise<string> {
   const configuredKey = options.apiKey ?? process.env.AI_API_KEY
   const apiKey = configuredKey?.trim()
@@ -287,6 +314,11 @@ export async function describeImageWithAi(
     ],
     max_tokens: options.maxTokens ?? 1_200,
   })
+
+  // G1: catat pemakaian vision ke akuntansi harian yang sama (bila ada).
+  if (options.onUsage && response.usage) {
+    options.onUsage(response.usage.prompt_tokens ?? 0, response.usage.completion_tokens ?? 0)
+  }
 
   return boundedOutput(response.choices[0]?.message?.content ?? 'Tidak ada deskripsi yang dihasilkan.')
 }
