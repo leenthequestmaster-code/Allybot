@@ -3954,7 +3954,7 @@ export class AllysseaAgentService implements Service {
           model: activeProvider(targetModelId),
           system: systemPrompt,
           messages: [...messages, ...extraMessages],
-          maxOutputTokens: 3_000,
+          maxOutputTokens: 16_000,
           tools: cappedAgentTools,
           ...(forceMentionTool ? { toolChoice: { type: 'tool', toolName: 'who_mentioned' } } : {}),
           stopWhen: stepCountIs(MAX_AGENT_STEPS),

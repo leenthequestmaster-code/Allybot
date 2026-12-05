@@ -155,7 +155,7 @@ export function createOpenAiCompatibleTransport(options: { apiKey: string; baseU
     if (estimatedContextTokens > MAX_AI_CONTEXT_TOKENS) {
       throw new AiHandlerError('invalid_input', `Konteks input melebihi batas maksimal ${MAX_AI_CONTEXT_TOKENS.toLocaleString()} token.`)
     }
-    const maxTokens = Math.min(Number(process.env.AI_MAX_OUTPUT_TOKENS) || DEFAULT_MAX_OUTPUT_TOKENS, 4_000)
+    const maxTokens = Math.min(Number(process.env.AI_MAX_OUTPUT_TOKENS) || DEFAULT_MAX_OUTPUT_TOKENS, 16_000)
     const historyMessages = (history ?? []).map((entry) => ({
       role: entry.role,
       content: entry.content,
