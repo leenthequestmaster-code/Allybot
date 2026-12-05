@@ -23,10 +23,9 @@
 //   (b) Command kondisional yang mati pada skenario lain TETAP dicantumkan
 //       dengan kolom Kondisi (flag/profil yang menghidupkannya), agar katalog
 //       tidak kembali berbohong saat flag berubah.
-//   (c) `user-tools` (`kurs, note, tz, clean`) TIDAK ada di katalog ini karena
-//       plugin-nya tidak diregistrasi di `src/index.ts` (R-J3-01, diperbaiki
-//       agen J3 secara paralel). Setelah registrasi J3 mendarat, jalankan ulang
-//       generator — katalog bertambah 4 command.
+//   (c) `user-tools` (`kurs, note, tz, clean`) ADA di katalog ini sejak
+//       registrasi mereka mendarat di `src/index.ts` (R-J3-01, PR #17).
+//       Skenario `full` memuat plugin user-tools, sama seperti produksi.
 //   (d) Contoh pemakaian hanya diambil dari `COMMAND_HELP_MAP` untuk command
 //       yang punya entri; command tanpa entri ditandai `—`, contoh TIDAK
 //       dikarang. Entri phantom di help map (6 kunci, R-C04 Wave 3) tidak
@@ -62,9 +61,9 @@ export const PHANTOM_REMOVED = {
 }
 export const PHANTOM_REMOVED_ALL = Object.values(PHANTOM_REMOVED).flat().sort()
 
-// Command user-tools: terdefinisi di src/framework/plugins/user-tools.ts tapi
-// tidak diregistrasi di src/index.ts (R-J3-01). Generator TIDAK mengarang
-// katalog untuk mereka; bagian ini hanya dipakai untuk catatan di header.
+// Command user-tools: terdefinisi di src/framework/plugins/user-tools.ts dan
+// diregistrasi di src/index.ts (R-J3-01, PR #17). Daftar ini dipakai untuk
+// catatan `missingUserTools` bila suatu skenario tidak memuat plugin-nya.
 export const USER_TOOLS_COMMANDS = ['kurs', 'note', 'tz', 'clean']
 
 // Skenario mengikuti kondisi registrasi persis src/index.ts:235-274.
@@ -72,7 +71,7 @@ export const USER_TOOLS_COMMANDS = ['kurs', 'note', 'tz', 'clean']
 // profil general) — skenario default katalog yang di-commit.
 export const SCENARIOS = {
   full: {
-    ai: true, general: true, userTools: false, profile: 'general',
+    ai: true, general: true, userTools: true, profile: 'general',
     flags: {
       AI_ENABLED: 'true', CODEBASE_EXPORT_ENABLED: 'true', DIAGNOSTICS_ENABLED: 'true',
       SUGGEST_ENABLED: 'true', MENFESS_ENABLED: 'true',
@@ -223,7 +222,7 @@ async function pluginSteps(whatsapp, scenario, mods) {
   add('certificate', mods.certificatePlugin)
   add('afk', mods.createAfkPlugin(whatsapp))
   add('suggest', mods.createSuggestPlugin(whatsapp), 'SUGGEST_ENABLED=true')
-  if (scenario.userTools) add('user-tools', mods.userToolsPlugin, 'Belum diregistrasi di src/index.ts (R-J3-01)')
+  if (scenario.userTools) add('user-tools', mods.userToolsPlugin)
   add('chess', general ? mods.createChessPlugin(whatsapp) : null, 'BOT_PROFILE=general')
   add('minigames', general ? mods.createMinigamesPlugin(whatsapp) : null, 'BOT_PROFILE=general')
   add('arcade', general ? mods.createArcadePlugin(whatsapp, { service: stubService('arcade') }) : null, 'BOT_PROFILE=general')

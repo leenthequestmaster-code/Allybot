@@ -21,7 +21,7 @@ Skenario: **full** — permukaan terluas yang bisa dihidupkan produksi (semua fl
 | `MENFESS_ENABLED` | `true` |
 | `REMOVEBG_API_KEY` terset | `tidak (maka !removebg hidden)` |
 
-Total: **220 command** (153 terlihat di `!menu`, 67 hidden).
+Total: **225 command** (157 terlihat di `!menu`, 68 hidden).
 
 ## Cara baca
 
@@ -29,11 +29,10 @@ Total: **220 command** (153 terlihat di `!menu`, 67 hidden).
 - Penanda `[hidden]` = command tersembunyi dari menu utama tapi tetap bisa dipakai.
 - Kolom **Akses** diturunkan dari `permission` registry: Member = tanpa permission, Admin grup = `group.admin`, Owner = `bot.owner`, Developer = `developer.mode.*`.
 - Kolom **Kondisi** = kondisi `src/index.ts` yang menghidupkan plugin pemilik command. `Selalu` = diregistrasi tanpa kondisi.
-- Kolom **Contoh** diambil dari `COMMAND_HELP_MAP` bila ada; 164 dari 220 command belum punya entri bantuan di sana dan ditandai '—' — contoh TIDAK dikarang.
+- Kolom **Contoh** diambil dari `COMMAND_HELP_MAP` bila ada; 169 dari 225 command belum punya entri bantuan di sana dan ditandai '—' — contoh TIDAK dikarang.
 
 ## Catatan penting
 
-- **User-tools belum terdaftar (R-J3-01).** Command `!kurs`, `!note`, `!tz`, `!clean` terdefinisi di `src/framework/plugins/user-tools.ts` tetapi plugin-nya tidak diregistrasi di `src/index.ts`, jadi tidak ada di katalog ini. Agen J3 sedang memperbaiki registrasi itu secara paralel; setelah mendarat, jalankan ulang generator — katalog bertambah 4 command.
 - **Tidak ada command ekonomi / karakter / governance / knowledge / owner.** Katalog lama mengklaim 45 command semacam itu (seluruh seksi economy, governance, owner, your-character dan sebagian tools/group); semuanya tidak terdaftar di registry dan sudah dihapus — daftarnya di bawah sebagai jejak audit. Flag `ECONOMY_ENABLED`, `CHARACTER_GUIDE_ENABLED`, `GROUP_CONTEXT_ENABLED`, dan `WEB_COMPANION_ENABLED` hanya didefinisikan di `config.ts` dan tidak pernah dibaca di luar itu, jadi tidak menghidupkan fitur apa pun.
 
 ### Command yang dihapus dari katalog lama (45 phantom)
@@ -140,7 +139,7 @@ Nama-nama ini diklaim katalog lama (terakhir diubah 2026-10-10) tetapi tidak ter
 | `!bypass` (openlink, unshort) | Member | BOT_PROFILE=general | Bypass shortlink atau unshorten URL (bit.ly, dub.sh, sfl.gl, sub2unlock, rekonise) | Format: !bypass <tautan pemendek> |
 | `!terabox` (tb) | Member | BOT_PROFILE=general | Ekstrak file atau stream video dari TeraBox | Format: !terabox <tautan berkas TeraBox> |
 
-## moderation (55)
+## moderation (56)
 
 | Command | Akses | Kondisi | Fungsi | Contoh |
 |---|---|---|---|---|
@@ -192,6 +191,7 @@ Nama-nama ini diklaim katalog lama (terakhir diubah 2026-10-10) tetapi tidak ter
 | `!botleave` | Owner | Selalu | Perintahkan bot untuk keluar dari grup (Owner only) | — |
 | `!groupmode` | Admin grup | Selalu | Update guarded group settings | — |
 | `!modstatus` [hidden] | Admin grup | Selalu | Show guarded moderation action status | — |
+| `!setmodmode` [hidden] | Admin grup | Selalu | Set guarded moderation mode for this group (off, dry-run, live) | — |
 | `!auditverify` | Admin grup | Selalu | Verifikasi keutuhan cryptographic hash chain log audit moderasi | — |
 | `!setkotaksaran` (setsaran, setsuggestionbox) | Owner | SUGGEST_ENABLED=true | Atur grup ini sebagai kotak penampung saran (Owner). | — |
 | `!setreportbox` (setkotaklapor) | Owner | SUGGEST_ENABLED=true | Atur grup ini sebagai kotak penampung laporan pelanggaran (Owner). | — |
@@ -207,7 +207,7 @@ Nama-nama ini diklaim katalog lama (terakhir diubah 2026-10-10) tetapi tidak ter
 | `!menu` (bantuan, help, m) [hidden] | Member | Selalu | Tampilkan menu kategori, pencarian, atau bantuan perintah | — |
 | `!clearcache` (cacheclear) [hidden] | Owner | Selalu | Clear ephemeral runtime caches without touching auth or databases | — |
 
-## tools (81)
+## tools (85)
 
 | Command | Akses | Kondisi | Fungsi | Contoh |
 |---|---|---|---|---|
@@ -256,13 +256,17 @@ Nama-nama ini diklaim katalog lama (terakhir diubah 2026-10-10) tetapi tidak ter
 | `!compress` (kecilkan, kompres) | Member | BOT_PROFILE=general | Perkecil ukuran gambar atau video (opsional: !compress 1-90%) | — |
 | `!vspeed` (vtempo) | Member | BOT_PROFILE=general | Mengubah kecepatan pemutaran video | — |
 | `!emojimix` (mixemoji) | Member | BOT_PROFILE=general | Gabungkan dua emoji menjadi satu stiker | — |
+| `!kurs` (currency, fx, rate) | Member | Selalu | Konversi kurs mata uang real-time (contoh: !kurs 100 usd idr) | — |
 | `!vmute` (vsilence) | Member | BOT_PROFILE=general | Menghilangkan audio dari video | — |
+| `!note` (bm, bookmark, catatan, notes) | Member | Selalu | Simpan & buka catatan pribadi (reply pesan: !note <judul>) | — |
 | `!removebg` (nobg) [hidden] | Member | BOT_PROFILE=general | Hapus latar belakang gambar | Kirim foto dengan keterangan !removebg atau balas foto dengan !removebg. |
 | `!vvn` (videotovn) | Member | BOT_PROFILE=general | Mengekstrak audio video menjadi pesan suara | — |
 | `!qc` (qchat, quotly) | Member | BOT_PROFILE=general | Ubah teks atau pesan yang dibalas menjadi stiker bubble chat | Balas pesan teks dengan !qc, atau ketik !qc <teks> |
 | `!ss` (screenshot) | Member | BOT_PROFILE=general | Ambil tangkapan layar sebuah website | Format: !ss <alamat tautan web> |
 | `!time` [hidden] | Member | Selalu | Lihat waktu pada zona tertentu | — |
+| `!tz` (jam, timezone, zona) | Member | Selalu | Konversi jam antar zona waktu (contoh: !tz 20:00 WIB) | — |
 | `!vidstatus` (videostatus) | Member | BOT_PROFILE=general | Cek status antrean dan sisa kuota harian video | — |
+| `!clean` (bersihlink, cleanurl, untrack) | Member | Selalu | Bersihkan parameter pelacak (utm, fbclid, igsh, si) dari URL | — |
 | `!date` [hidden] | Member | Selalu | Lihat tanggal hari ini | — |
 | `!iqc` (fakechat, iosqc) | Member | BOT_PROFILE=general | Buat fake chat aesthetic bergaya WhatsApp iOS context menu | Balas pesan teks dengan !iqc, atau ketik !iqc <teks> |
 | `!spack` (pack, stickerpack) | Member | BOT_PROFILE=general | Kumpulkan beberapa gambar menjadi paket stiker (.wastickers) | — |
@@ -307,4 +311,4 @@ Nama-nama ini diklaim katalog lama (terakhir diubah 2026-10-10) tetapi tidak ter
 | `!setmenfess` (menfessquota, setkuotamenfess, setmenfes) [hidden] | Owner | MENFESS_ENABLED=true, BOT_PROFILE=general | Atur kuota harian Menfess untuk pengguna tertentu (Owner only). | — |
 | `!sholat` | Member | BOT_PROFILE=general | Cek jadwal sholat hari ini atau kelola reminder grup | Format: !sholat <nama kota> |
 
-Total: 220 command terdaftar (skenario full, profil general). Regenerasi: `node scripts/generate-command-catalog.mjs`.
+Total: 225 command terdaftar (skenario full, profil general). Regenerasi: `node scripts/generate-command-catalog.mjs`.

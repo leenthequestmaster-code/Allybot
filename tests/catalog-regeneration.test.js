@@ -7,6 +7,7 @@ import {
   renderCatalog,
   accessLabel,
   PHANTOM_REMOVED_ALL,
+  USER_TOOLS_COMMANDS,
 } from '../scripts/generate-command-catalog.mjs'
 
 // R-C01 [High] — test pengunci regenerasi katalog (rencana §6.2 C).
@@ -83,7 +84,7 @@ test('!menu dispatch dari registry yang sama merender menu (probe runtime)', asy
     timestamp: Date.now(),
     fromMe: false,
   })
-  assert.equal(dispatched, true)
+  assert.equal(dispatched.status, 'ok')
   assert.ok(reg.whatsapp.sent.length >= 1, '!menu tidak mengirim balasan')
   assert.match(reg.whatsapp.sent[0].text, /Allybot Menu/)
 })
@@ -99,14 +100,12 @@ test('render ulang dari registry menghasilkan dokumen yang identik (diff kosong)
   assert.equal(renderCatalog(reg), catalogText)
 })
 
-test('katalog mendokumentasikan user-tools yang belum terdaftar (R-J3-01)', () => {
-  // Generator berjalan dari registry sebagaimana adanya di branch ini:
-  // kurs/note/tz/clean tidak terdaftar, jadi tidak ada di katalog — tapi
-  // katalog harus menyatakan bahwa mereka akan bertambah setelah J3 mendarat.
-  assert.deepEqual(reg.meta.missingUserTools, ['kurs', 'note', 'tz', 'clean'])
-  for (const name of reg.meta.missingUserTools) {
-    assert.equal(catalog.has(name), false)
+test('katalog mencakup user-tools yang kini terdaftar (R-J3-01, PR #17)', () => {
+  // Setelah #17 mendarat, kurs/note/tz/clean terdaftar di src/index.ts dan
+  // masuk katalog skenario full; tidak ada lagi catatan "belum terdaftar".
+  assert.deepEqual(reg.meta.missingUserTools, [])
+  for (const name of USER_TOOLS_COMMANDS) {
+    assert.equal(catalog.has(name), true, `!${name} harus ada di katalog`)
   }
-  assert.match(catalogText, /User-tools belum terdaftar \(R-J3-01\)/)
-  assert.match(catalogText, /!kurs.*!note.*!tz.*!clean/)
+  assert.doesNotMatch(catalogText, /User-tools belum terdaftar \(R-J3-01\)/)
 })
