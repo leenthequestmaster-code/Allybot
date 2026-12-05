@@ -13,6 +13,9 @@ import {
   buildPrevTurnRecap,
   prevTurnRecapKey,
   AllysseaAgentService,
+  archiveCoverageFields,
+  parseArchiveQueryRange,
+  buildAgentToolRulesBlock,
 } from '../dist/services/allyssea-agent-service.js'
 
 const CANNED = 'Ada yang bisa aku bantu cek lagi?'
@@ -124,4 +127,37 @@ test('rekap antar-turn: kunci berbeda per grup dan per pengirim', () => {
 test('rekap antar-turn: service baru belum punya rekap untuk siapa pun', () => {
   const svc = new AllysseaAgentService({ apiKey: 'test' })
   assert.equal(svc.getPrevTurnRecap('120363400445337843@g.us', '6281@s.whatsapp.net'), undefined)
+})
+
+// Guide, data nyata: pesan pertama 28 Nov 2026 10:34 WIB, terakhir
+// 4 Des 2026 23:25 WIB (Postgres, terverifikasi 5 Des 2026).
+const GUIDE_FROM_MS = 1795836898000 // 2026-11-28T03:34:58Z
+const GUIDE_TO_MS = 1796401556000 // 2026-12-04T16:25:56Z
+
+test('dari-awal: archiveCoverageFields mengambil tanggal WIB dari data, bukan parameter query', () => {
+  const f = archiveCoverageFields(GUIDE_FROM_MS, GUIDE_TO_MS)
+  assert.equal(f.from, '2026-11-28T03:34:58.000Z')
+  assert.equal(f.to, '2026-12-04T16:25:56.000Z')
+  assert.equal(f.archiveStart, '28 Nov 2026')
+  assert.equal(f.archiveEnd, '4 Des 2026')
+  assert.deepEqual(archiveCoverageFields(null, null), { from: null, to: null, archiveStart: null, archiveEnd: null })
+})
+
+test('dari-awal: rentang 28 Nov-5 Des (8 hari) ditolak DAN menunjuk ke jalur tanpa date', () => {
+  const r = parseArchiveQueryRange('28 Nov 2026', '5 Des 2026')
+  assert.equal(r.ok, false)
+  assert.match(r.error, /lebih dari 7 hari/)
+  assert.match(r.error, /tanpa `date`/)
+})
+
+test('dari-awal: rentang 7 hari pas (29 Nov-5 Des) tetap diizinkan', () => {
+  assert.equal(parseArchiveQueryRange('29 Nov 2026', '5 Des 2026').ok, true)
+})
+
+test('dari-awal REGRESI 5 Des 2026: tidak ada lagi klaim "26 Nov" di aturan tool', () => {
+  const rules = buildAgentToolRulesBlock()
+  assert.doesNotMatch(rules, /26 Nov/)
+  assert.match(rules, /Dari awal \/ sejak awal/)
+  assert.match(rules, /TANPA `date`/)
+  assert.match(rules, /archiveStart.*archiveEnd/)
 })

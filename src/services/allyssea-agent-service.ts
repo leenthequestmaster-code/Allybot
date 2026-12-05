@@ -102,7 +102,7 @@ export function parseArchiveQueryRange(
     endLabel = end.label
   }
   if (endMs - start.startMs > ARCHIVE_QUERY_MAX_RANGE_DAYS * 24 * 60 * 60 * 1000) {
-    return { ok: false, error: `Rentang tanggal lebih dari ${ARCHIVE_QUERY_MAX_RANGE_DAYS} hari ("${date}" sampai "${endDate ?? date}"). Minta rentang yang lebih pendek (maks ${ARCHIVE_QUERY_MAX_RANGE_DAYS} hari).` }
+    return { ok: false, error: `Rentang tanggal lebih dari ${ARCHIVE_QUERY_MAX_RANGE_DAYS} hari ("${date}" sampai "${endDate ?? date}"). Minta rentang yang lebih pendek (maks ${ARCHIVE_QUERY_MAX_RANGE_DAYS} hari). Untuk "dari awal"/seluruh arsip, panggil tanpa \`date\`.` }
   }
   return { ok: true, startMs: start.startMs, endMs, requestedLabel: endDate ? `${start.label} - ${endLabel}` : start.label }
 }
@@ -1200,6 +1200,27 @@ export function buildToolRecapUserMessage(toolResults: readonly TurnToolResult[]
   )
 }
 
+// --- Amplop cakupan arsip dari DATA (bukan parameter query) ---
+// `from`/`to` = MIN/MAX timestamp_ms baris yang cocok (getArchiveAggregate);
+// `archiveStart`/`archiveEnd` = tanggal WIB-nya, untuk dikutip model
+// sebagai awal/akhir cakupan. Tanpa `date`, inilah SELURUH arsip grup.
+// JANGAN PERNAH hardcode tanggal mulai arsip: klaim "sejak awal arsip tiap grup (lihat `archiveStart` di hasil tool)"
+// (dulu di field `since` di 16 titik) salah untuk Guide (mulai 28 Nov)
+// dan membuat model melaporkan tanggal query sebagai awal arsip.
+export function archiveCoverageFields(
+  fromMs: number | null,
+  toMs: number | null,
+): { from: string | null; to: string | null; archiveStart: string | null; archiveEnd: string | null } {
+  const wibDay = (ms: number): string =>
+    new Date(ms).toLocaleDateString('id-ID', { day: 'numeric', month: 'short', year: 'numeric', timeZone: 'Asia/Jakarta' })
+  return {
+    from: fromMs == null ? null : new Date(fromMs).toISOString(),
+    to: toMs == null ? null : new Date(toMs).toISOString(),
+    archiveStart: fromMs == null ? null : wibDay(fromMs),
+    archiveEnd: toMs == null ? null : wibDay(toMs),
+  }
+}
+
 export function sanitizeUntrustedTranscript(lines: readonly string[], maxChars: number): string {
   const sanitized = lines
     .map((line) => line.replace(/<\/?untrusted_chat_transcript>/gi, '[tag]').trim())
@@ -1286,9 +1307,10 @@ export function buildAgentToolRulesBlock(): string {
     'ATURAN WAJIB PEMANGGILAN TOOL:',
     '- Command bot: Untuk fitur di [DAFTAR COMMAND BOT], WAJIB panggil `dispatch_bot_tool` dengan `commandName` persis nama command dan `argsText` = argumennya. Contoh lintas pola: Pinterest -> `commandName: "pin", argsText: "<kata kunci>"`; putar lagu -> `commandName: "play", argsText: "<judul lagu>"`; voice note -> `commandName: "tts", argsText: "<teks>"`. Daftar itu LENGKAP — kalau yang diminta ada di daftar, tool-nya PASTI ada: JANGAN menolak, JANGAN suruh user mengetik command manual, JANGAN jawab dengan teks biasa. (Pengecualian: di grup OOC mode terbatas, command media/musik/download hanya boleh di Voice & Bot Room / DM — arahkan ke sana.)',
     '- Buat/edit gambar atau video AI di Bot Room / DM: panggil `flow_studio`.',
-    '- Arsip lintas grup (grup LAIN, publik): WAJIB panggil `search_cross_group_archive` dengan 1-2 kata kunci saja (BUKAN kalimat) dan `groupName` bila user menyebut grup tertentu. Bila hasil kosong, JANGAN jawab "tidak bisa mengakses arsip" — sebutkan kata kunci yang dipakai dan cakupannya (grup publik saja, sejak 26 Nov 2026), lalu tawarkan kata kunci lain. Bila hasil menandai grup itu sebagai grup staff (internal) DAN kamu TIDAK sedang berada di grup itu, sampaikan jujur bahwa arsip grup itu bersifat internal dan tidak bisa diakses dari sini — bukan "tidak ditemukan". Bila kamu sedang berada DI DALAM grup itu, arsipnya boleh dibaca untuk member di sana — itu BUKAN bocor.',
+    '- Arsip lintas grup (grup LAIN, publik): WAJIB panggil `search_cross_group_archive` dengan 1-2 kata kunci saja (BUKAN kalimat) dan `groupName` bila user menyebut grup tertentu. Bila hasil kosong, JANGAN jawab "tidak bisa mengakses arsip" — sebutkan kata kunci yang dipakai dan cakupannya (grup publik saja, sejak awal arsip tiap grup (lihat `archiveStart` di hasil tool)), lalu tawarkan kata kunci lain. Bila hasil menandai grup itu sebagai grup staff (internal) DAN kamu TIDAK sedang berada di grup itu, sampaikan jujur bahwa arsip grup itu bersifat internal dan tidak bisa diakses dari sini — bukan "tidak ditemukan". Bila kamu sedang berada DI DALAM grup itu, arsipnya boleh dibaca untuk member di sana — itu BUKAN bocor.',
     '- Periksa amplop bukti hasil `search_cross_group_archive` (`dateFilterApplied`, `requestedDate`, `from`/`to`, `totalCount`, `partial`) SEBELUM menjawab. Bila user menyebut tanggal DAN grup lain, WAJIB isi `groupName` DAN `date` (dan `endDate` bila rentang, `sender` bila menyebut seseorang) — JANGAN panggil tanpa `date` lalu merangkum pesan terbaru sebagai tanggal yang diminta. Bila `dateFilterApplied: false` padahal user minta tanggal, katakan kamu tidak bisa memfilter tanggal itu dan tanyakan klarifikasi — JANGAN menyajikan pesan tanggal lain sebagai tanggal yang diminta. Bila `totalCount: 0` pada tanggal diminta, jawab jujur "tidak ada pesan di tanggal itu". Bila `partial: true`, sebutkan total pesan hari itu dan bahwa yang ditampilkan hanya sebagian, lalu tawarkan penyempitan (kata kunci / rentang lebih pendek).',
-    '- Bila user bertanya seberapa ramai/aktif/sepi sebuah grup pada tanggal tertentu, atau siapa paling aktif di grup itu: panggil `archive_aggregate` dengan `groupName` + `date` (dan `endDate` bila rentang, maks 7 hari) + `groupBy` (`hour` untuk sepi/ramai per jam, `day` untuk per hari, `sender` untuk siapa paling aktif). Hasilnya hanya hitungan tanpa teks pesan; periksa amplop bukti (`totalCount`, `from`/`to`, `truncated`) sebelum menjawab, dan JANGAN menyajikan hitungan seluruh arsip (tanpa `date`) sebagai hitungan tanggal tertentu.',
+    '- Bila user bertanya seberapa ramai/aktif/sepi sebuah grup pada tanggal tertentu, atau siapa paling aktif di grup itu: panggil `archive_aggregate` dengan `groupName` + `date` (dan `endDate` bila rentang, maks 7 hari) + `groupBy` (`hour` untuk sepi/ramai per jam, `day` untuk per hari, `sender` untuk siapa paling aktif). Hasilnya hanya hitungan tanpa teks pesan; periksa amplop bukti (`totalCount`, `from`/`to`, `archiveStart`/`archiveEnd`, `truncated`) sebelum menjawab, dan JANGAN menyajikan hitungan seluruh arsip (tanpa `date`) sebagai hitungan tanggal tertentu.',
+    '- "Dari awal / sejak awal / sepanjang waktu / dari 28 September" (atau rentang lebih dari 7 hari): panggil `archive_aggregate` TANPA `date` — itu menghitung SELURUH arsip grup dan `archiveStart`/`archiveEnd` di hasil adalah cakupan sebenarnya. JANGAN mengarang rentang tanggal (mis. 29 Nov–5 Des) dan JANGAN menyajikan tanggal query sebagai awal arsip.',
     '- Bila user bertanya grup apa saja yang bisa dicari, atau siapa saja member sebuah grup: panggil `list_directory` (`kind: "groups"` untuk daftar grup publik; `kind: "members"` + `groupName` untuk daftar member, hasilnya nama saja tanpa nomor).',
     '- Rencana per turn: di langkah pertamamu, tulis rencana 1 baris diawali `RENCANA:` (maks ~200 karakter, mis. `RENCANA: total per jam → contoh pesan → jawab`), lalu panggil tool pertama sesuai rencana. Rencana itu dibawa sebagai instruksi langkah berikut dan dibuang setelah turn — JANGAN tampilkan di jawaban akhir.',
     '- Resep komposisi (D1=`search_cross_group_archive`, D2=`archive_aggregate`, D3=`list_directory`, D4=`lookup_person`, D5=`who_mentioned` — ikuti pola ini, jangan improvisasi tool):\n' +
@@ -1808,7 +1830,7 @@ export class AllysseaAgentService implements Service {
       }),
 
       search_cross_group_archive: tool({
-        description: 'Cari arsip chat dan ringkasan episodik lintas grup PUBLIK Allyssea (OOC, RP, Guide, Database Update, Announcement, Voice & Bot Room). Hanya arsip grup publik yang bisa dicari — arsip grup staff tidak termasuk. `query` 1-2 kata kunci (BUKAN kalimat), OPSIONAL bila `date` diisi. `date` (mis. "4 Des", "30 Nov", "kemarin", "2026-12-04") + `endDate` opsional (rentang maks 7 hari) mengaktifkan mode log kronologis: pesan tanggal itu diurutkan dari yang terawal, tanpa ringkasan episodik, dan hasil membawa amplop bukti (`dateFilterApplied: true`, `requestedDate`, `from`/`to`, `totalCount`, `partial`). Tanpa `date`, mode relevansi seperti dulu (peringkat relevansi + ringkasan episodik maks 6) dan `dateFilterApplied: false`. `sender` menyaring ke satu pengirim (nama push/alias dari direktori member grup itu); `sort` "chronological" (default mode tanggal) atau "relevance". Log tanggal WAJIB menyebut `groupName` — tanpa nama grup, permintaan tanggal ditolak. Isi `groupName` bila user menyebut grup tertentu — pencarian dibatasi ke grup itu saja. Bila hasil kosong, JANGAN jawab "tidak bisa mengakses arsip": sebutkan kata kunci yang dipakai dan cakupannya (grup publik saja, sejak 26 Nov 2026), lalu tawarkan kata kunci lain. Bila grup yang diminta adalah grup staff DAN kamu TIDAK sedang berada di grup itu, sampaikan apa adanya: arsip grup itu bersifat internal (grup staff) dan tidak bisa diakses dari sini; JANGAN jawab "tidak ditemukan". Bila kamu sedang berada DI DALAM grup staff itu sendiri, arsipnya BOLEH dibaca untuk member di sana — cari seperti biasa di grup itu.',
+        description: 'Cari arsip chat dan ringkasan episodik lintas grup PUBLIK Allyssea (OOC, RP, Guide, Database Update, Announcement, Voice & Bot Room). Hanya arsip grup publik yang bisa dicari — arsip grup staff tidak termasuk. `query` 1-2 kata kunci (BUKAN kalimat), OPSIONAL bila `date` diisi. `date` (mis. "4 Des", "30 Nov", "kemarin", "2026-12-04") + `endDate` opsional (rentang maks 7 hari) mengaktifkan mode log kronologis: pesan tanggal itu diurutkan dari yang terawal, tanpa ringkasan episodik, dan hasil membawa amplop bukti (`dateFilterApplied: true`, `requestedDate`, `from`/`to`, `totalCount`, `partial`). Tanpa `date`, mode relevansi seperti dulu (peringkat relevansi + ringkasan episodik maks 6) dan `dateFilterApplied: false`. `sender` menyaring ke satu pengirim (nama push/alias dari direktori member grup itu); `sort` "chronological" (default mode tanggal) atau "relevance". Log tanggal WAJIB menyebut `groupName` — tanpa nama grup, permintaan tanggal ditolak. Isi `groupName` bila user menyebut grup tertentu — pencarian dibatasi ke grup itu saja. Bila hasil kosong, JANGAN jawab "tidak bisa mengakses arsip": sebutkan kata kunci yang dipakai dan cakupannya (grup publik saja, sejak awal arsip tiap grup (lihat `archiveStart` di hasil tool)), lalu tawarkan kata kunci lain. Bila grup yang diminta adalah grup staff DAN kamu TIDAK sedang berada di grup itu, sampaikan apa adanya: arsip grup itu bersifat internal (grup staff) dan tidak bisa diakses dari sini; JANGAN jawab "tidak ditemukan". Bila kamu sedang berada DI DALAM grup staff itu sendiri, arsipnya BOLEH dibaca untuk member di sana — cari seperti biasa di grup itu.',
         inputSchema: z.object({
           query: z.string().min(2).max(120).optional().describe('Kata kunci topik, nama karakter, atau nama member yang dicari. Opsional bila `date` diisi (mode log kronologis tanggal itu).'),
           groupName: z.string().min(2).max(80).optional().describe('Nama grup Allyssea yang arsipnya dicari (mis. "Holzishire", "OOC"). Wajib bila `date` atau `sender` diisi; kosongkan bila mencari di semua grup publik (hanya mode relevansi).'),
@@ -1854,7 +1876,6 @@ export class AllysseaAgentService implements Service {
             return {
               allowed: true,
               scope: 'public_only',
-              since: '2026-11-26',
               searchedQuery: query ?? null,
               ...(date ? { dateFilterApplied: false } : {}),
               groupNotFound,
@@ -1868,7 +1889,6 @@ export class AllysseaAgentService implements Service {
             return {
               allowed: true,
               scope: 'public_only',
-              since: '2026-11-26',
               searchedQuery: query ?? null,
               ...(date ? { dateFilterApplied: false } : {}),
               isStaffGroup: true,
@@ -1886,7 +1906,6 @@ export class AllysseaAgentService implements Service {
             return {
               allowed: true,
               scope: isOwnGroup ? 'own_group' : 'public_only',
-              since: '2026-11-26',
               searchedQuery: query ?? null,
               dateFilterApplied: false,
               totalCount: 0,
@@ -1900,7 +1919,6 @@ export class AllysseaAgentService implements Service {
             return {
               allowed: true,
               scope: isOwnGroup ? 'own_group' : 'public_only',
-              since: '2026-11-26',
               searchedQuery: query ?? null,
               ...(groupLabel ? { group: groupLabel } : {}),
               dateFilterApplied: false,
@@ -1918,7 +1936,6 @@ export class AllysseaAgentService implements Service {
             return {
               allowed: true,
               scope: 'public_only',
-              since: '2026-11-26',
               searchedQuery: query ?? null,
               dateFilterApplied: false,
               totalCount: 0,
@@ -1934,7 +1951,6 @@ export class AllysseaAgentService implements Service {
             return {
               allowed: true,
               scope: 'public_only',
-              since: '2026-11-26',
               searchedQuery: query ?? null,
               dateFilterApplied: false,
               totalCount: 0,
@@ -1951,7 +1967,6 @@ export class AllysseaAgentService implements Service {
               return {
                 allowed: true,
                 scope: isOwnGroup ? 'own_group' : 'public_only',
-                since: '2026-11-26',
                 searchedQuery: query ?? null,
                 ...(groupLabel ? { group: groupLabel } : {}),
                 dateFilterApplied: false,
@@ -1979,7 +1994,6 @@ export class AllysseaAgentService implements Service {
               return {
                 allowed: true,
                 scope: isOwnGroup ? 'own_group' : 'public_only',
-                since: '2026-11-26',
                 searchedQuery: query ?? null,
                 ...(groupLabel ? { group: groupLabel } : {}),
                 dateFilterApplied: false,
@@ -2052,7 +2066,6 @@ export class AllysseaAgentService implements Service {
             return {
               allowed: true,
               scope: isOwnGroup ? 'own_group' : 'public_only',
-              since: '2026-11-26',
               searchedQuery: query ?? null,
               ...(groupLabel ? { group: groupLabel } : {}),
               dateFilterApplied: true,
@@ -2118,7 +2131,6 @@ export class AllysseaAgentService implements Service {
           return {
             allowed: true,
             scope: isOwnGroup ? 'own_group' : 'public_only',
-            since: '2026-11-26',
             searchedQuery: query ?? null,
             ...(groupLabel ? { group: groupLabel } : {}),
             dateFilterApplied: false,
@@ -2132,7 +2144,7 @@ export class AllysseaAgentService implements Service {
       }),
 
       archive_aggregate: tool({
-        description: 'Hitung arsip chat SATU grup publik Allyssea (bukan baca pesan): berapa pesan per pengirim, per jam, atau per hari. `groupName` WAJIB. `date` (mis. "4 Des", "30 Nov", "kemarin") + `endDate` opsional membatasi rentang (maks 7 hari); tanpa `date`, hitungannya mencakup SELURUH arsip grup itu dan `from`/`to` menunjukkan cakupan sebenarnya. `query` opsional menyaring ke kata kunci saja. `groupBy` wajib: "sender" (siapa paling aktif), "hour" (ramai/sepi per jam WIB), atau "day" (per hari). Hasil hanya hitungan tanpa teks pesan, membawa amplop bukti (`totalCount`, `from`/`to`, `truncated`, `scope`). Bila grup yang diminta adalah grup staff DAN kamu TIDAK sedang berada di grup itu, hasilnya 0 dengan penanda grup staff — sampaikan apa adanya, JANGAN jawab "tidak ditemukan".',
+        description: 'Hitung arsip chat SATU grup publik Allyssea (bukan baca pesan): berapa pesan per pengirim, per jam, atau per hari. `groupName` WAJIB. `date` (mis. "4 Des", "30 Nov", "kemarin") + `endDate` opsional membatasi rentang (maks 7 hari); tanpa `date`, hitungannya mencakup SELURUH arsip grup itu dan `from`/`to` menunjukkan cakupan sebenarnya. Untuk "dari awal / sepanjang waktu", panggil TANPA `date` (jangan mengarang rentang). `query` opsional menyaring ke kata kunci saja. `groupBy` wajib: "sender" (siapa paling aktif), "hour" (ramai/sepi per jam WIB), atau "day" (per hari). Hasil hanya hitungan tanpa teks pesan, membawa amplop bukti (`totalCount`, `from`/`to`, `archiveStart`/`archiveEnd` tanggal WIB dari data, `truncated`, `scope`). Kutip `archiveStart`–`archiveEnd` sebagai awal/akhir cakupan arsip — jangan klaim tanggal yang tidak ada di amplop. Bila grup yang diminta adalah grup staff DAN kamu TIDAK sedang berada di grup itu, hasilnya 0 dengan penanda grup staff — sampaikan apa adanya, JANGAN jawab "tidak ditemukan".',
         inputSchema: z.object({
           groupName: z.string().min(2).max(80).describe('Nama grup Allyssea yang arsipnya dihitung (mis. "Guide", "OOC"). Wajib.'),
           date: z.string().min(2).max(40).optional().describe('Tanggal yang dihitung, mis. "4 Des", "30 Nov", "kemarin", "2026-12-04". Bila diisi, `groupName` wajib.'),
@@ -2144,7 +2156,7 @@ export class AllysseaAgentService implements Service {
         execute: async ({ groupName, date, endDate, query, groupBy, topN }) => {
           toolsCalled.push('archive_aggregate')
           if (!ltmMemory?.isEnabled) {
-            return { allowed: true, scope: 'public_only', since: '2026-11-26', group: groupName?.trim() ?? null, requestedDate: date?.trim() ?? null, dateFilterApplied: false, from: null, to: null, totalCount: 0, buckets: [], truncated: false, reason: 'PostgreSQL memory tidak aktif' }
+            return { allowed: true, scope: 'public_only', group: groupName?.trim() ?? null, requestedDate: date?.trim() ?? null, dateFilterApplied: false, from: null, to: null, totalCount: 0, buckets: [], truncated: false, reason: 'PostgreSQL memory tidak aktif' }
           }
           const rawGroups = gatekeeper?.listOfficialGroups?.() ?? []
           const resolved = resolveArchiveGroup(rawGroups, groupName, input.message.remoteJid)
@@ -2153,7 +2165,6 @@ export class AllysseaAgentService implements Service {
             return {
               allowed: true,
               scope: 'public_only',
-              since: '2026-11-26',
               requestedDate: date?.trim() ?? null,
               dateFilterApplied: false,
               from: null,
@@ -2170,7 +2181,6 @@ export class AllysseaAgentService implements Service {
             return {
               allowed: true,
               scope: 'public_only',
-              since: '2026-11-26',
               group: resolved.staffGroup.name,
               requestedDate: date?.trim() ?? null,
               dateFilterApplied: false,
@@ -2193,7 +2203,6 @@ export class AllysseaAgentService implements Service {
             return {
               allowed: true,
               scope: 'public_only',
-              since: '2026-11-26',
               requestedDate: date?.trim() ?? null,
               dateFilterApplied: false,
               from: null,
@@ -2215,7 +2224,6 @@ export class AllysseaAgentService implements Service {
               return {
                 allowed: true,
                 scope: resolved.isOwnGroup ? 'own_group' : 'public_only',
-                since: '2026-11-26',
                 ...(resolved.groupLabel ? { group: resolved.groupLabel } : {}),
                 dateFilterApplied: false,
                 requestedDate: date!.trim(),
@@ -2244,12 +2252,10 @@ export class AllysseaAgentService implements Service {
           return {
             allowed: true,
             scope: resolved.isOwnGroup ? 'own_group' : 'public_only',
-            since: '2026-11-26',
+            ...archiveCoverageFields(fromMs, toMs),
             ...(resolved.groupLabel ? { group: resolved.groupLabel } : {}),
             requestedDate: range?.requestedLabel ?? null,
             dateFilterApplied: Boolean(range),
-            from: fromMs == null ? null : new Date(fromMs).toISOString(),
-            to: toMs == null ? null : new Date(toMs).toISOString(),
             totalCount: total,
             buckets: buckets.map((b) => ({ key: b.key, count: b.count })),
             truncated,
