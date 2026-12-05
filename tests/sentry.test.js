@@ -4,7 +4,11 @@ import { loadConfig, publicConfig } from '../dist/config.js'
 import { createSentryReporter } from '../dist/sentry.js'
 
 test('Sentry telemetry is disabled and side-effect free by default', async () => {
-  const config = loadConfig({ NODE_ENV: 'test' })
+  const config = loadConfig({
+    NODE_ENV: 'test',
+    SUGGEST_SECRET: 'test-suggestion-secret-key',
+    MENFESS_SECRET: 'test-menfess-secret-key',
+  })
   const reporter = createSentryReporter(config, {})
 
   assert.equal(config.SENTRY_ENABLED, false)
@@ -50,6 +54,8 @@ test('Sentry labels and environment are bounded', () => {
   const config = loadConfig({
     SENTRY_ENABLED: 'true',
     SENTRY_DSN: 'https://example.test/project',
+    SUGGEST_SECRET: 'test-suggestion-secret-key',
+    MENFESS_SECRET: 'test-menfess-secret-key',
     SENTRY_ENVIRONMENT: 'acceptance',
     SENTRY_RELEASE: 'abc123',
     SENTRY_TRACES_SAMPLE_RATE: '0.05',

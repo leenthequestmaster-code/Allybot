@@ -20,6 +20,8 @@ function baseEnv(overrides = {}) {
     COMMAND_PREFIX: '!',
     DEFAULT_COMMAND_COOLDOWN_MS: '3000',
     DIAGNOSTICS_ENABLED: 'false',
+    SUGGEST_SECRET: 'test-suggestion-secret-key',
+    MENFESS_SECRET: 'test-menfess-secret-key',
     ...overrides,
   }
 }

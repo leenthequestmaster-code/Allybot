@@ -139,7 +139,12 @@ test('bot owner permission works outside groups and group owner permission remai
 })
 
 test('BOT_OWNER_JID accepts a phone JID and stays out of publicConfig', () => {
-  const config = loadConfig({ NODE_ENV: 'test', BOT_OWNER_JID: '628120000009@s.whatsapp.net' })
+  const config = loadConfig({
+    NODE_ENV: 'test',
+    BOT_OWNER_JID: '628120000009@s.whatsapp.net',
+    SUGGEST_SECRET: 'test-suggestion-secret-key',
+    MENFESS_SECRET: 'test-menfess-secret-key',
+  })
   assert.equal(config.BOT_OWNER_JID, '628120000009@s.whatsapp.net')
   assert.equal('botOwnerJid' in publicConfig(config), false)
   assert.throws(

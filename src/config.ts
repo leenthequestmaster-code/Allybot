@@ -76,9 +76,9 @@ const envSchema = z.object({
   CODEBASE_EXPORT_PATH: z.string().min(1).default('./Codebase/allybot-codebase-latest.zip'),
   CODEBASE_EXPORT_MAX_BYTES: boundedInt(1, 4 * 1024 * 1024).default(3 * 1024 * 1024),
   SUGGEST_ENABLED: booleanFromEnv.default(true),
-  SUGGEST_SECRET: z.string().min(8).default('allybot-suggestion-secret-key-2026'),
+  SUGGEST_SECRET: z.string().min(8).optional(),
   MENFESS_ENABLED: booleanFromEnv.default(true),
-  MENFESS_SECRET: z.string().min(8).default('allybot-menfess-secret-key-2026'),
+  MENFESS_SECRET: z.string().min(8).optional(),
   MENFESS_DAILY_LIMIT: boundedInt(1, 100).default(5),
   SENTRY_ENABLED: booleanFromEnv.default(false),
   SENTRY_DSN: z.string().url().optional(),
@@ -118,6 +118,12 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
   }
   if (parsed.data.SENTRY_DSN && !/^https:\/\//i.test(parsed.data.SENTRY_DSN)) {
     throw new Error('SENTRY_DSN must use https://')
+  }
+  if (parsed.data.SUGGEST_ENABLED && !parsed.data.SUGGEST_SECRET) {
+    throw new Error('SUGGEST_SECRET is required when SUGGEST_ENABLED=true')
+  }
+  if (parsed.data.MENFESS_ENABLED && !parsed.data.MENFESS_SECRET) {
+    throw new Error('MENFESS_SECRET is required when MENFESS_ENABLED=true')
   }
 
   return parsed.data

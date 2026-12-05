@@ -77,7 +77,9 @@ test('Pasal 34 Scheduler enforces SP 1 (7d auto re-add), SP 2 (DM invite fallbac
     const core = new MockPasal34Core(groupJid, ownerJid, adminJid, memberJid)
     const guardrails = new PlatformGuardrailService(dbPath, logger, { clock })
     const suite = new GroupModerationSuiteService(dbPath, logger)
-    const suggest = new SuggestionService(dbPath, logger)
+    const suggest = new SuggestionService(dbPath, logger, {
+      secret: 'test-suggestion-secret-key',
+    })
     const safety = new GroupSafetyService(dbPath, logger, {
       clock,
       spBanDurationMs: SEVEN_DAYS,
