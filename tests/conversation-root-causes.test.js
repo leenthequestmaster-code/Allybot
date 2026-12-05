@@ -10,6 +10,9 @@ import {
   summarizeToolResult,
   buildHonestEmptyReply,
   buildToolRecapUserMessage,
+  buildPrevTurnRecap,
+  prevTurnRecapKey,
+  AllysseaAgentService,
 } from '../dist/services/allyssea-agent-service.js'
 
 const CANNED = 'Ada yang bisa aku bantu cek lagi?'
@@ -87,4 +90,38 @@ test('anti-menyerah: pesan retry membawa hasil tool + larangan mengulang tool ya
   assert.match(msg, /JANGAN PANGGIL ULANG TOOL YANG SAMA/)
   // Hasil gagal tidak ikut dibawa — retry menjawab dari yang berhasil saja.
   assert.doesNotMatch(msg, /gagal: x/)
+})
+
+test('rekap antar-turn: memuat pertanyaan + hasil tool + jawaban + instruksi elaborasi', () => {
+  const recap = buildPrevTurnRecap({
+    instruction: 'Bagaimana tingkat keramaian di Guide dari awal?',
+    toolResults: [
+      { tool: 'archive_aggregate', ok: true, summary: summarizeToolResult('archive_aggregate', AGGREGATE_RESULT) },
+      { tool: 'lookup_person', ok: false, summary: 'lookup_person — gagal: x' },
+    ],
+    finalText: 'Guide tercatat 7.559 pesan, 28 Nov-4 Des 2026.',
+  })
+  assert.match(recap, /REKAP TURN SEBELUMNYA/)
+  assert.match(recap, /Pertanyaan: Bagaimana tingkat keramaian di Guide dari awal\?/)
+  assert.match(recap, /7\.559/)
+  assert.match(recap, /Jawaban akhir: Guide tercatat 7\.559 pesan/)
+  assert.match(recap, /jelaskan lebih detail/)
+  // Hasil tool yang gagal tidak ikut dibawa.
+  assert.doesNotMatch(recap, /gagal: x/)
+})
+
+test('rekap antar-turn: pertanyaan panjang dipotong 200 karakter', () => {
+  const recap = buildPrevTurnRecap({ instruction: `x`.repeat(500), toolResults: [], finalText: 'ok' })
+  const qLine = recap.split('\n').find((l) => l.startsWith('Pertanyaan: '))
+  assert.ok(qLine && qLine.length <= 'Pertanyaan: '.length + 200)
+})
+
+test('rekap antar-turn: kunci berbeda per grup dan per pengirim', () => {
+  assert.notEqual(prevTurnRecapKey('120363400445337843@g.us', '6281@s.whatsapp.net'), prevTurnRecapKey('120363400445337843@g.us', '6282@s.whatsapp.net'))
+  assert.notEqual(prevTurnRecapKey('120363400445337843@g.us', '6281@s.whatsapp.net'), prevTurnRecapKey('120363430539524880@g.us', '6281@s.whatsapp.net'))
+})
+
+test('rekap antar-turn: service baru belum punya rekap untuk siapa pun', () => {
+  const svc = new AllysseaAgentService({ apiKey: 'test' })
+  assert.equal(svc.getPrevTurnRecap('120363400445337843@g.us', '6281@s.whatsapp.net'), undefined)
 })
