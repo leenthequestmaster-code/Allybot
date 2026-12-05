@@ -112,8 +112,116 @@ export interface ArchiveGroupResolution {
   readonly groupLabel?: string
   readonly isOwnGroup: boolean
   readonly groupNotFound?: string
+  readonly suggestedGroups?: readonly string[]
   readonly staffGroup?: { readonly name: string; readonly tier: 'pillar' | 'ops' }
   readonly availablePublicGroups: readonly string[]
+}
+
+// Kata pengisi yang bukan nama grup — "Gub Guide" / "Grub Guide" /
+// "Grup Guide" semuanya berarti Guide. Tanpa ini, typo satu huruf
+// pada kata "grup" membuat resolusi gagal total (5 Des 2026: model
+// harus menebak sendiri jadi "Guide").
+const GROUP_NAME_NOISE_TOKENS = new Set(['grup', 'grub', 'gub', 'group', 'grp', 'grupnya', 'grubnya'])
+
+export function normalizeGroupName(raw: string): string {
+  return raw
+    .toLowerCase()
+    .replace(/[^\p{L}\p{N}\s]/gu, ' ')
+    .split(/\s+/)
+    .filter(Boolean)
+    .filter((t) => !GROUP_NAME_NOISE_TOKENS.has(t))
+    .join(' ')
+}
+
+// Jarak edit Damerau-Levenshtein (optimal string alignment):
+// transposisi dua huruf bersebelahan dihitung 1 edit, jadi typo
+// paling umum ("Giude" -> "Guide") berjarak 1, bukan 2.
+function damerauLevenshtein(a: string, b: string): number {
+  const d: number[][] = Array.from({ length: a.length + 1 }, (_, i) => [i, ...Array(b.length).fill(0)])
+  for (let j = 0; j <= b.length; j += 1) d[0]![j] = j
+  for (let i = 1; i <= a.length; i += 1) {
+    for (let j = 1; j <= b.length; j += 1) {
+      const cost = a[i - 1] === b[j - 1] ? 0 : 1
+      d[i]![j] = Math.min(d[i - 1]![j]! + 1, d[i]![j - 1]! + 1, d[i - 1]![j - 1]! + cost)
+      if (i > 1 && j > 1 && a[i - 1] === b[j - 2] && a[i - 2] === b[j - 1]) {
+        d[i]![j] = Math.min(d[i]![j]!, d[i - 2]![j - 2]! + 1)
+      }
+    }
+  }
+  return d[a.length]![b.length]!
+}
+
+// Ambang jarak edit: <=1 untuk string pendek, <=2 bila sisi terpanjang
+// >=6 huruf — cukup untuk typo 1-2 huruf ("Giude" -> "Guide"), tidak
+// cukup longgar untuk menebak grup yang berbeda.
+function fuzzyDistanceThreshold(a: string, b: string): number {
+  return Math.max(a.length, b.length) >= 6 ? 2 : 1
+}
+
+// Cari grup secara fuzzy dari nama ternormalisasi: (a) semua token
+// muncul di nama, atau (b) jarak edit terkecil di bawah ambang.
+// Seri jarak (dua grup sama dekatnya) -> undefined (ambigu, jangan tebak).
+function findFuzzyGroup(
+  rawGroups: readonly { readonly jid: string; readonly name: string }[],
+  normalizedNeedle: string,
+): { readonly jid: string; readonly name: string } | undefined {
+  if (!normalizedNeedle) return undefined
+  const needleTokens = normalizedNeedle.split(' ')
+  const tokenMatch = rawGroups.find((g) => {
+    const name = normalizeGroupName(g.name)
+    return needleTokens.every((t) => name.includes(t))
+  })
+  if (tokenMatch) return tokenMatch
+  let best: { readonly g: { readonly jid: string; readonly name: string }; readonly dist: number } | undefined
+  let bestCount = 0
+  for (const g of rawGroups) {
+    const name = normalizeGroupName(g.name)
+    let dist = Number.POSITIVE_INFINITY
+    const whole = damerauLevenshtein(normalizedNeedle, name)
+    if (whole <= fuzzyDistanceThreshold(normalizedNeedle, name)) dist = whole
+    if (dist === Number.POSITIVE_INFINITY) {
+      for (const nt of needleTokens) {
+        for (const ht of name.split(' ')) {
+          const d = damerauLevenshtein(nt, ht)
+          if (d <= fuzzyDistanceThreshold(nt, ht)) dist = Math.min(dist, d)
+        }
+      }
+    }
+    if (dist === Number.POSITIVE_INFINITY) continue
+    if (best === undefined || dist < best.dist) {
+      best = { g, dist }
+      bestCount = 1
+    } else if (dist === best.dist) {
+      bestCount += 1
+    }
+  }
+  return bestCount === 1 ? best?.g : undefined
+}
+
+// Saran klarifikasi bila tidak ada yang cocok: nama grup PUBLIK terdekat
+// (jarak edit <=3), maks 3 — nama staff tidak pernah disarankan.
+function suggestPublicGroups(
+  availablePublicGroups: readonly string[],
+  normalizedNeedle: string,
+  limit = 3,
+): readonly string[] {
+  if (!normalizedNeedle) return []
+  const needleTokens = normalizedNeedle.split(' ')
+  return availablePublicGroups
+    .map((name) => {
+      const normalized = normalizeGroupName(name)
+      let dist = damerauLevenshtein(normalizedNeedle, normalized)
+      for (const nt of needleTokens) {
+        for (const ht of normalized.split(' ')) {
+          dist = Math.min(dist, damerauLevenshtein(nt, ht))
+        }
+      }
+      return { name, dist }
+    })
+    .filter((s) => s.dist <= 3)
+    .sort((a, b) => a.dist - b.dist || (a.name < b.name ? -1 : a.name > b.name ? 1 : 0))
+    .slice(0, limit)
+    .map((s) => s.name)
 }
 
 /**
@@ -128,10 +236,13 @@ export function listPublicGroupNames(
 
 /**
  * D2/D3 (Fase 2): resolusi nama grup → JID + tier, pola yang sama seperti
- * search_cross_group_archive (D1): cocok persis dulu, lalu sebagian.
- * Grup staff dari luar ditandai (`staffGroup`); dari dalam grup itu
- * sendiri diizinkan (scope `own_group`, F1 pillar-read). D1 sengaja
- * tidak diubah — salinan inline-nya dipertahankan apa adanya.
+ * search_cross_group_archive (D1): cocok persis dulu, lalu sebagian,
+ * lalu normalisasi + fuzzy (toleran typo, mis. "Gub Guide" -> Guide).
+ * Ambigu (dua grup sama dekatnya) tidak ditebak: groupNotFound +
+ * suggestedGroups untuk klarifikasi. Grup staff dari luar ditandai
+ * (`staffGroup`); dari dalam grup itu sendiri diizinkan (scope
+ * `own_group`, F1 pillar-read). D1 sengaja tidak diubah — salinan
+ * inline-nya dipertahankan apa adanya.
  */
 export function resolveArchiveGroup(
   rawGroups: readonly { readonly jid: string; readonly name: string }[],
@@ -144,7 +255,15 @@ export function resolveArchiveGroup(
   const needle = rawName.toLowerCase()
   const match = rawGroups.find((g) => g.name.toLowerCase() === needle)
     ?? rawGroups.find((g) => g.name.toLowerCase().includes(needle))
-  if (!match) return { isOwnGroup: false, groupNotFound: rawName, availablePublicGroups }
+    ?? findFuzzyGroup(rawGroups, normalizeGroupName(rawName))
+  if (!match) {
+    return {
+      isOwnGroup: false,
+      groupNotFound: rawName,
+      availablePublicGroups,
+      suggestedGroups: suggestPublicGroups(availablePublicGroups, normalizeGroupName(rawName)),
+    }
+  }
   const isOwnGroup = currentJid === match.jid
   const tier = classifyGroupTier(match.jid)
   if ((tier === 'pillar' || tier === 'ops') && !isOwnGroup) {
@@ -2174,6 +2293,7 @@ export class AllysseaAgentService implements Service {
               truncated: false,
               groupNotFound: resolved.groupNotFound,
               availablePublicGroups: resolved.availablePublicGroups,
+              suggestedGroups: resolved.suggestedGroups ?? [],
             }
           }
           if (resolved.staffGroup) {
@@ -2314,6 +2434,7 @@ export class AllysseaAgentService implements Service {
               scope: 'public_only',
               groupNotFound: resolved.groupNotFound,
               availablePublicGroups: resolved.availablePublicGroups,
+              suggestedGroups: resolved.suggestedGroups ?? [],
             }
           }
           if (resolved.staffGroup) {

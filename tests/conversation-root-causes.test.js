@@ -7,6 +7,8 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import {
+  resolveArchiveGroup,
+  normalizeGroupName,
   summarizeToolResult,
   buildHonestEmptyReply,
   buildToolRecapUserMessage,
@@ -160,4 +162,54 @@ test('dari-awal REGRESI 5 Des 2026: tidak ada lagi klaim "26 Nov" di aturan tool
   assert.match(rules, /Dari awal \/ sejak awal/)
   assert.match(rules, /TANPA `date`/)
   assert.match(rules, /archiveStart.*archiveEnd/)
+})
+
+const RAW_GROUPS = [
+  { jid: '120363400445337843@g.us', name: '🌻 ⋇ Roleplay Guide & Registration' },
+  { jid: '120363430539524880@g.us', name: 'Gaia Room [ Purnama ]' },
+  { jid: '120363411251133653@g.us', name: 'Mech-Ta Room' },
+  { jid: '120363421406209536@g.us', name: '🗣️🔥| Forsaken Land - OOC Talk' },
+]
+const GUIDE_JID = '120363400445337843@g.us'
+
+test('grup typo: "Gub Guide" dan "Grub Guide" -> Guide (kata pengisi dibuang)', () => {
+  assert.equal(normalizeGroupName('Gub Guide'), 'guide')
+  assert.equal(normalizeGroupName('Grub Guide'), 'guide')
+  assert.equal(normalizeGroupName('Grup Guide'), 'guide')
+  for (const q of ['Gub Guide', 'Grub Guide', 'Grup Guide', 'gub guide']) {
+    const r = resolveArchiveGroup(RAW_GROUPS, q, GUIDE_JID)
+    assert.equal(r.groupJid, GUIDE_JID, q)
+    assert.equal(r.groupLabel, '🌻 ⋇ Roleplay Guide & Registration')
+  }
+})
+
+test('grup typo: transposisi dan 1 huruf salah tetap cocok (Damerau)', () => {
+  for (const q of ['Giude', 'Gude', 'Guide', 'guide']) {
+    assert.equal(resolveArchiveGroup(RAW_GROUPS, q, GUIDE_JID).groupJid, GUIDE_JID, q)
+  }
+  assert.equal(resolveArchiveGroup(RAW_GROUPS, 'OOC', GUIDE_JID).groupJid, '120363421406209536@g.us')
+})
+
+test('grup typo REGRESI: nama tak dikenal -> groupNotFound + saran, bukan tebak', () => {
+  const r = resolveArchiveGroup(RAW_GROUPS, 'Guixxxe', GUIDE_JID)
+  assert.equal(r.groupJid, undefined)
+  assert.equal(r.groupNotFound, 'Guixxxe')
+  assert.ok(Array.isArray(r.suggestedGroups))
+  assert.ok(r.suggestedGroups.includes('🌻 ⋇ Roleplay Guide & Registration'))
+  // Nama staff tidak pernah disarankan ke luar.
+  assert.ok(!r.suggestedGroups.some((n) => n.includes('Gaia') || n.includes('Mech-Ta')))
+  const far = resolveArchiveGroup(RAW_GROUPS, 'Zzzqq', GUIDE_JID)
+  assert.equal(far.groupJid, undefined)
+  assert.deepEqual(far.suggestedGroups, [])
+})
+
+test('grup typo: ambigu (dua grup sama dekatnya) tidak ditebak', () => {
+  const twins = [
+    { jid: '120363400000000001@g.us', name: 'Guide Alpha' },
+    { jid: '120363400000000002@g.us', name: 'Guide Beta' },
+  ]
+  const r = resolveArchiveGroup(twins, 'Gude', twins[0].jid)
+  assert.equal(r.groupJid, undefined)
+  assert.equal(r.groupNotFound, 'Gude')
+  assert.deepEqual([...r.suggestedGroups].sort(), ['Guide Alpha', 'Guide Beta'])
 })
