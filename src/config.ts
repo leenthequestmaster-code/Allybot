@@ -29,6 +29,13 @@ const envSchema = z.object({
   LOCAL_MESSAGE_CACHE_MAX_ROWS: boundedInt(1, 100_000).default(10_000),
   LOCAL_MESSAGE_CACHE_MAX_BYTES: boundedInt(1_024, 256 * 1024 * 1_024).default(64 * 1024 * 1_024),
   BOT_OWNER_JID: z.string().regex(/^\d+(?:@s\.whatsapp\.net)?$/, 'must be a phone-number JID or digits only').optional(),
+  BOT_ADDITIONAL_OWNER_JIDS: z
+    .string()
+    .regex(
+      /^(\d+(?:@(s\.whatsapp\.net|lid))?(,\s*\d+(?:@(s\.whatsapp\.net|lid))?)*)?$/,
+      'must be a comma-separated list of phone digits or JIDs',
+    )
+    .optional(),
   WHATSAPP_ENABLED: booleanFromEnv.default(true),
   QR_ENABLED: booleanFromEnv,
   PAIRING_ENABLED: booleanFromEnv,
@@ -121,6 +128,25 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
   }
 
   return parsed.data
+}
+
+/**
+ * Parse BOT_ADDITIONAL_OWNER_JIDS into cleaned digit-only identities.
+ * Accepts digits with an optional @s.whatsapp.net / @lid suffix, comma-separated.
+ * Returns [] when unset/empty. R-J2-01: additional owners live in config/env only.
+ */
+export function parseAdditionalOwnerJids(value?: string): string[] {
+  if (!value) return []
+  return value
+    .split(',')
+    .map((entry) => entry.trim())
+    .filter(Boolean)
+    .map((entry) => entry.split(':')[0] ?? entry)
+    .map((entry) => {
+      const atIndex = entry.indexOf('@')
+      return atIndex >= 0 ? entry.slice(0, atIndex) : entry
+    })
+    .filter((digits) => /^\d+$/.test(digits))
 }
 
 export function publicConfig(config: AppConfig) {
