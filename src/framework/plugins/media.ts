@@ -14,12 +14,13 @@ import {
   defaultDownloadYouTubeMedia,
 } from './media-common.js'
 import { registerMediaCardCommands } from './media-cards.js'
-import { registerMediaDownloaderCommands, type YouTubeDownloaderFn } from './media-downloader.js'
+import { registerMediaDownloaderCommands, type TikTokMediaDeps, type YouTubeDownloaderFn } from './media-downloader.js'
 import { registerMediaToolCommands } from './media-tools.js'
 
 export interface MediaPluginOptions {
   readonly transformer?: MediaTransformer
   readonly ytDownloader?: YouTubeDownloaderFn
+  readonly tikDeps?: TikTokMediaDeps
   readonly whatsapp?: import('../contracts.js').WhatsAppPort
 }
 
@@ -546,7 +547,7 @@ export function createMediaPlugin(options: MediaPluginOptions = {}): Plugin {
 
       // ── Specialized Media Domain Modules ─────────────────────────────────
       registerMediaCardCommands(context)
-      registerMediaDownloaderCommands(context, ytDownloader)
+      registerMediaDownloaderCommands(context, ytDownloader, options.tikDeps)
       registerMediaToolCommands(context, transformer, options.whatsapp)
     },
   }
