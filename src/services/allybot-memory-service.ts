@@ -151,6 +151,8 @@ export class AllybotMemoryService implements Service {
   private readonly postgresUrl?: string
   private readonly knowledgeDir: string
   private schemaReady = false
+  // Pembatas warn kegagalan arsip: 1x/menit (lihat recordGroupArchiveMessage).
+  private lastArchiveFailureWarnMs = 0
 
   constructor(options: AllybotMemoryServiceOptions = {}) {
     this.postgresUrl = options.postgresUrl
@@ -793,7 +795,21 @@ export class AllybotMemoryService implements Service {
         ON CONFLICT (group_jid, message_id) DO NOTHING
       `
     } catch (err) {
-      this.logger?.debug({ err: err instanceof Error ? err.message : 'UnknownError' }, 'failed to archive group message to PG')
+      // Dulu debug: kegagalan tulis arsip tidak terlihat di journal,
+      // jadi ingestion yang macet baru ketahuan setelah ditanya
+      // (Guide, 5 Des 2026). Naikkan ke warn — dibatasi 1x/menit
+      // supaya outage panjang tidak membanjiri journal. Tanpa isi
+      // pesan, hanya grup + error.
+      const nowMs = Date.now()
+      if (nowMs - this.lastArchiveFailureWarnMs > 60_000) {
+        this.lastArchiveFailureWarnMs = nowMs
+        this.logger?.warn(
+          { err: err instanceof Error ? err.message : 'UnknownError', groupJid: entry.groupJid },
+          'failed to archive group message to PG',
+        )
+      } else {
+        this.logger?.debug({ err: err instanceof Error ? err.message : 'UnknownError' }, 'failed to archive group message to PG')
+      }
     }
     // T6: segarkan direktori member dari pesan yang sama.
     void this.upsertGroupMember(entry.groupJid, entry.senderJid, entry.pushName, entry.timestampMs)
