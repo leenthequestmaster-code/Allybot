@@ -13,6 +13,11 @@
 //    pesan status jujur (bukan kalimat kaleng).
 //  D "Gub Guide" -> model meneruskan typo mentah -> kode tetap
 //    menyelesaikan ke Guide (totalCount 7.559 di hasil tool).
+//  R1 (K1) "berapa jumlah staff?" -> query_database staff count 38.
+//  R2 (K2) pesan "Hee" dikirim siapa? -> query_database group_members 1678.
+//  R3 (K3) "tag Raka" -> Aratta + role, bukan Sarakan.
+//  R4 (give-up) 2 hasil kosong berturut-turut -> berhenti, jawab jujur.
+//  R5 (token cap) read_group_history ke-3 dalam turn ditolak.
 import assert from 'node:assert/strict'
 import test, { after, before } from 'node:test'
 import { createServer } from 'node:http'
@@ -81,12 +86,35 @@ const fakeMemory = {
     }
     return { total: 7559, fromMs: FROM_MS, toMs: TO_MS, buckets: DAY_BUCKETS, truncated: false }
   },
+  async getGroupMemberNames(groupJid) {
+    if (groupJid !== GUIDE_JID) return []
+    return [
+      { senderJid: '6280000000599@s.whatsapp.net', pushName: 'Aratta', aliases: ['Hihu', 'Raka'], lastSeenMs: Date.now() },
+      { senderJid: '6280000001678@s.whatsapp.net', pushName: 'Tachibana Rei', aliases: ['Rei', 'Izuna', 'Kanna'], lastSeenMs: Date.now() },
+    ]
+  },
+  async queryDatabase(spec) {
+    if (spec.table === 'group_members' && spec.where?.sender === '1678') {
+      return { ok: true, table: spec.table, filtersApplied: { table: spec.table, sender: '1678' }, fromWib: null, toWib: null, totalCount: 1, returnedCount: 1, partial: false, rows: [{ senderName: '·_AN_/·', digits: '1678', isMember: true, lastSeenWib: '2026-12-05 08:13' }] }
+    }
+    return { ok: true, table: spec.table, filtersApplied: { table: spec.table }, fromWib: null, toWib: null, totalCount: 0, returnedCount: 0, partial: false, rows: [] }
+  },
 }
 
 const fakeServices = new Map([
   ['allybot-memory', fakeMemory],
   ['gatekeeper', { listOfficialGroups: () => RAW_GROUPS, getIdentityAliases: (jid) => [jid] }],
-  ['chat-history', { getRecentMessages: async () => [] }],
+  ['chat-history', {
+    getRecentMessages: async () => [],
+    getMessagesSince: async () => ({
+      entries: [
+        { timestamp: Date.now() - 1000, pushName: 'Aratta', senderJid: '6280000000599@s.whatsapp.net', text: 'halo' },
+        { timestamp: Date.now() - 2000, pushName: 'Hao', senderJid: '6280000008899@s.whatsapp.net', text: 'hai' },
+      ],
+      scanned: 2,
+      partial: false,
+    }),
+  }],
 ])
 const fakeCommands = {
   list: () => [],
@@ -277,4 +305,102 @@ test('replay D: "Gub Guide" — typo diteruskan model, kode tetap selesaikan ke 
   const toolContents = toolResultContentsOf(requests[1])
   assert.ok(toolContents.some((c) => c.includes('"totalCount":7559')), 'typo Gub Guide tetap terhitung sebagai Guide')
   assert.ok(toolContents.some((c) => c.includes('Roleplay Guide')), 'grup teresolusi = Guide')
+})
+
+test('replay R1 (K1): "berapa jumlah staff?" — query_database staff count 38', async () => {
+  requests = []
+  script = [
+    toolStep('RENCANA: hitung staff lewat query_database', [{ name: 'query_database', args: { table: 'staff', agg: 'count' } }]),
+    textStep('Ada 38 staff di Allyssea, 9 di antaranya CST.'),
+  ]
+  const svc = makeService()
+  const res = await svc.runMemberAgent(makeInput('Berapa jumlah staff?'))
+  assert.match(res.text, /38/)
+  const toolContents = toolResultContentsOf(requests[1])
+  assert.ok(toolContents.some((c) => c.includes('"totalCount":38')), 'amplop query_database staff totalCount 38')
+})
+
+test('replay R2 (K2): pesan "Hee" dikirim siapa? — query_database group_members digit 1678', async () => {
+  requests = []
+  script = [
+    toolStep('RENCANA: cari pengirim 1678 di group_members', [{ name: 'query_database', args: { table: 'group_members', where: { sender: '1678' } } }]),
+    textStep('Pesan "Hee" dikirim Tachibana Rei [1678].'),
+  ]
+  const svc = makeService()
+  const res = await svc.runMemberAgent(makeInput('Ini namanya siapa? (pesan "Hee")'))
+  assert.match(res.text, /Tachibana Rei/)
+  const toolContents = toolResultContentsOf(requests[1])
+  assert.ok(toolContents.some((c) => c.includes('"digits":"1678"')), 'baris group_members digit 1678')
+  assert.ok(!toolContents.some((c) => c.includes('@s.whatsapp.net')), 'tanpa JID mentah')
+})
+
+test('replay R3 (K3): "tag Raka" — resolve ke Aratta + role, bukan Sarakan', async () => {
+  requests = []
+  script = [
+    toolStep('RENCANA: tag Raka lewat resolve_group_mentions', [{ name: 'resolve_group_mentions', args: { namesOrNumbers: ['Raka'] } }]),
+    textStep('Sudah aku tag Aratta @tag1 ya.'),
+  ]
+  const svc = makeService()
+  const res = await svc.runMemberAgent(makeInput('Tolong tag Raka'))
+  assert.match(res.text, /Aratta/)
+  // Token buram @tag1 ditulis ulang kode menjadi mention nomor saat kirim.
+  assert.match(res.text, /@6280000000599/)
+  const toolContents = toolResultContentsOf(requests[1])
+  assert.ok(toolContents.some((c) => c.includes('"mentionToken":"@tag1"')), 'token buram @tag1')
+  assert.ok(toolContents.some((c) => c.includes('"name":"Aratta"')), 'match Aratta')
+  assert.ok(toolContents.some((c) => c.includes('"role":"Community Support Team"')), 'match membawa role')
+  assert.ok(!toolContents.some((c) => c.includes('Sarakan')), 'bukan Sarakan')
+})
+
+test('replay R4 (give-up): 2 hasil kosong berturut-turut -> berhenti, jawab jujur', async () => {
+  requests = []
+  script = [
+    toolStep('RENCANA: cari nama yang tidak ada', [
+      { name: 'lookup_person', args: { name: 'Zzzqqq' } },
+      { name: 'lookup_person', args: { name: 'Qqqzzz' } },
+    ]),
+    textStep('Sudah aku cek lewat lookup_person, dua-duanya tidak ditemukan — tidak bisa dipastikan siapa itu.'),
+  ]
+  const svc = makeService()
+  const res = await svc.runMemberAgent(makeInput('Siapa itu Zzzqqq?'))
+  // Give-up: tidak ada pemanggilan tool ke-3; system prompt langkah 2
+  // membawa instruksi berhenti.
+  assert.equal(requests.length, 2)
+  const systems = systemMessagesOf(requests[1])
+  assert.ok(systems.some((s) => s.content.includes('BERHENTI memanggil tool')), 'instruksi give-up di system')
+  assert.match(res.text, /tidak bisa dipastikan/)
+})
+
+test('replay R5 (token cap): read_group_history ke-3 dalam turn ditolak', async () => {
+  requests = []
+  script = [
+    toolStep('RENCANA: baca riwayat 1 jam', [{ name: 'read_group_history', args: { hours: 1 } }]),
+    toolStep('RENCANA: baca riwayat 24 jam', [{ name: 'read_group_history', args: { hours: 24 } }]),
+    toolStep('RENCANA: baca riwayat 30 Nov', [{ name: 'read_group_history', args: { date: '30 Nov' } }]),
+    textStep('Sudah aku baca 2 jendela riwayat — cukup untuk menjawab.'),
+  ]
+  const svc = makeService()
+  const res = await svc.runMemberAgent(makeInput('Bacain semua pesan dari awal sampai sekarang dong'))
+  assert.equal(requests.length, 4)
+  const toolContents = toolResultContentsOf(requests[3])
+  assert.ok(toolContents.some((c) => c.includes('sudah dipanggil 2x')), 'panggilan ke-3 ditolak cap')
+  assert.match(res.text, /2 jendela/)
+})
+
+test('replay R6 (fragmen sampah): jawaban akhir fragmen -> retry -> jawaban bersih', async () => {
+  requests = []
+  script = [
+    toolStep('RENCANA: cek kualitas CST', [
+      { name: 'lookup_person', args: { name: 'CST' } },
+      { name: 'archive_aggregate', args: { groupName: 'Guide', groupBy: 'sender', topN: 20 } },
+    ]),
+    textStep('## Direct Answer\n\nProceeding straight to the technical detail.'),
+    textStep('CST ada 9 orang; yang paling aktif di Guide adalah Member01 dengan 200 pesan.'),
+  ]
+  const svc = makeService()
+  const res = await svc.runMemberAgent(makeInput('Kualitas CST sendiri bagaimana'))
+  // Fragmen tidak pernah jadi jawaban akhir: retry sekali lalu jawaban bersih.
+  assert.equal(requests.length, 3)
+  assert.doesNotMatch(res.text, /Proceeding straight to the technical detail/)
+  assert.match(res.text, /9 orang/)
 })

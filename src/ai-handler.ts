@@ -91,6 +91,9 @@ function toHonestAiError(error: unknown, otherError?: unknown): AiHandlerError {
   if (classified.kind === 'empty') {
     return new AiHandlerError('empty_response', 'AI mengembalikan jawaban kosong, coba tanya lagi ya~')
   }
+  if (classified.kind === 'provider_down') {
+    return new AiHandlerError('provider_unavailable', 'AI lagi tidak bisa dijangkau sama sekali — semua jalur sudah dicoba dan gagal. Coba lagi beberapa menit ya~')
+  }
   if (otherError !== undefined && classifyAiError(otherError).kind !== 'provider') {
     return toHonestAiError(otherError)
   }

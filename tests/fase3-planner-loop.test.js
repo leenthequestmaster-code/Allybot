@@ -145,12 +145,12 @@ test('Fase 3 telemetri: per tool — nama + sukses/gagal + hitungan + karakter h
   assert.equal(toolResultCharsOf({ a: 1 }), JSON.stringify({ a: 1 }).length)
 })
 
-test('Fase 3 prompt: 11 resep komposisi, total <= ~1.200 karakter', (t) => {
-  assert.equal(AGENT_TOOL_RECIPES.length, 11)
+test('Fase 3 prompt: 12 resep komposisi, total <= ~1.600 karakter', (t) => {
+  assert.equal(AGENT_TOOL_RECIPES.length, 12)
   const total = AGENT_TOOL_RECIPES.reduce((n, r) => n + r.length, 0)
-  t.diagnostic(`total karakter 11 resep: ${total} (anggaran <= ~1.200)`)
-  assert.ok(total <= 1200, `total resep ${total} melebihi anggaran ~1.200`)
-  assert.equal(total, 1183) // +11 dari resep 8 ("kualitas CST?"), 2026-12-05
+  t.diagnostic(`total karakter 12 resep: ${total} (anggaran <= ~1.600)`)
+  assert.ok(total <= 1600, `total resep ${total} melebihi anggaran ~1.600`)
+  assert.equal(total, 1522) // +339 dari resep 6 alias-resolve + resep 12 query_database (paket uji skala), 2026-12-05
   // Resep memakai singkatan D1/D2/D3/D4/D5 (legendanya ada di bullet
   // resep di blok aturan tool); nama lengkap tool diperiksa di test
   // blok di bawah.
@@ -167,7 +167,7 @@ test('Fase 3 prompt: 11 resep komposisi, total <= ~1.200 karakter', (t) => {
   // tanggal hari ini, bukan relevansi tanpa tanggal; resep 8: CST.
   assert.match(AGENT_TOOL_RECIPES[5], /D4 lookup_person dulu/)
   assert.match(AGENT_TOOL_RECIPES[5], /kind=members/)
-  assert.match(AGENT_TOOL_RECIPES[5], /groupBy=sender/)
+  assert.match(AGENT_TOOL_RECIPES[5], /query_database group_members/)
   assert.match(AGENT_TOOL_RECIPES[6], /sort=chronological/)
   assert.match(AGENT_TOOL_RECIPES[6], /JANGAN pakai pencarian relevansi tanpa tanggal/)
   assert.match(AGENT_TOOL_RECIPES[7], /lookup_person "CST"/)
@@ -181,6 +181,10 @@ test('Fase 3 prompt: 11 resep komposisi, total <= ~1.200 karakter', (t) => {
   // lewat D5 who_mentioned — JANGAN read_group_history saja.
   assert.match(AGENT_TOOL_RECIPES[10], /D5 who_mentioned/)
   assert.match(AGENT_TOOL_RECIPES[10], /JANGAN read_group_history saja/)
+  // Resep 12 (paket uji skala): hitungan staff/CST lewat query_database
+  // tabel staff — kutip total dari amplop, jangan jumlahkan bucket.
+  assert.match(AGENT_TOOL_RECIPES[11], /query_database tabel staff/)
+  assert.match(AGENT_TOOL_RECIPES[11], /JANGAN jumlahkan bucket sendiri/)
 })
 
 test('Fase 3 prompt: blok aturan tool memuat resep + rencana + cap baru', () => {
@@ -188,7 +192,7 @@ test('Fase 3 prompt: blok aturan tool memuat resep + rencana + cap baru', () => 
   assert.match(block, /ATURAN WAJIB PEMANGGILAN TOOL/)
   // Legenda singkatan D1/D2/D3/D4/D5 memakai nama tool persis skema.
   assert.match(block, /D1=`search_cross_group_archive`, D2=`archive_aggregate`, D3=`list_directory`, D4=`lookup_person`, D5=`who_mentioned`/)
-  // Semua 11 resep ada di prompt (bukan hanya di konstanta).
+  // Semua 12 resep ada di prompt (bukan hanya di konstanta).
   for (const recipe of AGENT_TOOL_RECIPES) {
     assert.ok(block.includes(recipe), `resep hilang dari prompt: ${recipe.slice(0, 40)}`)
   }

@@ -26,7 +26,7 @@ import {
 } from '../../ai-handler.js'
 import { generateImageWithAi } from '../../services/image-generation-service.js'
 import { isSameJid } from '../../permissions.js'
-import { classifyAiError, formatRateLimitWait } from '../../services/rate-limit-gate.js'
+import { classifyAiError, describeAiError, formatRateLimitWait } from '../../services/rate-limit-gate.js'
 import { isGroupJid } from '../validation.js'
 import { GroupConfigurationService } from '../../services/group-configuration-service.js'
 import { AiMemoryService } from '../../services/ai-memory-service.js'
@@ -153,7 +153,7 @@ function pipeInput(context: CommandContext): { target: string; text: string } | 
   return target && text ? { target, text } : undefined
 }
 
-function safeFailureMessage(error: unknown): string {
+export function safeFailureMessage(error: unknown): string {
   if (error instanceof AiHandlerError) {
     // Anti-bocor: JANGAN kembalikan error.message mentah — pesan invalid_input
     // dari transport bisa memuat detail internal (mis. batas konteks/token).
@@ -169,6 +169,7 @@ function safeFailureMessage(error: unknown): string {
   if (classified.kind === 'rate_limit') return 'Kuota AI lagi habis, coba lagi ' + formatRateLimitWait(classified.resetMs ?? 60_000) + ' ya~ 🙏'
   if (classified.kind === 'timeout') return 'Koneksi AI timeout nih, coba tanya lagi sebentar ya~ 🙏'
   if (classified.kind === 'empty') return 'AI mengembalikan jawaban kosong, coba tanya lagi ya~ 🙏'
+  if (classified.kind === 'provider_down') return 'AI lagi tidak bisa dijangkau sama sekali — semua jalur sudah dicoba dan gagal. Coba lagi beberapa menit ya~ 🙏'
   return 'Lagi pusing nih, coba tanya lagi beberapa saat ya~ 🤖🙏'
 }
 
@@ -1069,7 +1070,11 @@ export function createAiPlugin(options: AiPluginOptions = {}): Plugin {
             )
           }
         } catch (error) {
-          context.logger.warn({ errorName: error instanceof Error ? error.name : 'UnknownError' }, 'AI mention handler failed safely')
+          const failure = describeAiError(error)
+          context.logger.warn(
+            { errorName: failure.name, ...(failure.status !== undefined ? { status: failure.status } : {}), messageSnippet: failure.messageSnippet },
+            'AI mention handler failed safely',
+          )
           await whatsapp.sendText(message.remoteJid, safeFailureMessage(error)).catch(() => {})
         } finally {
           clearInterval(presenceHeartbeat)
