@@ -1415,7 +1415,7 @@ export const AGENT_TOOL_RECIPES: readonly string[] = [
   'laporkan pelanggaran → D1/D2 kumpulkan bukti dulu → run_moderation_triage → sampaikan putusan yang diusulkan.',
   '"siapa X?" → D4 lookup_person dulu (nama/alias/digit/jabatan), lalu D3 kind=members, lalu D2 groupBy=sender; jangan hanya cari vault.',
   '"cek grup saat ini / baik-baik saja?" → D1 date=tanggal hari ini, sort=chronological, limit 50 + D2 groupBy=hour; JANGAN pakai pencarian relevansi tanpa tanggal.',
-  '"guidernya mana / siapa / kualitas CST?" → D4 lookup_person "CST" (daftar 7 CST + catatan piket) atau D3 kind=members + saring peran CST.',
+  '"guidernya mana / siapa / kualitas CST?" → D4 lookup_person "CST" (daftar 9 CST + catatan piket) atau D3 kind=members + saring peran CST.',
   '"coba lihat X" / "bagian Y juga" → D4 lookup_person nama/jabatan itu (dari pesan + jawaban sebelumnya).',
   '"tolong tag mereka" → resolve_group_mentions nama-nama dari jawaban sebelumnya.',
   '"siapa yang nge-tag/mention X?" → D5 who_mentioned (target + since bila disebut, jangkauan 24 jam); JANGAN read_group_history saja.',

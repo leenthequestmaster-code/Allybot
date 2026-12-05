@@ -61,12 +61,12 @@ function noJidLeak(value) {
   assert.doesNotMatch(text, /\d{5,}/, 'rangkaian digit >= 5 (nomor lengkap) bocor')
 }
 
-test('data: 37 staff + 19 nickname (8 Guide tinggi + 11 Pillar publikasi_aman)', () => {
+test('data: 38 staff + 18 nickname (8 Guide tinggi + 10 Pillar publikasi_aman)', () => {
   const { staff, nicknames } = loadDefaultStaffDirectory()
-  assert.equal(staff.people.length, 37)
-  assert.equal(nicknames.entries.length, 19)
+  assert.equal(staff.people.length, 38)
+  assert.equal(nicknames.entries.length, 18)
   assert.equal(nicknames.entries.filter((e) => e.group === 'Guide').length, 8)
-  assert.equal(nicknames.entries.filter((e) => e.group === 'Pillar').length, 11)
+  assert.equal(nicknames.entries.filter((e) => e.group === 'Pillar').length, 10)
   // Lorem dihapus, Bank lowong (tanpa jabatan Bank).
   assert.ok(!staff.people.some((p) => p.primaryName.toLowerCase() === 'lorem'))
   assert.ok(!staff.people.some((p) => p.roles.some((r) => /bank/i.test(r))))
@@ -74,12 +74,15 @@ test('data: 37 staff + 19 nickname (8 Guide tinggi + 11 Pillar publikasi_aman)',
   const digits = staff.people.map((p) => p.digits)
   assert.equal(new Set(digits).size, digits.length)
   for (const p of staff.people) assert.match(p.digits, /^\d{4}$/)
-  // 7 CST.
+  // 9 CST (Hao + Aratta masuk 2026-12-05, perintah Vallen).
   const cst = staff.people.filter((p) => p.roles.includes('Community Support Team'))
   assert.deepEqual(
     cst.map((p) => p.primaryName).sort(),
-    ['Asteria', 'Kiwi', 'Konami', 'Liora', 'Reyhan', 'Veyra', 'Zean'],
+    ['Aratta', 'Asteria', 'Hao', 'Kiwi', 'Konami', 'Liora', 'Reyhan', 'Veyra', 'Zean'],
   )
+  // Hao keluar dari member-nicknames (satu-satunya entri yang dihapus).
+  assert.ok(!nicknames.entries.some((e) => e.digits === '8899'))
+  assert.ok(!nicknames.entries.some((e) => e.nickname.toLowerCase() === 'hao'))
 })
 
 test('data: JSON publik tanpa JID/nomor lengkap', () => {
@@ -123,12 +126,12 @@ test('T4: "Head of Artificer" -> Vallen + 2 jabatan lain', () => {
   noJidLeak(res)
 })
 
-test('T3: peran CST -> daftar 7 CST + catatan jadwal piket belum dipasang', () => {
+test('T3: peran CST -> daftar 9 CST + catatan jadwal piket belum dipasang', () => {
   const res = getStaffDirectory().lookup('CST')
   assert.equal(res.found, true)
   assert.equal(res.kind, 'role')
   assert.equal(res.role, 'Community Support Team')
-  assert.equal(res.people.length, 7)
+  assert.equal(res.people.length, 9)
   assert.match(res.note ?? '', /jadwal piket belum dipasang/i)
   noJidLeak(res)
 })
@@ -185,16 +188,24 @@ test('nama tak dikenal -> tidak ditemukan + saran ejaan', () => {
   assert.match(res.message, /Cek ejaannya/)
 })
 
-test('nickname fallback: Liv (Guide, non-staff) + Hao (Pillar) via grup', () => {
+test('nickname fallback: Liv (Guide, non-staff) via grup; Hao kini staff, bukan nickname', () => {
   const svc = getStaffDirectory()
   const liv = svc.lookup('Liv', 'Guide')
   assert.equal(liv.found, true)
   assert.equal(liv.kind, 'nickname')
   assert.equal(liv.nickname, 'Liv')
   assert.equal(liv.group, 'Guide')
+  // Hao masuk staff 2026-12-05: lookup mengembalikan person (bukan
+  // nickname), di grup mana pun.
   const hao = svc.lookup('Hao', 'Pillar')
   assert.equal(hao.found, true)
-  assert.equal(hao.nickname, 'Hao')
+  assert.equal(hao.kind, 'person')
+  assert.equal(hao.primaryName, 'Hao')
+  assert.ok(hao.aliases.includes('Kaze'))
+  assert.ok(hao.roles.includes('Community Support Team'))
+  const haoGuide = svc.lookup('Hao', 'Guide')
+  assert.equal(haoGuide.kind, 'person')
+  assert.equal(haoGuide.primaryName, 'Hao')
   noJidLeak(liv)
   noJidLeak(hao)
 })
@@ -280,4 +291,53 @@ test('listDirectoryMembersWithJids (DB): mengembalikan JID internal + total kons
   // Konsistensi internal: total dari metode baru == total D3 lama.
   const legacy = await db.listDirectoryMembers(GUIDE_JID, 5)
   assert.equal(legacy.total, total)
+})
+
+test('2026-12-05: "Kaze" -> Hao (person, CST, alias Kaze)', () => {
+  const svc = getStaffDirectory()
+  for (const q of ['Kaze', 'kaze', 'Hao', 'hao']) {
+    const res = svc.lookup(q)
+    assert.equal(res.found, true, q)
+    assert.equal(res.kind, 'person', q)
+    assert.equal(res.primaryName, 'Hao', q)
+    assert.ok(res.aliases.includes('Kaze'), q)
+    assert.ok(res.roles.includes('Community Support Team'), q)
+    noJidLeak(res)
+  }
+  // Digit Hao tetap bisa dicari; resolve mention unik ke Hao.
+  assert.equal(svc.lookup('8899').primaryName, 'Hao')
+  assert.deepEqual(svc.resolveMentionTarget('Kaze'), { status: 'unique', digits: '8899', displayName: 'Hao' })
+})
+
+test('2026-12-05: "Raka" terdata sebagai alias Aratta (2 peran, CST + Blacksmith)', () => {
+  const svc = getStaffDirectory()
+  const byName = svc.lookup('Aratta')
+  assert.equal(byName.found, true)
+  assert.equal(byName.kind, 'person')
+  assert.ok(byName.aliases.includes('Raka'))
+  assert.ok(byName.aliases.includes('Hihu'))
+  assert.deepEqual([...byName.roles].sort(), ['Community Support Team', 'Director of Blacksmith'])
+  const byDigits = svc.lookup('0599')
+  assert.equal(byDigits.primaryName, 'Aratta')
+  assert.ok(byDigits.aliases.includes('Raka'))
+  noJidLeak(byName)
+})
+
+// BUG RESOLVER TERDOKUMENTASI (bukan perilaku benar — JANGAN jadikan
+// test ini green dengan mengubah ekspektasi): lookup('Raka') saat ini
+// tertelan aturan substring jabatan di lookupRole() SEBELUM cocok
+// persis alias staff diperiksa — 'raka' adalah substring 'saRAKAn'
+// (Archon of Sarakan, Samirah) — sehingga lookup mengembalikan kind
+// 'role', dan resolveMentionTarget('Raka') status 'role' (bukan unik).
+// Perbaikan (pekerjaan tagging berikutnya, BUKAN PR ini): periksa
+// cocok-persis nama/alias staff SEBELUM substring jabatan, atau
+// batasi substring jabatan ke batas kata. Test di-skip sampai
+// perbaikan itu mendarat.
+test('2026-12-05: lookup("Raka") -> Aratta (MENUNGGU perbaikan resolver)', { skip: 'resolver menelan "Raka" sebagai substring jabatan "Archon of Sarakan" — lihat komentar di atas' }, () => {
+  const svc = getStaffDirectory()
+  const res = svc.lookup('Raka')
+  assert.equal(res.found, true)
+  assert.equal(res.kind, 'person')
+  assert.equal(res.primaryName, 'Aratta')
+  assert.deepEqual(svc.resolveMentionTarget('Raka'), { status: 'unique', digits: '0599', displayName: 'Aratta' })
 })

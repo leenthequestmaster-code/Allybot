@@ -1,6 +1,6 @@
 {
-  "generatedAt": "2026-12-04",
-  "source": "bagan The Pillar kanon 2026-12-04 + resolusi Vallen",
+  "generatedAt": "2026-12-05",
+  "source": "bagan The Pillar kanon 2026-12-04 + perintah Vallen 2026-12-05 (Hao/Kaze, Aratta CST)",
   "contextOnlyTerms": [
     "papa",
     "mama",
@@ -150,6 +150,19 @@
       "contextOnly": false,
       "confidence": "tinggi",
       "source": "bagan"
+    },
+    {
+      "digits": "8899",
+      "primaryName": "Hao",
+      "aliases": [
+        "Kaze"
+      ],
+      "roles": [
+        "Community Support Team"
+      ],
+      "contextOnly": false,
+      "confidence": "tinggi",
+      "source": "Vallen"
     },
     {
       "digits": "8908",
@@ -419,6 +432,7 @@
         "Raka"
       ],
       "roles": [
+        "Community Support Team",
         "Director of Blacksmith"
       ],
       "contextOnly": false,
