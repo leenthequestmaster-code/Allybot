@@ -21,7 +21,7 @@ import { createModerationSuitePlugin } from '../dist/framework/plugins/moderatio
 import { createGroupSetupMissionPlugin } from '../dist/framework/plugins/group-setup-mission.js'
 import { utilityPlugin } from '../dist/framework/plugins/utility.js'
 import { userToolsPlugin } from '../dist/framework/plugins/user-tools.js'
-import { mediaPlugin } from '../dist/framework/plugins/media.js'
+import { createMediaPlugin } from '../dist/framework/plugins/media.js'
 import { toolsSearchPlugin } from '../dist/framework/plugins/tools-search.js'
 import { createAfkPlugin } from '../dist/framework/plugins/afk.js'
 import { createCommunityPlugin } from '../dist/framework/plugins/community.js'
@@ -198,7 +198,7 @@ test('every active production plugin reaches ready without network or production
   framework.registerPlugin(createMinigamesPlugin(whatsapp))
   framework.registerPlugin(createArcadePlugin(whatsapp, { service: stubService('arcade') }))
   framework.registerPlugin(exifPlugin)
-  framework.registerPlugin(mediaPlugin)
+  framework.registerPlugin(createMediaPlugin({ whatsapp }))
   framework.registerPlugin(downloaderPlugin)
   framework.registerPlugin(spotifyPlugin)
   framework.registerPlugin(createVerifyPlugin(whatsapp))
