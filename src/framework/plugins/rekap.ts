@@ -6,7 +6,7 @@ import {
   type AiTransport,
 } from '../../ai-handler.js'
 import type { ChatHistoryService } from '../../services/chat-history-service.js'
-import { classifyAiError, formatRateLimitWait } from '../../services/rate-limit-gate.js'
+import { classifyAiError, DailyUsageLimitError, DAILY_USAGE_LIMIT_MESSAGE, formatRateLimitWait } from '../../services/rate-limit-gate.js'
 import { sanitizeAiOutput } from '../../services/output-sanitizer.js'
 import { parseRecapDateRange } from '../../services/natural-time.js'
 
@@ -33,6 +33,8 @@ const REKAP_SYSTEM_PROMPT = [
 ].join(' ')
 
 function safeFailureMessage(error: unknown): string {
+  // A-H2 §9.2: penolakan limit harian — teks final yang disetujui owner.
+  if (error instanceof DailyUsageLimitError) return DAILY_USAGE_LIMIT_MESSAGE
   if (error instanceof AiHandlerError) {
     // Anti-bocor: jangan kembalikan error.message mentah (bisa memuat detail
     // internal seperti batas konteks/token dari transport).
@@ -68,6 +70,17 @@ export function createRekapPlugin(whatsapp: any, options: RekapPluginOptions = {
       const getChatHistory = (): ChatHistoryService =>
         context.services.get<ChatHistoryService>('chat-history')
 
+      // A-H2/G1: !rekap memakai ai-handler (bukan runMemberAgent) — ikut
+      // limit harian yang sama. Service tidak ada (mode test) = gate nonaktif.
+      const getDailyUsageGate = (): { assertDailyUsageAvailable(): void; recordExternalUsage(inputTokens: number, outputTokens: number): void } | undefined => {
+        try {
+          if (typeof context.services?.has === 'function' && !context.services.has('allyssea-agent')) return undefined
+          return context.services.get('allyssea-agent') as unknown as { assertDailyUsageAvailable(): void; recordExternalUsage(inputTokens: number, outputTokens: number): void }
+        } catch {
+          return undefined
+        }
+      }
+
       const aiHandler = createAiHandler({
         transport: options.transport,
         logger: context.logger,
@@ -75,6 +88,8 @@ export function createRekapPlugin(whatsapp: any, options: RekapPluginOptions = {
         systemPrompt: REKAP_SYSTEM_PROMPT,
         maxInputLength: 25_000,
         preserveNewlines: true,
+        checkDailyUsageLimit: () => getDailyUsageGate()?.assertDailyUsageAvailable(),
+        onUsage: (inputTokens, outputTokens) => getDailyUsageGate()?.recordExternalUsage(inputTokens, outputTokens),
       })
 
       context.commands.register({

@@ -22,6 +22,26 @@ export class RateLimitError extends Error {
   }
 }
 
+// A-H2 (Fase 3 Wave 1, rencana §9): penolakan turn baru saat limit token
+// harian tercapai. Keputusan owner (Vallen 2026-12-05 ~13:38 WIB): TOLAK,
+// bukan antre, bukan turun ke model murah. Gate G1 (diputuskan Chlona atas
+// delegasi Vallen 2026-12-05 ~14:01 WIB): SEMUA jalur AI ikut limit ini.
+// Error ini tidak pernah dikirim mentah ke user — safeFailureMessage di
+// ai.ts / rekap.ts memetakannya ke DAILY_USAGE_LIMIT_MESSAGE di bawah.
+export class DailyUsageLimitError extends Error {
+  constructor() {
+    super('DailyUsageLimit: daily AI usage limit reached')
+    this.name = 'DailyUsageLimitError'
+  }
+}
+
+// A-H2 §9.2 — teks penolakan final (disetujui owner di PR). Jujur, sebut
+// reset 00:00 WIB, TANPA angka internal (token/model/router — "bumbu
+// dapur" dilarang di output). Pesan ini dibuat lokal oleh Allybot, bukan
+// oleh model — jadi tidak pernah melewati Refusal Shield / combo LLM.
+export const DAILY_USAGE_LIMIT_MESSAGE =
+  'Maaf, batas pemakaian harian saya sudah tercapai untuk hari ini. Silakan coba lagi besok setelah reset harian (00:00 WIB). Terima kasih atas pengertiannya.'
+
 export type AiFailureKind = 'rate_limit' | 'timeout' | 'empty' | 'provider_down' | 'provider'
 
 export interface ClassifiedAiError {

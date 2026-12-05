@@ -17,7 +17,7 @@ import type {
 import { isGroupJid } from '../framework/validation.js'
 import { isSameJid } from '../permissions.js'
 import { buildNowWibHeader, buildPersonaSystemPrompt, CHLONA_CANONICAL_SAFETY_BLOCK, DEFAULT_CHLONA_PERSONA, type PersonaProfile } from './ai-persona-engine.js'
-import { describeAiError, isRateLimitError, noteRateLimit, parseRateLimitResetMs, RateLimitError, rateLimitWaitMs, sleep, waitForRateLimitGate } from './rate-limit-gate.js'
+import { DailyUsageLimitError, describeAiError, isRateLimitError, noteRateLimit, parseRateLimitResetMs, RateLimitError, rateLimitWaitMs, sleep, waitForRateLimitGate } from './rate-limit-gate.js'
 import { sanitizeAiOutput } from './output-sanitizer.js'
 import { formatZodErrorForLlm, getSlimInputSchema } from './wire-schema-slim.js'
 import type { AiTurn } from './ai-memory-service.js'
@@ -278,6 +278,40 @@ export function resolveArchiveGroup(
 // ~60% ruang sebelum alert 100%. Ambang peringatan: 80% dan 100%.
 export const DEFAULT_DAILY_USAGE_LIMIT_TOKENS = 8_000_000
 const DAILY_USAGE_WARN_PCT = 80
+
+// A-H2 (Fase 3 Wave 1, rencana §9 + Wave 0 §3.5): proyeksi pemakaian
+// in-flight (R-B1) + toleransi overshoot desain. Turn yang sudah lolos
+// gate tidak dibatalkan walau usage melewati 100% selama turn berjalan;
+// overshoot pasca-gate hanya berasal dari turn-turn itu, jadi dibatasi
+// desain 5% di atas limit (400.000 token pada limit default 8 jt).
+// Cadangan per turn in-flight 40.000 token ≈ di atas rata-rata terukur
+// Wave 0 (25.023 token/turn pada 4 Des, 37.489 pada 5 Des parsial).
+export const DAILY_USAGE_IN_FLIGHT_RESERVE_TOKENS_PER_TURN = 40_000
+export const DAILY_USAGE_OVERSHOOT_TOLERANCE_PCT = 5
+
+export interface DailyUsageProjection {
+  readonly projectedTotalTokens: number
+  readonly toleranceTokens: number
+  readonly capped: boolean
+}
+
+// A-H2: proyeksi murni (tanpa I/O) — dipakai gate + unit test.
+// capped bila pemakaian TERCATAT sudah >= limit (token mentah, bukan
+// usagePct yang dibulatkan — R-B3), ATAU proyeksi (tercatat + cadangan
+// turn in-flight) sudah >= limit + toleransi. limit <= 0 = tidak ada gate.
+export function projectDailyUsage(summary: DailyUsageSummary, inFlightTurns: number): DailyUsageProjection {
+  if (summary.limitTokens <= 0) {
+    return { projectedTotalTokens: summary.totalTokens, toleranceTokens: 0, capped: false }
+  }
+  const toleranceTokens = Math.round((summary.limitTokens * DAILY_USAGE_OVERSHOOT_TOLERANCE_PCT) / 100)
+  const projectedTotalTokens =
+    summary.totalTokens + Math.max(0, Math.floor(inFlightTurns)) * DAILY_USAGE_IN_FLIGHT_RESERVE_TOKENS_PER_TURN
+  return {
+    projectedTotalTokens,
+    toleranceTokens,
+    capped: summary.totalTokens >= summary.limitTokens || projectedTotalTokens >= summary.limitTokens + toleranceTokens,
+  }
+}
 
 export interface DailyUsageSummary {
   readonly date: string
@@ -1565,6 +1599,10 @@ export class AllysseaAgentService implements Service {
   private readonly usageMemory = new Map<string, { inputTokens: number; outputTokens: number; turns: number }>()
   private usageWarned80For = ''
   private usageWarned100For = ''
+  // A-H2: jumlah turn agent yang sedang berjalan (dinaikkan di
+  // runMemberAgent setelah gate lolos, diturunkan di finally — jadi
+  // turn yang gagal/timeout tetap membebaskan hitungan proyeksinya).
+  private inFlightTurns = 0
   private readonly telemetryLog: AgentTelemetryRecord[] = []
   /** Set peserta terakhir yang berhasil dibaca per grup — fallback bila getGroupMetadata gagal. */
   private readonly lastGoodParticipants = new Map<string, { jids: readonly string[]; atMs: number }>()
@@ -1708,6 +1746,67 @@ export class AllysseaAgentService implements Service {
       .map(([date, row]) => this.summarizeUsage(date, row))
   }
 
+  // --- Gate A-H2 (Fase 3 Wave 1, rencana §9) ---
+  // Satu sumber kebenaran dengan recordDailyUsage: gate memakai angka
+  // totalTokens yang sama (bukan usagePct yang dibulatkan — R-B3).
+  // Turn in-flight dihitung dalam proyeksi (R-B1): turn baru ditolak
+  // bila pemakaian tercatat >= limit, atau proyeksi (tercatat + cadangan
+  // turn in-flight) >= limit + toleransi overshoot 5%.
+
+  /** A-H2: proyeksi pemakaian hari ini termasuk cadangan turn in-flight. */
+  getDailyUsageProjected(dateWib: string = wibDateString()): DailyUsageSummary & {
+    readonly projectedTotalTokens: number
+    readonly inFlightTurns: number
+  } {
+    const summary = this.getDailyUsage(dateWib)
+    return { ...summary, projectedTotalTokens: projectDailyUsage(summary, this.inFlightTurns).projectedTotalTokens, inFlightTurns: this.inFlightTurns }
+  }
+
+  /** A-H2: true bila turn baru harus ditolak. Fail-open bila pembacaan gagal. */
+  isDailyUsageLimitReached(dateWib: string = wibDateString()): boolean {
+    try {
+      this.assertDailyUsageAvailable(dateWib)
+      return false
+    } catch (err) {
+      if (err instanceof DailyUsageLimitError) return true
+      throw err
+    }
+  }
+
+  /** A-H2: lempar DailyUsageLimitError bila turn baru harus ditolak. */
+  assertDailyUsageAvailable(dateWib: string = wibDateString()): void {
+    let summary: DailyUsageSummary
+    try {
+      summary = this.getDailyUsage(dateWib)
+    } catch (err) {
+      // Fail-open + warn (rekomendasi Domain B §6): DB akuntansi yang
+      // rusak tidak boleh mematikan seluruh AI. Pola yang sama dengan
+      // fallback in-memory di ensureUsageDb.
+      this.logger?.warn({ err }, 'Daily usage gate read failed; failing open')
+      return
+    }
+    if (projectDailyUsage(summary, this.inFlightTurns).capped) {
+      // Log hanya hitungan + tanggal (tanpa isi pesan / identitas user).
+      this.logger?.warn(
+        { date: dateWib, totalTokens: summary.totalTokens, limitTokens: summary.limitTokens, inFlightTurns: this.inFlightTurns },
+        'Daily AI usage limit reached; rejecting new turn',
+      )
+      throw new DailyUsageLimitError()
+    }
+  }
+
+  /** G1: catat token jalur AI non-agent (ai-handler, vision, rekap,
+   * tools-search, konsolidasi) ke akuntansi harian yang sama dengan turn
+   * agent — tanpa menghitung turn (countTurn=false). */
+  recordExternalUsage(inputTokens: number, outputTokens: number, dateWib: string = wibDateString()): DailyUsageSummary {
+    return this.recordDailyUsage(
+      Math.max(0, Math.floor(inputTokens)),
+      Math.max(0, Math.floor(outputTokens)),
+      dateWib,
+      false,
+    )
+  }
+
   initialize(context?: ServiceContext): void {
     if (context?.logger) this.logger = context.logger
     this.logger?.info(
@@ -1731,11 +1830,29 @@ export class AllysseaAgentService implements Service {
     }
   }
 
+  // A-H2 (rencana §9.1): SATU choke point turn agent baru (!ai + mention
+  // sama-sama masuk sini). Gate di awal, sebelum LLM call pertama dan
+  // sebelum assembly konteks. Turn in-flight diselesaikan sampai habis
+  // (tidak diputus) — gate hanya menolak turn BARU. Tidak ada antrean,
+  // tidak ada fallback ke model murah: penolakan = throw
+  // DailyUsageLimitError, dipetakan pemanggil ke pesan §9.2.
   async runMemberAgent(input: AgentRunInput): Promise<AgentRunResult> {
     if (!this.apiKey.trim()) {
       throw new Error('AI_API_KEY tidak tersedia untuk AllysseaAgentService')
     }
+    this.assertDailyUsageAvailable()
+    this.inFlightTurns += 1
+    try {
+      return await this.runMemberAgentTurn(input)
+    } finally {
+      this.inFlightTurns -= 1
+    }
+  }
 
+  // Isi turn agent (dulu badan runMemberAgent — dipindah ke method
+  // sendiri supaya wrapper gate + hitungan in-flight di atas bisa
+  // memakai try/finally tanpa meng-indent ulang ~2.000 baris).
+  private async runMemberAgentTurn(input: AgentRunInput): Promise<AgentRunResult> {
     // P2.7: jangan hantam kuota yang baru saja habis. Bila reset masih
     // lama (>30 detik), gagal cepat dengan pesan jujur; bila sebentar
     // lagi, tunggu sampai reset.
