@@ -3,6 +3,8 @@
  * Searches Pinterest and fetches image buffers with zero external dependencies.
  */
 
+import { safeFetch, boundedBuffer, MAX_MEDIA_BYTES } from './downloader/safe-fetch.js'
+
 export interface PinterestPin {
   readonly id: string
   readonly title: string
@@ -239,27 +241,32 @@ export async function fetchBuffer(
   options?: { logger?: { warn: (obj: any, msg: string) => void }; pinId?: string },
 ): Promise<Buffer | null> {
   try {
-    const res = await fetch(url, {
-      headers: {
-        Referer: 'https://www.pinterest.com/',
-        'User-Agent':
-          'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36',
+    // R-J3-03: image URLs come from API results and are attacker-influenced,
+    // so they must go through safeFetch (private-IP/DNS/redirect validation
+    // + byte cap) instead of raw fetch.
+    const res = await safeFetch(
+      url,
+      {
+        headers: {
+          Referer: 'https://www.pinterest.com/',
+          'User-Agent':
+            'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36',
+        },
       },
-      signal: AbortSignal.timeout(timeoutMs),
-    })
+      { timeoutMs, maxBytes: MAX_MEDIA_BYTES },
+    )
 
     if (!res.ok) {
       if (options?.logger) {
-        options.logger.warn({ id: options.pinId, status: res.status, url }, 'Non-200 response fetching Pinterest image')
+        options.logger.warn({ id: options.pinId, status: res.status }, 'Non-200 response fetching Pinterest image')
       }
       return null
     }
 
-    const arrayBuffer = await res.arrayBuffer()
-    return Buffer.from(arrayBuffer)
+    return await boundedBuffer(res, MAX_MEDIA_BYTES)
   } catch (err) {
     if (options?.logger) {
-      options.logger.warn({ id: options.pinId, error: err instanceof Error ? err.message : String(err), url }, 'Failed to fetch Pinterest image buffer')
+      options.logger.warn({ id: options.pinId, error: err instanceof Error ? err.message : String(err) }, 'Failed to fetch Pinterest image buffer')
     }
     return null
   }

@@ -4,6 +4,8 @@
  * Uses i.pixiv.re proxy for hotlinking images and zero external dependencies.
  */
 
+import { safeFetch, boundedBuffer, MAX_MEDIA_BYTES } from './downloader/safe-fetch.js'
+
 export interface PixivItem {
   readonly id: string
   readonly title: string
@@ -290,16 +292,20 @@ export async function fetchImage(
 
   const tryDownload = async (targetUrl: string, timeoutMs: number): Promise<Buffer | null> => {
     try {
-      const res = await fetch(targetUrl, {
-        headers: {
-          Referer: 'https://www.pixiv.net/',
-          'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/125.0.0.0 Safari/537.36',
+      // R-J3-03: same guard as fetchBuffer — image URLs are API-supplied,
+      // so they must go through safeFetch (SSRF + byte cap), not raw fetch.
+      const res = await safeFetch(
+        targetUrl,
+        {
+          headers: {
+            Referer: 'https://www.pixiv.net/',
+            'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/125.0.0.0 Safari/537.36',
+          },
         },
-        signal: AbortSignal.timeout(timeoutMs),
-      })
+        { timeoutMs, maxBytes: MAX_MEDIA_BYTES },
+      )
       if (!res.ok) return null
-      const arrayBuffer = await res.arrayBuffer()
-      return Buffer.from(arrayBuffer)
+      return await boundedBuffer(res, MAX_MEDIA_BYTES)
     } catch {
       return null
     }
@@ -314,7 +320,7 @@ export async function fetchImage(
   if (proxyBuf && proxyBuf.length > 0) return proxyBuf
 
   if (options?.logger) {
-    options.logger.warn({ id: options.illustId, url: directUrl }, 'Failed to fetch Pixiv image from both direct and proxy')
+    options.logger.warn({ id: options.illustId }, 'Failed to fetch Pixiv image from both direct and proxy')
   }
   return null
 }
