@@ -152,7 +152,9 @@ test('R1 plugin keeps admin boundary and creates dry-run cases without destructi
   const guardrails = new PlatformGuardrailService(databasePath, logger)
   const safety = new GroupSafetyService(databasePath, logger)
   const app = new ApplicationFramework({ commandPrefix: '!', defaultCooldownMs: 0, databasePath }, logger, core, { permissionResolver: createPermissionResolver(core) })
-  const suggestion = new SuggestionService(databasePath, logger)
+  const suggestion = new SuggestionService(databasePath, logger, {
+    secret: 'test-suggestion-secret-key',
+  })
   app.registerService(guardrails)
   app.registerService(safety)
   app.registerService(suggestion)

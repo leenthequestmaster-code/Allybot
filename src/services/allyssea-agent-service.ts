@@ -13,11 +13,18 @@ import type {
   ServiceContext,
   ServiceRegistryLike,
   WhatsAppPort,
+  CommandDispatchResult,
 } from '../framework/contracts.js'
 import { isGroupJid } from '../framework/validation.js'
+import {
+  AGENT_DISPATCH_BLOCKED_COMMANDS,
+  getAgentDispatchDenialReason,
+  isBotRoomMediaCommand,
+  isDispatchableByAgent,
+} from '../framework/agent-dispatch-policy.js'
 import { isSameJid } from '../permissions.js'
 import { buildNowWibHeader, buildPersonaSystemPrompt, CHLONA_CANONICAL_SAFETY_BLOCK, DEFAULT_CHLONA_PERSONA, type PersonaProfile } from './ai-persona-engine.js'
-import { describeAiError, isRateLimitError, noteRateLimit, parseRateLimitResetMs, RateLimitError, rateLimitWaitMs, sleep, waitForRateLimitGate } from './rate-limit-gate.js'
+import { DailyUsageLimitError, describeAiError, isRateLimitError, noteRateLimit, parseRateLimitResetMs, RateLimitError, rateLimitWaitMs, sleep, waitForRateLimitGate } from './rate-limit-gate.js'
 import { sanitizeAiOutput } from './output-sanitizer.js'
 import { formatZodErrorForLlm, getSlimInputSchema } from './wire-schema-slim.js'
 import type { AiTurn } from './ai-memory-service.js'
@@ -51,6 +58,64 @@ export const DEFAULT_DAILY_TOKEN_BUDGET = 40_000
 export const DEFAULT_ARCHIVE_TOKEN_BUDGET = 180_000
 export const AGENT_TIMEOUT_MS = 60_000
 export const MAX_AGENT_STEPS = 10
+// A-H4 (Fase 3 Wave 1, rencana §4.5 + §8.1; G2/G7/G8 diputuskan Chlona
+// atas delegasi Vallen 2026-12-05 ~14:01 WIB — BUKAN kata-kata langsung
+// Vallen):
+// - Deadline total turn 90 detik (PROVISIONAL — G8: tidak bisa dikunci
+//   tanpa data latensi; journal 7 hari hilang, Wave 0 §3.4. Kunci setelah
+//   ukur ulang ~12 Des 2026 dengan rumus max(90, p95+30), batas atas 180).
+//   90 dtk = 1,5x timeout SDK per attempt (60 dtk): attempt pertama yang
+//   sehat pasti muat, retry/fallback yang berlarut dipotong.
+// - Semaphore global baru yang sederhana (G7: Aegis dihapus, bukan di-wire).
+//   Cap 8 = angka hot-pool Aegis yang lama — satu-satunya angka konkurensi
+//   global yang pernah ada di codebase. Slot ke-9+ DITOLAK JUJUR (G2),
+//   bukan antrean.
+export const TURN_DEADLINE_MS = 90_000
+export const MAX_CONCURRENT_TURNS = 8
+
+// A-H4: penolakan saat semaphore turn penuh (G2 — tolak jujur, bukan antre).
+export const TURN_BUSY_MESSAGE = 'Lagi banyak yang nanya barengan nih, coba lagi sebentar ya~ 🙏'
+export class TurnConcurrencyError extends Error {
+  constructor() {
+    super('TurnConcurrency: no agent turn slot available')
+    this.name = 'TurnConcurrencyError'
+  }
+}
+
+// A-H4: semaphore hitung sederhana, non-blocking (tanpa antrean — G2).
+// Satu instance per AllysseaAgentService (global untuk semua turn).
+export class TurnSemaphore {
+  private active = 0
+  constructor(private readonly max: number = MAX_CONCURRENT_TURNS) {}
+  get activeCount(): number {
+    return this.active
+  }
+  get maxCount(): number {
+    return this.max
+  }
+  tryAcquire(): boolean {
+    if (this.active >= this.max) return false
+    this.active += 1
+    return true
+  }
+  release(): void {
+    if (this.active > 0) this.active -= 1
+  }
+}
+
+function turnDeadlineError(): Error {
+  const err = new Error('Turn deadline exceeded')
+  err.name = 'TimeoutError'
+  return err
+}
+
+// A-H4: lempar error timeout bila sinyal deadline turn sudah abort —
+// dipakai sebelum fallback / retry anti-menyerah / retry 429, supaya
+// turn yang kedaluwarsa tidak membakar attempt tambahan. classifyAiError
+// memetakan TimeoutError -> 'timeout' (pesan 'Koneksi AI timeout...').
+export function assertTurnNotExpired(turnSignal: AbortSignal): void {
+  if (turnSignal.aborted) throw turnDeadlineError()
+}
 // Fase 3: cap pengulangan tool per (tool + argumen) + total per turn.
 export const MAX_SAME_TOOL_ARGS_CALLS = 3
 export const MAX_TOOL_CALLS_PER_TURN = 12
@@ -279,6 +344,40 @@ export function resolveArchiveGroup(
 export const DEFAULT_DAILY_USAGE_LIMIT_TOKENS = 8_000_000
 const DAILY_USAGE_WARN_PCT = 80
 
+// A-H2 (Fase 3 Wave 1, rencana §9 + Wave 0 §3.5): proyeksi pemakaian
+// in-flight (R-B1) + toleransi overshoot desain. Turn yang sudah lolos
+// gate tidak dibatalkan walau usage melewati 100% selama turn berjalan;
+// overshoot pasca-gate hanya berasal dari turn-turn itu, jadi dibatasi
+// desain 5% di atas limit (400.000 token pada limit default 8 jt).
+// Cadangan per turn in-flight 40.000 token ≈ di atas rata-rata terukur
+// Wave 0 (25.023 token/turn pada 4 Des, 37.489 pada 5 Des parsial).
+export const DAILY_USAGE_IN_FLIGHT_RESERVE_TOKENS_PER_TURN = 40_000
+export const DAILY_USAGE_OVERSHOOT_TOLERANCE_PCT = 5
+
+export interface DailyUsageProjection {
+  readonly projectedTotalTokens: number
+  readonly toleranceTokens: number
+  readonly capped: boolean
+}
+
+// A-H2: proyeksi murni (tanpa I/O) — dipakai gate + unit test.
+// capped bila pemakaian TERCATAT sudah >= limit (token mentah, bukan
+// usagePct yang dibulatkan — R-B3), ATAU proyeksi (tercatat + cadangan
+// turn in-flight) sudah >= limit + toleransi. limit <= 0 = tidak ada gate.
+export function projectDailyUsage(summary: DailyUsageSummary, inFlightTurns: number): DailyUsageProjection {
+  if (summary.limitTokens <= 0) {
+    return { projectedTotalTokens: summary.totalTokens, toleranceTokens: 0, capped: false }
+  }
+  const toleranceTokens = Math.round((summary.limitTokens * DAILY_USAGE_OVERSHOOT_TOLERANCE_PCT) / 100)
+  const projectedTotalTokens =
+    summary.totalTokens + Math.max(0, Math.floor(inFlightTurns)) * DAILY_USAGE_IN_FLIGHT_RESERVE_TOKENS_PER_TURN
+  return {
+    projectedTotalTokens,
+    toleranceTokens,
+    capped: summary.totalTokens >= summary.limitTokens || projectedTotalTokens >= summary.limitTokens + toleranceTokens,
+  }
+}
+
 export interface DailyUsageSummary {
   readonly date: string
   readonly inputTokens: number
@@ -312,15 +411,10 @@ export function isSenderGroupAdmin(
   )
 }
 
-const BLOCKED_COMMANDS_IN_AGENT = new Set([
-  'pay', 'transfer', 'tf', 'bank', 'deposit', 'depo', 'withdraw', 'tarik',
-  'upgrade', 'tax', 'pajak', 'taxbayar', 'paytax', 'claim', 'klaim',
-  'kick', 'ban', 'unban', 'mute', 'unmute', 'warn', 'unwarn', 'clearwarn',
-  'setgroup', 'setsafety', 'modaction', 'groupmode', 'vps', 'restart', 'auth',
-  'shadowban', 'silence', 'broadcast', 'remoteleave', 'say', 'addjid', 'deljid',
-  'ai', 'chlona', 'ally', 'tanya',
-  'diag', 'health', // diagnostik internal (daftar service/node/uptime) — bukan untuk AI
-])
+// Daftar guardrail dispatch agent pindah ke
+// `src/framework/agent-dispatch-policy.ts` (single source of truth,
+// Fase 3 Wave 1 A-H1) — diimpor di atas sebagai
+// AGENT_DISPATCH_BLOCKED_COMMANDS.
 
 // Grup internal / Pillar / Staf / Report Box yang DILARANG keras diakses lintas-grup
 export const RESTRICTED_INTERNAL_GROUP_JIDS = new Set([
@@ -812,26 +906,12 @@ export function resolveWhoMentionedTarget(input: WhoMentionedTargetInput): WhoMe
   }
 }
 
-const BOT_ROOM_MEDIA_COMMANDS = new Set([
-  's', 'sticker', 'toimg', 'brat', 'brats', 'qc', 'iqc', 'iqcs', 'smeme',
-  'removebg', 'hd', 'img', 'img2text', 'ocr', 'play', 'spotify', 'lirik',
-  'dl', 'ig', 'fb', 'x', 'tw', 'threads', 'th', 'sc', 'yts', 'tts', 'translate',
-])
-// Command yang WAJIB diketik manual user (tidak boleh di-dispatch AI maupun di-RUN_CMD).
-// Mirror dari LOCKED_MANUAL_ONLY_COMMANDS di src/framework/plugins/ai.ts — bila daftar
-// di sana berubah, samakan di sini. Sengaja diduplikasi, bukan diimpor, untuk menghindari
-// circular import (ai.ts mengimpor service ini). Model lite (gpt-6-luna) tidak
-// menggeneralisasi dari contoh, jadi daftar eksplisit ini wajib ada.
-const AGENT_DISPATCH_EXCLUDED_COMMANDS = new Set([
-  'pay', 'transfer', 'tf', 'bank', 'deposit', 'depo', 'withdraw', 'tarik',
-  'upgrade', 'tax', 'pajak', 'taxbayar', 'paytax', 'claim', 'klaim',
-  'menfess', 'confess', 'menfessquit', 'stopmenfess', 'suggest', 'saran',
-  'report', 'lapor', 'ai', 'ally', 'tanya',
-])
-
-const AGENT_DISPATCH_EXCLUDED_CATEGORIES = new Set([
-  'moderation', 'admin', 'admin-tools', 'admintools', 'governance', 'developer', 'owner',
-])
+// Daftar guardrail dispatch agent (BOT_ROOM_MEDIA_COMMANDS,
+// AGENT_DISPATCH_EXCLUDED_COMMANDS, AGENT_DISPATCH_EXCLUDED_CATEGORIES)
+// pindah ke `src/framework/agent-dispatch-policy.ts` (single source of
+// truth, Fase 3 Wave 1 A-H1). Daftar lama sengaja diduplikasi untuk
+// menghindari circular import; modul baru hanya bergantung pada tipe
+// `contracts.js`, jadi duplikasi itu tidak lagi diperlukan.
 
 // Katalog command publik yang BISA dipanggil agent lewat dispatch_bot_tool.
 // Dibangun DINAMIS dari command registry tiap turn supaya tidak basi; format padat
@@ -967,26 +1047,42 @@ function catalogGroupFor(cmd: { readonly name: string; readonly category?: strin
   return 'Cari & Utilitas'
 }
 
+// A-M4: pesan kegagalan dispatch untuk model — dari hasil nyata
+// CommandRegistry.dispatch, bukan `ok:true` palsu. Dipakai
+// `dispatch_bot_tool` dan `flow_studio` bila status bukan 'ok'.
+export function describeDispatchFailure(
+  commandName: string,
+  result: CommandDispatchResult,
+): string {
+  switch (result.status) {
+    case 'failed':
+      return `Command ${commandName} gagal dijalankan. Coba lagi sebentar ya~`
+    case 'denied': {
+      const why: Record<string, string> = {
+        permission: 'kamu belum punya izin untuk command ini',
+        validation: 'argumennya belum lengkap atau belum benar',
+        cooldown: 'command ini masih cooldown',
+        'rate-limit': 'terlalu banyak command dalam waktu singkat',
+        'scope-group': 'command ini cuma bisa di dalam grup',
+        'scope-private': 'command ini cuma bisa di private chat',
+        'scope-internal': 'command ini tidak tersedia untuk publik',
+      }
+      const detail = why[result.reason ?? ''] ?? 'command ini tidak dapat dijalankan saat ini'
+      return `Command ${commandName} tidak dapat dijalankan: ${detail}.`
+    }
+    case 'not-found':
+      return `Command ${commandName} tidak ditemukan.`
+    default:
+      return `Command ${commandName} tidak dapat dijalankan saat ini.`
+  }
+}
+
 export function buildDispatchCatalog(commands: CommandRegistryLike): string {
   const grouped = new Map<string, string[]>()
   for (const group of CATALOG_GROUP_ORDER) grouped.set(group, [])
   commands
     .list()
-    .filter((cmd) => {
-      if (!cmd || cmd.hidden || cmd.permission || cmd.scope === 'internal') return false
-      if (AGENT_DISPATCH_EXCLUDED_CATEGORIES.has((cmd.category ?? '').trim().toLowerCase())) return false
-      const name = cmd.name.toLowerCase()
-      if (BLOCKED_COMMANDS_IN_AGENT.has(name) || AGENT_DISPATCH_EXCLUDED_COMMANDS.has(name)) return false
-      if (
-        (cmd.aliases ?? []).some(
-          (a) =>
-            BLOCKED_COMMANDS_IN_AGENT.has(a.toLowerCase()) ||
-            AGENT_DISPATCH_EXCLUDED_COMMANDS.has(a.toLowerCase()),
-        )
-      )
-        return false
-      return true
-    })
+    .filter((cmd) => cmd && isDispatchableByAgent(cmd))
     .slice(0, 60)
     .forEach((cmd) => {
       const group = catalogGroupFor(cmd)
@@ -1100,6 +1196,10 @@ export interface AllysseaAgentServiceOptions {
   readonly dailyUsageLimitTokens?: number
   readonly dailyUsageDbPath?: string
   readonly logger?: Logger
+  // A-H4: override deadline total turn + cap semaphore (untuk test dan
+  // tuning; produksi memakai default TURN_DEADLINE_MS / MAX_CONCURRENT_TURNS).
+  readonly turnDeadlineMs?: number
+  readonly maxConcurrentTurns?: number
 }
 
 // A2: cap history per turn (2.000 karakter) dan total (40.000 karakter).
@@ -1560,11 +1660,18 @@ export class AllysseaAgentService implements Service {
   private readonly archiveTokenBudget: number
   private readonly dailyUsageLimitTokens: number
   private readonly dailyUsageDbPath?: string
+  // A-H4: deadline total turn + semaphore global (satu instance service).
+  private readonly turnDeadlineMs: number
+  private readonly turnSemaphore: TurnSemaphore
   private usageDb: Database.Database | null = null
   private usageDbFailed = false
   private readonly usageMemory = new Map<string, { inputTokens: number; outputTokens: number; turns: number }>()
   private usageWarned80For = ''
   private usageWarned100For = ''
+  // A-H2: jumlah turn agent yang sedang berjalan (dinaikkan di
+  // runMemberAgent setelah gate lolos, diturunkan di finally — jadi
+  // turn yang gagal/timeout tetap membebaskan hitungan proyeksinya).
+  private inFlightTurns = 0
   private readonly telemetryLog: AgentTelemetryRecord[] = []
   /** Set peserta terakhir yang berhasil dibaca per grup — fallback bila getGroupMetadata gagal. */
   private readonly lastGoodParticipants = new Map<string, { jids: readonly string[]; atMs: number }>()
@@ -1586,11 +1693,19 @@ export class AllysseaAgentService implements Service {
       options.dailyUsageLimitTokens ??
       (Number.isFinite(envLimit) && envLimit > 0 ? envLimit : DEFAULT_DAILY_USAGE_LIMIT_TOKENS)
     this.dailyUsageDbPath = options.dailyUsageDbPath
+    this.turnDeadlineMs = options.turnDeadlineMs ?? TURN_DEADLINE_MS
+    this.turnSemaphore = new TurnSemaphore(options.maxConcurrentTurns ?? MAX_CONCURRENT_TURNS)
     this.logger = options.logger
   }
 
   get isReady(): boolean {
     return Boolean(this.apiKey.trim())
+  }
+
+  // A-H4: jumlah turn yang sedang memegang slot semaphore (untuk test +
+  // observasi; 0 setelah semua turn selesai / abort / ditolak).
+  get activeTurnCount(): number {
+    return this.turnSemaphore.activeCount
   }
 
   getRecentTelemetry(): readonly AgentTelemetryRecord[] {
@@ -1708,6 +1823,67 @@ export class AllysseaAgentService implements Service {
       .map(([date, row]) => this.summarizeUsage(date, row))
   }
 
+  // --- Gate A-H2 (Fase 3 Wave 1, rencana §9) ---
+  // Satu sumber kebenaran dengan recordDailyUsage: gate memakai angka
+  // totalTokens yang sama (bukan usagePct yang dibulatkan — R-B3).
+  // Turn in-flight dihitung dalam proyeksi (R-B1): turn baru ditolak
+  // bila pemakaian tercatat >= limit, atau proyeksi (tercatat + cadangan
+  // turn in-flight) >= limit + toleransi overshoot 5%.
+
+  /** A-H2: proyeksi pemakaian hari ini termasuk cadangan turn in-flight. */
+  getDailyUsageProjected(dateWib: string = wibDateString()): DailyUsageSummary & {
+    readonly projectedTotalTokens: number
+    readonly inFlightTurns: number
+  } {
+    const summary = this.getDailyUsage(dateWib)
+    return { ...summary, projectedTotalTokens: projectDailyUsage(summary, this.inFlightTurns).projectedTotalTokens, inFlightTurns: this.inFlightTurns }
+  }
+
+  /** A-H2: true bila turn baru harus ditolak. Fail-open bila pembacaan gagal. */
+  isDailyUsageLimitReached(dateWib: string = wibDateString()): boolean {
+    try {
+      this.assertDailyUsageAvailable(dateWib)
+      return false
+    } catch (err) {
+      if (err instanceof DailyUsageLimitError) return true
+      throw err
+    }
+  }
+
+  /** A-H2: lempar DailyUsageLimitError bila turn baru harus ditolak. */
+  assertDailyUsageAvailable(dateWib: string = wibDateString()): void {
+    let summary: DailyUsageSummary
+    try {
+      summary = this.getDailyUsage(dateWib)
+    } catch (err) {
+      // Fail-open + warn (rekomendasi Domain B §6): DB akuntansi yang
+      // rusak tidak boleh mematikan seluruh AI. Pola yang sama dengan
+      // fallback in-memory di ensureUsageDb.
+      this.logger?.warn({ err }, 'Daily usage gate read failed; failing open')
+      return
+    }
+    if (projectDailyUsage(summary, this.inFlightTurns).capped) {
+      // Log hanya hitungan + tanggal (tanpa isi pesan / identitas user).
+      this.logger?.warn(
+        { date: dateWib, totalTokens: summary.totalTokens, limitTokens: summary.limitTokens, inFlightTurns: this.inFlightTurns },
+        'Daily AI usage limit reached; rejecting new turn',
+      )
+      throw new DailyUsageLimitError()
+    }
+  }
+
+  /** G1: catat token jalur AI non-agent (ai-handler, vision, rekap,
+   * tools-search, konsolidasi) ke akuntansi harian yang sama dengan turn
+   * agent — tanpa menghitung turn (countTurn=false). */
+  recordExternalUsage(inputTokens: number, outputTokens: number, dateWib: string = wibDateString()): DailyUsageSummary {
+    return this.recordDailyUsage(
+      Math.max(0, Math.floor(inputTokens)),
+      Math.max(0, Math.floor(outputTokens)),
+      dateWib,
+      false,
+    )
+  }
+
   initialize(context?: ServiceContext): void {
     if (context?.logger) this.logger = context.logger
     this.logger?.info(
@@ -1731,11 +1907,50 @@ export class AllysseaAgentService implements Service {
     }
   }
 
+  // A-H2 (rencana §9.1) + A-H4 (rencana §4.5): SATU choke point turn
+  // agent baru (!ai + mention sama-sama masuk sini). Urutan wrapper:
+  // gate limit harian (A-H2) -> semaphore (A-H4) -> deadline (A-H4).
+  // Gate di awal, sebelum LLM call pertama dan sebelum assembly konteks.
+  // Turn in-flight diselesaikan sampai habis (tidak diputus) — gate hanya
+  // menolak turn BARU. Tidak ada antrean, tidak ada fallback ke model
+  // murah: penolakan = throw DailyUsageLimitError, dipetakan pemanggil ke
+  // pesan §9.2. Slot semaphore + timer deadline dimiliki wrapper ini dan
+  // DIBEBASKAN DI finally — jadi turn yang abort/timeout/gagal tidak
+  // pernah menahan slot (kriteria §8.1 A-H4). Slot ke-N+1 ditolak jujur
+  // (G2), bukan antrean. Deadline dihitung sejak runMemberAgent masuk
+  // (Domain B §2.7): mencakup gate-wait TPM + assembly konteks +
+  // semua attempt.
   async runMemberAgent(input: AgentRunInput): Promise<AgentRunResult> {
     if (!this.apiKey.trim()) {
       throw new Error('AI_API_KEY tidak tersedia untuk AllysseaAgentService')
     }
+    // A-H2: gate limit harian di awal (sebelum semaphore/deadline).
+    this.assertDailyUsageAvailable()
+    // A-H4/G2: semaphore penuh -> tolak jujur (bukan antrean). Ditolak
+    // sebelum inFlightTurns naik, jadi tidak ada hitungan yang bocor.
+    if (!this.turnSemaphore.tryAcquire()) {
+      this.logger?.warn(
+        { activeTurns: this.turnSemaphore.activeCount, maxTurns: this.turnSemaphore.maxCount },
+        'Agent turn rejected: concurrency limit reached',
+      )
+      throw new TurnConcurrencyError()
+    }
+    const deadlineController = new AbortController()
+    const deadlineTimer = setTimeout(() => deadlineController.abort(), this.turnDeadlineMs)
+    this.inFlightTurns += 1
+    try {
+      return await this.runMemberAgentTurn(input, deadlineController.signal)
+    } finally {
+      clearTimeout(deadlineTimer)
+      this.turnSemaphore.release()
+      this.inFlightTurns -= 1
+    }
+  }
 
+  // Isi turn agent (dulu badan runMemberAgent — dipindah ke method
+  // sendiri supaya wrapper gate + semaphore + deadline di atas bisa
+  // memakai try/finally tanpa meng-indent ulang ~2.000 baris).
+  private async runMemberAgentTurn(input: AgentRunInput, turnSignal: AbortSignal): Promise<AgentRunResult> {
     // P2.7: jangan hantam kuota yang baru saja habis. Bila reset masih
     // lama (>30 detik), gagal cepat dengan pesan jujur; bila sebentar
     // lagi, tunggu sampai reset.
@@ -1770,12 +1985,26 @@ export class AllysseaAgentService implements Service {
     // Assemble bounded daily context (~40K token cap -> ~100K chars max, leaving ample room for tool responses)
     const dailyCharCap = Math.min(100_000, this.dailyTokenBudget * 3)
     const scopeType: 'dm' | 'group' = isGroup ? 'group' : 'dm'
-    const [recentGroupEntries, userSlots, canonVault, dynamicVault, episodicHits] = await Promise.all([
-      isGroup && chatHistory ? chatHistory.getRecentMessages(input.message.remoteJid, 50) : Promise.resolve([]),
-      ltmMemory ? ltmMemory.getUserSlots(senderJid) : Promise.resolve([]),
-      ltmMemory ? ltmMemory.searchKnowledgeVault('Allyssea panduan Sona daftar', 1) : Promise.resolve([]),
-      ltmMemory ? ltmMemory.searchKnowledgeVault(input.instruction.slice(0, 100), 2) : Promise.resolve([]),
-      ltmMemory ? ltmMemory.searchEpisodic(scopeType, input.message.remoteJid, input.instruction, 2, senderJid) : Promise.resolve([]),
+    // A-H4: assembly konteks (query PG/Redis) sebelumnya tanpa timeout —
+    // deadline turn ikut membatasinya. Query yang tertinggal tetap jalan
+    // di latar (tidak bisa di-cancel), tapi turn-nya ditolak tepat waktu
+    // dan slot semaphore dibebaskan.
+    const deadlineRejection = new Promise<never>((_resolve, reject) => {
+      if (turnSignal.aborted) {
+        reject(turnDeadlineError())
+        return
+      }
+      turnSignal.addEventListener('abort', () => reject(turnDeadlineError()), { once: true })
+    })
+    const [recentGroupEntries, userSlots, canonVault, dynamicVault, episodicHits] = await Promise.race([
+      Promise.all([
+        isGroup && chatHistory ? chatHistory.getRecentMessages(input.message.remoteJid, 50) : Promise.resolve([]),
+        ltmMemory ? ltmMemory.getUserSlots(senderJid) : Promise.resolve([]),
+        ltmMemory ? ltmMemory.searchKnowledgeVault('Allyssea panduan Sona daftar', 1) : Promise.resolve([]),
+        ltmMemory ? ltmMemory.searchKnowledgeVault(input.instruction.slice(0, 100), 2) : Promise.resolve([]),
+        ltmMemory ? ltmMemory.searchEpisodic(scopeType, input.message.remoteJid, input.instruction, 2, senderJid) : Promise.resolve([]),
+      ]),
+      deadlineRejection,
     ])
     const mergedVaultMap = new Map([...canonVault, ...dynamicVault].map((v) => [v.slug, v]))
     const mergedVault = [...mergedVaultMap.values()].slice(0, 3)
@@ -3528,22 +3757,43 @@ export class AllysseaAgentService implements Service {
         execute: async ({ commandName, argsText }) => {
           const cleanCmd = commandName.trim().toLowerCase()
           toolsCalled.push(`dispatch:${cleanCmd}`)
-          if (BLOCKED_COMMANDS_IN_AGENT.has(cleanCmd)) {
+          if (AGENT_DISPATCH_BLOCKED_COMMANDS.has(cleanCmd)) {
             return { ok: false, error: `Command ${cleanCmd} dilarang dieksekusi oleh AI demi keamanan.` }
-          }
-          if (!isFullBotRoom && BOT_ROOM_MEDIA_COMMANDS.has(cleanCmd)) {
-            return { ok: false, error: 'Command media/musik/download tidak diizinkan di grup OOC. Arahkan member ke Voice & Bot Room.' }
-          }
-          if (mediaToolDispatches >= 2) {
-            return { ok: false, error: 'Batas maksimal 2 aksi media per permintaan sudah tercapai.' }
           }
           const cmd = input.commands.get(cleanCmd)
           if (!cmd || cmd.hidden || cmd.permission || cmd.scope === 'internal') {
             return { ok: false, error: `Command ${cleanCmd} tidak tersedia untuk publik.` }
           }
+          // A-H1: tegakkan exclusion SETELAH resolve (nama kanonik + alias).
+          // Cek nama-mentah di atas saja tidak cukup: alias seperti `fess`,
+          // `menfes`, `endmenfess`, `stopmf` atau `tendang` lolos bila hanya
+          // string input yang diperiksa.
+          const denial = getAgentDispatchDenialReason(cmd)
+          if (denial) {
+            return {
+              ok: false,
+              error:
+                denial === 'blocked'
+                  ? `Command ${cmd.name} dilarang dieksekusi oleh AI demi keamanan.`
+                  : `Command ${cmd.name} wajib diketik manual oleh user dan tidak bisa dijalankan AI.`,
+            }
+          }
+          // R-J1-03: room gate diperiksa pada nama kanonik + alias yang
+          // sudah di-resolve (bukan string input) + daftar media diperluas.
+          if (!isFullBotRoom && isBotRoomMediaCommand(cmd)) {
+            return { ok: false, error: 'Command media/musik/download tidak diizinkan di grup OOC. Arahkan member ke Voice & Bot Room.' }
+          }
+          if (mediaToolDispatches >= 2) {
+            return { ok: false, error: 'Batas maksimal 2 aksi media per permintaan sudah tercapai.' }
+          }
           mediaToolDispatches += 1
           const syntheticText = `${input.prefix}${cmd.name}${argsText.trim() ? ` ${argsText.trim()}` : ''}`
-          await input.commands.dispatch({ ...input.message, text: syntheticText })
+          const dispatchResult = await input.commands.dispatch({ ...input.message, text: syntheticText })
+          // A-M4: dispatch mengembalikan hasil nyata — laporkan gagal bila
+          // command ditolak atau handler-nya gagal, jangan `ok:true` palsu.
+          if (dispatchResult.status !== 'ok') {
+            return { ok: false, error: describeDispatchFailure(cmd.name, dispatchResult) }
+          }
           return { ok: true, executed: syntheticText }
         },
       }),
@@ -3574,7 +3824,11 @@ export class AllysseaAgentService implements Service {
             mode === 'video'
               ? `${input.prefix}vid --dur=${durationSeconds} ${cleanPrompt}`
               : `${input.prefix}img ${cleanPrompt}`
-          await input.commands.dispatch({ ...input.message, text: syntheticText })
+          const dispatchResult = await input.commands.dispatch({ ...input.message, text: syntheticText })
+          // A-M4: sama seperti dispatch_bot_tool — hasil nyata, bukan sukses palsu.
+          if (dispatchResult.status !== 'ok') {
+            return { ok: false, error: describeDispatchFailure(targetCmdName, dispatchResult) }
+          }
           return { ok: true, mode, durationSeconds: mode === 'video' ? durationSeconds : undefined, executed: syntheticText }
         },
       }),
@@ -3704,7 +3958,10 @@ export class AllysseaAgentService implements Service {
           tools: cappedAgentTools,
           ...(forceMentionTool ? { toolChoice: { type: 'tool', toolName: 'who_mentioned' } } : {}),
           stopWhen: stepCountIs(MAX_AGENT_STEPS),
-          abortSignal: AbortSignal.timeout(AGENT_TIMEOUT_MS),
+          // A-H4: sinyal attempt (60 dtk) digabung dengan deadline turn
+          // (90 dtk provisional) — mana yang lebih dulu tercapai, itulah
+          // yang meng-abort attempt.
+          abortSignal: AbortSignal.any([turnSignal, AbortSignal.timeout(AGENT_TIMEOUT_MS)]),
           prepareStep: async ({ steps, stepNumber }) => {
             if (stepNumber === 0) return {}
             // Give-up deterministik: 2 hasil tool kosong berturut-turut
@@ -3734,6 +3991,10 @@ export class AllysseaAgentService implements Service {
         attemptOutputTokens += usage.outputTokens ?? 0
         return { text, steps, usage }
       } catch (error) {
+        // A-H4: turn yang kedaluwarsa tidak boleh retry — baik karena
+        // attempt-nya di-abort deadline, maupun karena backoff 429
+        // menghabiskan sisa deadline.
+        if (turnSignal.aborted) assertTurnNotExpired(turnSignal)
         // P2.7: 429 dengan reset singkat (JetBrains ~2-8 detik) ditunggu
         // sekali lalu dicoba ulang; reset lama langsung dilempar supaya
         // pemanggil bisa menjawab jujur (bukan membakar retry sia-sia).
@@ -3743,6 +4004,7 @@ export class AllysseaAgentService implements Service {
           if (resetMs !== undefined && resetMs <= 30_000) {
             this.logger?.warn({ model: targetModelId, resetMs }, 'Agent rate-limited; backing off once before retry')
             await sleep(resetMs + 250)
+            assertTurnNotExpired(turnSignal)
             return runWithModel(targetModelId, useFallbackProvider, false)
           }
         }
@@ -3762,6 +4024,9 @@ export class AllysseaAgentService implements Service {
       }
       ;({ text, steps, usage } = primaryOut)
     } catch (primaryErr) {
+      // A-H4: deadline yang tercapai membatalkan SELURUH turn — tidak ada
+      // fallback setelah deadline (attempt fallback = token + waktu sia-sia).
+      assertTurnNotExpired(turnSignal)
       if (this.fallbackEnabled && this.fallbackModelId && this.fallbackModelId !== this.modelId) {
         this.logger?.warn({ primaryModel: this.modelId, fallbackModel: this.fallbackModelId, err: primaryErr }, 'AllysseaAgentService primary model failed; falling back')
         usedModelId = this.fallbackModelId
@@ -3788,6 +4053,8 @@ export class AllysseaAgentService implements Service {
         { tools: toolResultLog.filter((r) => r.ok).map((r) => r.tool) },
         'Agent returned empty text after successful tools; retrying once with tool results in context',
       )
+      // A-H4: tidak ada retry anti-menyerah setelah deadline.
+      assertTurnNotExpired(turnSignal)
       try {
         const retryOut = await runWithModel(usedModelId, usedModelId === this.fallbackModelId, false, [
           { role: 'user', content: buildToolRecapUserMessage(toolResultLog) },
@@ -3797,6 +4064,9 @@ export class AllysseaAgentService implements Service {
         // Kuota habis tetap dilempar supaya pemanggil menjawab jujur
         // soal kuota; kegagalan lain jatuh ke pesan status jujur.
         if (isRateLimitError(retryErr)) throw retryErr
+        // A-H4: deadline yang tercapai di tengah retry tidak boleh jatuh
+        // ke balasan status — turn dibatalkan (pesan timeout pemanggil).
+        if (turnSignal.aborted) throw retryErr
         this.logger?.warn({ err: retryErr }, 'Agent empty-output retry failed; falling back to honest status reply')
       }
     }

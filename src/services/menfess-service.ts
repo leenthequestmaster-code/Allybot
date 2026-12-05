@@ -42,7 +42,7 @@ export interface CreateThreadResult {
 }
 
 export interface MenfessServiceOptions {
-  readonly secret: string
+  readonly secret?: string
   readonly clock?: () => number
   readonly maxPerDay?: number
   readonly sessionTtlSeconds?: number

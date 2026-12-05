@@ -7,7 +7,7 @@ import type {
   ServiceRegistryLike,
   WhatsAppPort,
 } from '../contracts.js'
-import { GroupModerationService } from '../../services/group-moderation-service.js'
+import { GroupModerationService, type GroupModerationConfiguredMode } from '../../services/group-moderation-service.js'
 import { isGroupJid } from '../validation.js'
 
 const ACTIONS: readonly GroupModerationAction[] = ['add', 'remove', 'promote', 'demote']
@@ -57,6 +57,7 @@ function help(prefix: string): string {
     `*Perintah Moderasi Grup*`,
     `Format: ${prefix}modaction <add|remove|promote|demote> @member`,
     `Format: ${prefix}groupmode <announcement|not_announcement|locked|unlocked>`,
+    `Format: ${prefix}setmodmode <off|dry-run|live> (aktifkan fitur moderasi grup)`,
   ].join('\n')
 }
 
@@ -164,6 +165,33 @@ export function createGroupModerationPlugin(_whatsapp: WhatsAppPort): Plugin {
           await commandContext.reply(result.kind === 'denied'
             ? `${renderDenied(result.code)}\nID: ${result.record?.operationId.slice(0, 8) ?? planned.record.operationId.slice(0, 8)}`
             : `[MOD] Mode grup berhasil diubah menjadi *${setting}*.\nID: ${result.record.operationId.slice(0, 8)}`)
+        },
+      })
+
+      // R-J2-02: !modaction/!groupmode were dead because no caller ever set a mode
+      // (getMode defaults to 'off'). This admin command wires setMode so the
+      // guarded R2 actions can actually be enabled per group.
+      context.commands.register({
+        name: 'setmodmode',
+        description: 'Set guarded moderation mode for this group (off, dry-run, live)',
+        category: 'moderation',
+        hidden: true,
+        menuOrder: 23,
+        permission: permissionNames.groupAdmin,
+        handler: async (commandContext) => {
+          const group = groupJid(commandContext.message)
+          if (!group) return groupOnlyReply(commandContext)
+          const mode = commandContext.args[0]?.toLowerCase() as GroupModerationConfiguredMode | undefined
+          const actor = actorJid(commandContext.message, commandContext.whatsapp)
+          const service = moderationService(commandContext)
+          if (!mode || !['off', 'dry-run', 'live'].includes(mode) || !actor) {
+            await commandContext.reply(`Format: ${commandContext.prefix}setmodmode <off|dry-run|live>\nMode saat ini: ${service.getMode(group).mode}`)
+            return
+          }
+          const updated = service.setMode(group, mode, actor)
+          await commandContext.reply(updated.mode === 'off'
+            ? `[MOD] Mode moderasi grup diubah menjadi *off*. !modaction dan !groupmode nonaktif.`
+            : `[MOD] Mode moderasi grup diubah menjadi *${updated.mode}*. !modaction dan !groupmode aktif.`)
         },
       })
 

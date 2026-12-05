@@ -116,6 +116,22 @@ function msg(text, senderJid, remoteJid = senderJid, id = 'msg-1', extra = {}) {
   }
 }
 
+test('SuggestionService requires an explicit secret instead of falling back to a default', () => {
+  const root = mkdtempSync(join(tmpdir(), 'allybot-suggest-secret-test-'))
+  try {
+    assert.throws(
+      () => new SuggestionService(join(root, 'suggest.sqlite'), logger),
+      /requires an explicit secret key/,
+    )
+    assert.throws(
+      () => new SuggestionService(join(root, 'suggest.sqlite'), logger, { secret: '' }),
+      /requires an explicit secret key/,
+    )
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+})
+
 test('sanitizeSuggestionText strips mentions, links, zero-width chars, and collapses spaces', () => {
   const dirty = 'Halo @628123456789 tolong cek https://spam.com/evil dan chat.whatsapp.com/invite \u200B\u200B   teks    rapi  '
   const clean = sanitizeSuggestionText(dirty)

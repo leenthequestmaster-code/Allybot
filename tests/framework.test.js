@@ -69,9 +69,17 @@ test('CommandRegistry supports alias, validation, cooldown, and reply context', 
   })
 
   const message = { id: 'm1', remoteJid: 'chat@s.whatsapp.net', senderJid: 'user@s.whatsapp.net', text: '!hi bob', timestamp: Date.now(), fromMe: false }
-  assert.equal(await registry.dispatch(message), true)
-  assert.equal(await registry.dispatch({ ...message, id: 'm2' }), true)
-  assert.equal(await registry.dispatch({ ...message, id: 'm3', text: '!validated' }), true)
+  // A-M4: dispatch mengembalikan hasil nyata (bukan boolean sukses palsu).
+  const first = await registry.dispatch(message)
+  assert.equal(first.status, 'ok')
+  assert.equal(first.command, 'hello')
+  assert.ok(first.dispatchId)
+  const cooled = await registry.dispatch({ ...message, id: 'm2' })
+  assert.equal(cooled.status, 'denied')
+  assert.equal(cooled.reason, 'cooldown')
+  const invalid = await registry.dispatch({ ...message, id: 'm3', text: '!validated' })
+  assert.equal(invalid.status, 'denied')
+  assert.equal(invalid.reason, 'validation')
   assert.deepEqual(whatsapp.sent, [
     { remoteJid: 'chat@s.whatsapp.net', text: 'hello bob' },
     { remoteJid: 'chat@s.whatsapp.net', text: '⏳ Tunggu sebentar ya, command ini masih cooldown 1 detik lagi~ 🙏' },
@@ -108,8 +116,12 @@ test('CommandRegistry sends a safe fallback when a handler fails before replying
   registry.register({ name: 'boom', handler: async () => { throw new Error('private internal detail') } })
   registry.register({ name: 'partial-boom', handler: async (context) => { await context.reply('partial response'); throw new Error('after reply') } })
 
-  await registry.dispatch({ id: 'boom', remoteJid: 'chat@s.whatsapp.net', text: '!boom', timestamp: Date.now(), fromMe: false })
-  await registry.dispatch({ id: 'partial-boom', remoteJid: 'chat@s.whatsapp.net', text: '!partial-boom', timestamp: Date.now(), fromMe: false })
+  const boomResult = await registry.dispatch({ id: 'boom', remoteJid: 'chat@s.whatsapp.net', text: '!boom', timestamp: Date.now(), fromMe: false })
+  const partialResult = await registry.dispatch({ id: 'partial-boom', remoteJid: 'chat@s.whatsapp.net', text: '!partial-boom', timestamp: Date.now(), fromMe: false })
+  // A-M4: handler gagal -> hasil gagal (dulu `true` palsu).
+  assert.equal(boomResult.status, 'failed')
+  assert.equal(boomResult.reason, 'handler-error')
+  assert.equal(partialResult.status, 'failed')
 
   assert.deepEqual(whatsapp.sent, [
     { remoteJid: 'chat@s.whatsapp.net', text: 'Maaf, command tidak dapat diproses saat ini. Silakan coba lagi.' },
@@ -131,7 +143,8 @@ test('CommandRegistry retries the safe fallback when the first reply delivery fa
   const registry = new CommandRegistry(config, logger, whatsapp, services, events)
   registry.register({ name: 'reply-failure', handler: async (context) => context.reply('handler response') })
 
-  await registry.dispatch({ id: 'reply-failure', remoteJid: 'chat@s.whatsapp.net', text: '!reply-failure', timestamp: Date.now(), fromMe: false })
+  const replyFailureResult = await registry.dispatch({ id: 'reply-failure', remoteJid: 'chat@s.whatsapp.net', text: '!reply-failure', timestamp: Date.now(), fromMe: false })
+  assert.equal(replyFailureResult.status, 'failed')
 
   assert.equal(attempts, 2)
   assert.deepEqual(whatsapp.sent, [
@@ -156,7 +169,8 @@ test('CommandRegistry accepts safe numeric-leading command names', async () => {
   const registry = new CommandRegistry(config, logger, whatsapp, services, events)
   registry.register({ name: '8ball', aliases: ['8b'], handler: async (context) => context.reply('ok') })
 
-  assert.equal(await registry.dispatch({ id: 'numeric-command', remoteJid: 'chat@s.whatsapp.net', text: '!8ball', timestamp: Date.now(), fromMe: false }), true)
+  const numericResult = await registry.dispatch({ id: 'numeric-command', remoteJid: 'chat@s.whatsapp.net', text: '!8ball', timestamp: Date.now(), fromMe: false })
+  assert.equal(numericResult.status, 'ok')
   assert.deepEqual(whatsapp.sent, [{ remoteJid: 'chat@s.whatsapp.net', text: 'ok' }])
   assert.throws(() => registry.register({ name: '8 ball', handler: async () => {} }), /Invalid command name/)
 })
@@ -181,7 +195,8 @@ test('CommandRegistry ignores commands from the bot itself', async () => {
     fromMe: true,
   })
 
-  assert.equal(dispatched, false)
+  assert.equal(dispatched.status, 'ignored')
+  assert.equal(dispatched.reason, 'from-me')
   assert.equal(executions, 0)
   assert.deepEqual(whatsapp.sent, [])
 })
@@ -262,7 +277,9 @@ test('CommandRegistry denies permission before handler execution', async () => {
     handler: async (context) => context.reply('secret'),
   })
 
-  await registry.dispatch({ id: 'm1', remoteJid: 'chat@s.whatsapp.net', text: '!admin', timestamp: Date.now(), fromMe: false })
+  const adminDenied = await registry.dispatch({ id: 'm1', remoteJid: 'chat@s.whatsapp.net', text: '!admin', timestamp: Date.now(), fromMe: false })
+  assert.equal(adminDenied.status, 'denied')
+  assert.equal(adminDenied.reason, 'permission')
   assert.deepEqual(whatsapp.sent, [{
     remoteJid: 'chat@s.whatsapp.net',
     text: 'Maaf, kamu belum memiliki izin untuk menggunakan command ini.',
@@ -449,7 +466,8 @@ test('CommandRegistry drops stale commands when freshness policy is configured',
     fromMe: false,
   }
   const staleResult = await registry.dispatch(staleMsg)
-  assert.equal(staleResult, false)
+  assert.equal(staleResult.status, 'ignored')
+  assert.equal(staleResult.reason, 'stale')
   assert.equal(interactiveExecuted, false)
   assert.equal(whatsapp.sent.length, 0)
 
@@ -463,7 +481,7 @@ test('CommandRegistry drops stale commands when freshness policy is configured',
     fromMe: false,
   }
   const freshResult = await registry.dispatch(freshMsg)
-  assert.equal(freshResult, true)
+  assert.equal(freshResult.status, 'ok')
   assert.equal(interactiveExecuted, true)
   assert.equal(whatsapp.sent.length, 1)
   assert.equal(whatsapp.sent[0].text, 'game moved')
@@ -478,7 +496,7 @@ test('CommandRegistry drops stale commands when freshness policy is configured',
     fromMe: false,
   }
   const regularResult = await registry.dispatch(regularOldMsg)
-  assert.equal(regularResult, true)
+  assert.equal(regularResult.status, 'ok')
   assert.equal(regularExecuted, true)
   assert.equal(whatsapp.sent.length, 2)
   assert.equal(whatsapp.sent[1].text, 'info delivered')
@@ -516,12 +534,15 @@ test('CommandRegistry enforces scope: group-only, private-only, both, and your-c
   const privateJid = '6281234567890@s.whatsapp.net'
 
   // 1. Group command in private -> denied with group-only message
-  await registry.dispatch({ id: 'm1', remoteJid: privateJid, text: '!groupcmd', timestamp: Date.now(), fromMe: false })
+  const scopeM1 = await registry.dispatch({ id: 'm1', remoteJid: privateJid, text: '!groupcmd', timestamp: Date.now(), fromMe: false })
+  assert.equal(scopeM1.status, 'denied')
+  assert.equal(scopeM1.reason, 'scope-group')
   assert.equal(groupExecuted, false)
   assert.match(whatsapp.sent.at(-1)?.text ?? '', /cuma bisa dijalankan di dalam grup/)
 
   // 2. Group command in group -> executed
-  await registry.dispatch({ id: 'm2', remoteJid: groupJid, text: '!groupcmd', timestamp: Date.now(), fromMe: false })
+  const scopeM2 = await registry.dispatch({ id: 'm2', remoteJid: groupJid, text: '!groupcmd', timestamp: Date.now(), fromMe: false })
+  assert.equal(scopeM2.status, 'ok')
   assert.equal(groupExecuted, true)
 
   // 3. your-character command in private -> executed
@@ -534,12 +555,15 @@ test('CommandRegistry enforces scope: group-only, private-only, both, and your-c
   assert.equal(charExecuted, true)
 
   // 5. Private-only command in group -> denied with private chat message
-  await registry.dispatch({ id: 'm5', remoteJid: groupJid, text: '!secret', timestamp: Date.now(), fromMe: false })
+  const scopeM5 = await registry.dispatch({ id: 'm5', remoteJid: groupJid, text: '!secret', timestamp: Date.now(), fromMe: false })
+  assert.equal(scopeM5.status, 'denied')
+  assert.equal(scopeM5.reason, 'scope-private')
   assert.equal(privateExecuted, false)
   assert.match(whatsapp.sent.at(-1)?.text ?? '', /cuma bisa dijalankan di private chat/)
 
   // 6. Private-only command in private -> executed
-  await registry.dispatch({ id: 'm6', remoteJid: privateJid, text: '!secret', timestamp: Date.now(), fromMe: false })
+  const scopeM6 = await registry.dispatch({ id: 'm6', remoteJid: privateJid, text: '!secret', timestamp: Date.now(), fromMe: false })
+  assert.equal(scopeM6.status, 'ok')
   assert.equal(privateExecuted, true)
 })
 
@@ -586,7 +610,7 @@ test('CommandRegistry enforces Join-First Gate (OOC Allyssea membership)', async
 
   // 1. Non-member in external group -> rejected with invite link
   commandExecuted = false
-  await registry.dispatch({
+  const oocM1 = await registry.dispatch({
     id: 'm1',
     remoteJid: externalGroupJid,
     senderJid: nonMemberJid,
@@ -594,13 +618,15 @@ test('CommandRegistry enforces Join-First Gate (OOC Allyssea membership)', async
     timestamp: Date.now(),
     fromMe: false,
   })
+  assert.equal(oocM1.status, 'denied')
+  assert.equal(oocM1.reason, 'not-ooc-member')
   assert.equal(commandExecuted, false)
   assert.match(whatsapp.sent.at(-1)?.text ?? '', /bergabung ke grup resmi OOC Allyssea/)
   assert.match(whatsapp.sent.at(-1)?.text ?? '', /test-ooc-link/)
 
   // 2. Member in external group -> allowed!
   commandExecuted = false
-  await registry.dispatch({
+  const oocM2 = await registry.dispatch({
     id: 'm2',
     remoteJid: externalGroupJid,
     senderJid: memberJid,
@@ -608,6 +634,7 @@ test('CommandRegistry enforces Join-First Gate (OOC Allyssea membership)', async
     timestamp: Date.now(),
     fromMe: false,
   })
+  assert.equal(oocM2.status, 'ok')
   assert.equal(commandExecuted, true)
 
   // 3. Any user inside official OOC group itself -> bypasses join check!

@@ -17,6 +17,8 @@ function createStorage(overrides = {}) {
     LOG_LEVEL: 'silent',
     DATABASE_PATH: databasePath,
     AUTH_ACCOUNT_ID: 'storage-test',
+    SUGGEST_SECRET: 'test-suggestion-secret-key',
+    MENFESS_SECRET: 'test-menfess-secret-key',
     LOCAL_MESSAGE_CACHE_TTL_MS: '60000',
     LOCAL_MESSAGE_CACHE_MAX_ROWS: '2',
     LOCAL_MESSAGE_CACHE_MAX_BYTES: '4096',

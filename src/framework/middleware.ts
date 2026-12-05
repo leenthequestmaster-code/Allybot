@@ -11,6 +11,18 @@ export type PermissionResolver = (
   context: CommandContext,
 ) => Promise<boolean> | boolean
 
+export type CommandDispatchDenialReason = 'permission' | 'validation' | 'cooldown' | 'rate-limit'
+
+export class CommandDispatchDenied extends Error {
+  readonly reason: CommandDispatchDenialReason
+
+  constructor(reason: CommandDispatchDenialReason) {
+    super(`command dispatch denied: ${reason}`)
+    this.name = 'CommandDispatchDenied'
+    this.reason = reason
+  }
+}
+
 export function composeMiddleware(
   middleware: readonly CommandMiddleware[],
 ): CommandMiddleware {
@@ -59,7 +71,7 @@ export function createPermissionMiddleware(
       const permission = command.permission
       context.logger.warn({ command: command.name, permission }, 'command permission denied')
       await context.reply(permissionDenialMessage(permission, context))
-      return
+      throw new CommandDispatchDenied('permission')
     }
     await next()
   }
@@ -88,7 +100,7 @@ export function createCooldownMiddleware(
         lastNotice.set(key, { noticeAt: current, expiresAt: current + Math.max(cooldown, 10 * 60 * 1000) })
         await context.reply(`⏳ Tunggu sebentar ya, command ini masih cooldown ${remainingSec} detik lagi~ 🙏`)
       }
-      return
+      throw new CommandDispatchDenied('cooldown')
     }
     const expiresAt = current + Math.max(cooldown, 10 * 60 * 1000)
     lastRun.set(key, { runAt: current, expiresAt })
@@ -128,7 +140,7 @@ export const validationMiddleware: CommandMiddleware = async ({ command, context
   if (error) {
     context.logger.debug({ command: command.name, validationError: error }, 'command validation failed')
     await context.reply(error)
-    return
+    throw new CommandDispatchDenied('validation')
   }
   await next()
 }
@@ -176,7 +188,7 @@ export function createUserRateLimitMiddleware(
         lastNotice.set(sender, current)
         await context.reply('⚠️ Kamu terlalu cepat mengetik perintah. Mohon istirahat sejenak 1 menit ya~ ⏳')
       }
-      return
+      throw new CommandDispatchDenied('rate-limit')
     }
 
     await next()

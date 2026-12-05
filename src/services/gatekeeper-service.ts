@@ -40,8 +40,17 @@ export interface ShadowbanRecord {
 
 export interface GatekeeperServiceOptions {
   readonly whatsapp?: WhatsAppPort
+  /** Additional owner identities from config/env (BOT_ADDITIONAL_OWNER_JIDS). R-J2-01. */
+  readonly additionalOwnerJids?: readonly string[]
   readonly defaultTrialDurationSec?: number
   readonly redis?: RedisService
+}
+
+/** Strip device suffix (':n') and '@domain' from a JID/digits identity. */
+function cleanIdentityDigits(value: string): string {
+  const noDevice = value.split(':')[0] ?? value
+  const atIndex = noDevice.indexOf('@')
+  return atIndex >= 0 ? noDevice.slice(0, atIndex) : noDevice
 }
 
 const EXEMPT_DM_COMMANDS = new Set<string>(['menfess', 'confess'])
@@ -57,6 +66,7 @@ export class GatekeeperService implements Service {
   private readonly groupKindsMap = new Map<string, GroupKind>()
   private readonly shadowbanSet = new Set<string>()
   private readonly lidToPhoneMap = new Map<string, string>()
+  private readonly additionalOwnerJids = new Set<string>()
   private readonly phoneToLidMap = new Map<string, string>()
 
   private gateMode: GateMode = 'strict'
@@ -72,6 +82,10 @@ export class GatekeeperService implements Service {
   ) {
     if (options.defaultTrialDurationSec) {
       this.trialDurationSec = options.defaultTrialDurationSec
+    }
+    for (const entry of options.additionalOwnerJids ?? []) {
+      const cleaned = cleanIdentityDigits(entry)
+      if (cleaned) this.additionalOwnerJids.add(cleaned)
     }
   }
 
@@ -277,16 +291,12 @@ export class GatekeeperService implements Service {
 
   public isOwner(jid?: string): boolean {
     if (!jid || !this.ownerJid) return false
-    const cleanId = (val: string): string => {
-      const noDevice = val.split(':')[0] ?? val
-      const atIndex = noDevice.indexOf('@')
-      return atIndex >= 0 ? noDevice.slice(0, atIndex) : noDevice
-    }
 
-    const cleanOwner = cleanId(this.ownerJid)
-    const cleanSender = cleanId(jid)
-    // Primary owner or authorized tester
-    if (cleanOwner === cleanSender || cleanSender === "6282145982720" || cleanSender === "249607007260899") return true
+    const cleanOwner = cleanIdentityDigits(this.ownerJid)
+    const cleanSender = cleanIdentityDigits(jid)
+    // Owner identities come only from config/env: BOT_OWNER_JID plus the
+    // BOT_ADDITIONAL_OWNER_JIDS allowlist (R-J2-01). No hard-coded identities.
+    if (cleanOwner === cleanSender || this.additionalOwnerJids.has(cleanSender)) return true
 
     // Normalize JID lookups in identity maps (including live SQLite fallback)
     const candidates = [
@@ -298,7 +308,8 @@ export class GatekeeperService implements Service {
 
     for (const cand of candidates) {
       const mapped = this.lookupIdentityMapping(cand)
-      if (mapped && cleanId(mapped) === cleanOwner) return true
+      if (mapped && cleanIdentityDigits(mapped) === cleanOwner) return true
+      if (mapped && this.additionalOwnerJids.has(cleanIdentityDigits(mapped))) return true
     }
 
     return false

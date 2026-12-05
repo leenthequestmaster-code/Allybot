@@ -2,6 +2,7 @@ import type { CommandContext, Plugin, WhatsAppMediaPayload } from '../contracts.
 import { isGroupJid } from '../validation.js'
 import { isSameJid } from '../../permissions.js'
 import type { RedisService } from '../../redis.js'
+import { createAiHandler } from '../../ai-handler.js'
 import { searchIllust, fetchImage, type PixivItem } from '../../services/pixiv.js'
 import { searchPinterestPage, fetchBuffer, type PinterestPin } from '../../services/pinterest.js'
 
@@ -600,15 +601,36 @@ export function createToolsSearchPlugin(deps: ToolsSearchDependencies = {}): Plu
 
           let aiAnswer: string
           try {
-            const { chatCompletion } = await import('../../ai-handler.js')
-            const prompt = [
-              'Kamu adalah asisten mesin pencari cerdas untuk bot WhatsApp.',
-              'Tugasmu: Jawab dan rangkum pertanyaan/topik pencarian berikut secara akurat, padat, jelas, dan terkini dalam bahasa Indonesia.',
-              `Pertanyaan/Topik: ${query}`,
-              snippets ? `Konteks Rujukan Web:\n${snippets}` : 'Tidak ada rujukan web instan, jawab menggunakan pengetahuan terbaikmu.',
-              'Format jawaban langsung ke intinya (maksimal 2-3 paragraf atau beberapa poin penting).',
-            ].join('\n\n')
-            aiAnswer = await chatCompletion(prompt)
+            // A-H2/G1: !google memakai ai-handler (bukan runMemberAgent) —
+            // bila limit harian tercapai, jawab dari snippet web saja
+            // (tanpa AI, tanpa spam penolakan ke user).
+            const gate = (() => {
+              try {
+                if (typeof commandContext.services?.has === 'function' && !commandContext.services.has('allyssea-agent')) return undefined
+                return commandContext.services.get('allyssea-agent') as unknown as {
+                  isDailyUsageLimitReached(): boolean
+                  assertDailyUsageAvailable(): void
+                  recordExternalUsage(inputTokens: number, outputTokens: number): void
+                }
+              } catch {
+                return undefined
+              }
+            })()
+            if (gate?.isDailyUsageLimitReached()) {
+              aiAnswer = snippets || `Hasil pencarian dapat dibuka di:\n${sourceUrl}`
+            } else {
+              const prompt = [
+                'Kamu adalah asisten mesin pencari cerdas untuk bot WhatsApp.',
+                'Tugasmu: Jawab dan rangkum pertanyaan/topik pencarian berikut secara akurat, padat, jelas, dan terkini dalam bahasa Indonesia.',
+                `Pertanyaan/Topik: ${query}`,
+                snippets ? `Konteks Rujukan Web:\n${snippets}` : 'Tidak ada rujukan web instan, jawab menggunakan pengetahuan terbaikmu.',
+                'Format jawaban langsung ke intinya (maksimal 2-3 paragraf atau beberapa poin penting).',
+              ].join('\n\n')
+              aiAnswer = await createAiHandler({
+                checkDailyUsageLimit: () => gate?.assertDailyUsageAvailable(),
+                onUsage: (inputTokens, outputTokens) => gate?.recordExternalUsage(inputTokens, outputTokens),
+              })(prompt)
+            }
           } catch {
             aiAnswer = snippets || `Hasil pencarian dapat dibuka di:\n${sourceUrl}`
           }

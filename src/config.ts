@@ -29,6 +29,13 @@ const envSchema = z.object({
   LOCAL_MESSAGE_CACHE_MAX_ROWS: boundedInt(1, 100_000).default(10_000),
   LOCAL_MESSAGE_CACHE_MAX_BYTES: boundedInt(1_024, 256 * 1024 * 1_024).default(64 * 1024 * 1_024),
   BOT_OWNER_JID: z.string().regex(/^\d+(?:@s\.whatsapp\.net)?$/, 'must be a phone-number JID or digits only').optional(),
+  BOT_ADDITIONAL_OWNER_JIDS: z
+    .string()
+    .regex(
+      /^(\d+(?:@(s\.whatsapp\.net|lid))?(,\s*\d+(?:@(s\.whatsapp\.net|lid))?)*)?$/,
+      'must be a comma-separated list of phone digits or JIDs',
+    )
+    .optional(),
   WHATSAPP_ENABLED: booleanFromEnv.default(true),
   QR_ENABLED: booleanFromEnv,
   PAIRING_ENABLED: booleanFromEnv,
@@ -76,9 +83,9 @@ const envSchema = z.object({
   CODEBASE_EXPORT_PATH: z.string().min(1).default('./Codebase/allybot-codebase-latest.zip'),
   CODEBASE_EXPORT_MAX_BYTES: boundedInt(1, 4 * 1024 * 1024).default(3 * 1024 * 1024),
   SUGGEST_ENABLED: booleanFromEnv.default(true),
-  SUGGEST_SECRET: z.string().min(8).default('allybot-suggestion-secret-key-2026'),
+  SUGGEST_SECRET: z.string().min(8).optional(),
   MENFESS_ENABLED: booleanFromEnv.default(true),
-  MENFESS_SECRET: z.string().min(8).default('allybot-menfess-secret-key-2026'),
+  MENFESS_SECRET: z.string().min(8).optional(),
   MENFESS_DAILY_LIMIT: boundedInt(1, 100).default(5),
   SENTRY_ENABLED: booleanFromEnv.default(false),
   SENTRY_DSN: z.string().url().optional(),
@@ -119,8 +126,33 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
   if (parsed.data.SENTRY_DSN && !/^https:\/\//i.test(parsed.data.SENTRY_DSN)) {
     throw new Error('SENTRY_DSN must use https://')
   }
+  if (parsed.data.SUGGEST_ENABLED && !parsed.data.SUGGEST_SECRET) {
+    throw new Error('SUGGEST_SECRET is required when SUGGEST_ENABLED=true')
+  }
+  if (parsed.data.MENFESS_ENABLED && !parsed.data.MENFESS_SECRET) {
+    throw new Error('MENFESS_SECRET is required when MENFESS_ENABLED=true')
+  }
 
   return parsed.data
+}
+
+/**
+ * Parse BOT_ADDITIONAL_OWNER_JIDS into cleaned digit-only identities.
+ * Accepts digits with an optional @s.whatsapp.net / @lid suffix, comma-separated.
+ * Returns [] when unset/empty. R-J2-01: additional owners live in config/env only.
+ */
+export function parseAdditionalOwnerJids(value?: string): string[] {
+  if (!value) return []
+  return value
+    .split(',')
+    .map((entry) => entry.trim())
+    .filter(Boolean)
+    .map((entry) => entry.split(':')[0] ?? entry)
+    .map((entry) => {
+      const atIndex = entry.indexOf('@')
+      return atIndex >= 0 ? entry.slice(0, atIndex) : entry
+    })
+    .filter((digits) => /^\d+$/.test(digits))
 }
 
 export function publicConfig(config: AppConfig) {

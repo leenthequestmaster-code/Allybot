@@ -130,10 +130,24 @@ test('AI handler bounds provider output', async () => {
 })
 
 test('AI config is default-off and can be explicitly enabled', () => {
-  assert.equal(loadConfig({}).AI_ENABLED, false)
-  assert.equal(loadConfig({ AI_ENABLED: 'true' }).AI_ENABLED, true)
-  assert.equal(loadConfig({}).AI_FALLBACK_ENABLED, false)
-  assert.equal(loadConfig({ AI_FALLBACK_ENABLED: 'true' }).AI_FALLBACK_ENABLED, true)
+  assert.equal(loadConfig({
+    SUGGEST_SECRET: 'test-suggestion-secret-key',
+    MENFESS_SECRET: 'test-menfess-secret-key',
+  }).AI_ENABLED, false)
+  assert.equal(loadConfig({
+    AI_ENABLED: 'true',
+    SUGGEST_SECRET: 'test-suggestion-secret-key',
+    MENFESS_SECRET: 'test-menfess-secret-key',
+  }).AI_ENABLED, true)
+  assert.equal(loadConfig({
+    SUGGEST_SECRET: 'test-suggestion-secret-key',
+    MENFESS_SECRET: 'test-menfess-secret-key',
+  }).AI_FALLBACK_ENABLED, false)
+  assert.equal(loadConfig({
+    AI_FALLBACK_ENABLED: 'true',
+    SUGGEST_SECRET: 'test-suggestion-secret-key',
+    MENFESS_SECRET: 'test-menfess-secret-key',
+  }).AI_FALLBACK_ENABLED, true)
 })
 
 test('AI system instructions prefer concise answers by default', () => {

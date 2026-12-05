@@ -114,7 +114,10 @@ export class SuggestionService implements Service {
     options: SuggestionServiceOptions = {},
   ) {
     this.databasePath = databasePath
-    this.secret = options.secret ?? 'allybot-suggestion-secret-key-2026'
+    if (!options.secret) {
+      throw new Error('SuggestionService requires an explicit secret key for feedback tokens')
+    }
+    this.secret = options.secret
     this.clock = options.clock ?? (() => Date.now())
     this.retentionDays = options.retentionDays ?? SUGGESTION_DEFAULT_RETENTION_DAYS
     this.cooldownMs = options.cooldownMs ?? SUGGESTION_DEFAULT_COOLDOWN_MS

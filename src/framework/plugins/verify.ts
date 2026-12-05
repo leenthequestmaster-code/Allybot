@@ -39,6 +39,7 @@ import {
   shouldRunGc,
 } from '../../services/amprem-scheduler.js'
 import { isSameJid } from '../../permissions.js'
+import { isGroupJid } from '../validation.js'
 import type { QuotaService } from '../../services/quota-service.js'
 
 const EMAIL_REGEX = /^\S+@\S+\.\S+$/
@@ -142,9 +143,18 @@ export function createVerifyPlugin(whatsapp: WhatsAppPort): Plugin {
         description: 'Alight Motion premium activator.',
         category: 'tools',
         hidden: true,
+        scope: 'private',
 
         handler: async (ctx: CommandContext) => {
           const senderJid = ctx.message.senderJid ?? ctx.message.remoteJid
+
+          // R-J2-05: magic/login links and inbox contents go only via DM —
+          // never to a group. (Registry scope 'private' already blocks
+          // non-owners in groups; this also covers the registry owner bypass.)
+          if (isGroupJid(ctx.message.remoteJid)) {
+            await ctx.reply('Fitur !am hanya bisa dipakai di DM (private chat). Link aktivasi tidak pernah dikirim ke grup — chat bot secara pribadi lalu kirim !am di sana.')
+            return
+          }
 
           // Akses aktivator !am khusus untuk Owner atau Donator Seumur Hidup
           const cfg = loadConfig()

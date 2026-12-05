@@ -26,12 +26,16 @@ import {
 } from '../../ai-handler.js'
 import { generateImageWithAi } from '../../services/image-generation-service.js'
 import { isSameJid } from '../../permissions.js'
-import { classifyAiError, describeAiError, formatRateLimitWait } from '../../services/rate-limit-gate.js'
+import { classifyAiError, DailyUsageLimitError, DAILY_USAGE_LIMIT_MESSAGE, describeAiError, formatRateLimitWait } from '../../services/rate-limit-gate.js'
 import { isGroupJid } from '../validation.js'
+import {
+  AGENT_DISPATCH_EXCLUDED_CATEGORIES,
+  AGENT_DISPATCH_EXCLUDED_COMMANDS,
+} from '../agent-dispatch-policy.js'
 import { GroupConfigurationService } from '../../services/group-configuration-service.js'
 import { AiMemoryService } from '../../services/ai-memory-service.js'
 import { AllybotMemoryService } from '../../services/allybot-memory-service.js'
-import { AllysseaAgentService } from '../../services/allyssea-agent-service.js'
+import { AllysseaAgentService, TurnConcurrencyError, TURN_BUSY_MESSAGE } from '../../services/allyssea-agent-service.js'
 import { detectChlonaWake } from '../../services/chlona-wake-gate.js'
 import { LivingModeratorService } from '../../services/living-moderator-service.js'
 import {
@@ -97,36 +101,12 @@ export function cleanTextForSpeech(text: string): string {
  * Economy mutation and sensitive commands that MUST be typed manually with a prefix
  * (e.g. `!pay`, `!bank`, `!taxbayar`) to prevent accidental transfers via natural language.
  */
-export const LOCKED_MANUAL_ONLY_COMMANDS = new Set([
-  'pay',
-  'transfer',
-  'tf',
-  'bank',
-  'deposit',
-  'depo',
-  'withdraw',
-  'tarik',
-  'upgrade',
-  'tax',
-  'pajak',
-  'taxbayar',
-  'paytax',
-  'claim',
-  'klaim',
-  'menfess',
-  'confess',
-  'menfessquit',
-  'stopmenfess',
-  'suggest',
-  'saran',
-  'report',
-  'lapor',
-  'ai',
-  'ally',
-  'tanya',
-])
+// Daftar manual-only: single source of truth di
+// `src/framework/agent-dispatch-policy.ts` (Fase 3 Wave 1 A-H1 / RC-1).
+// Nama ini dipertahankan sebagai alias untuk kompatibilitas.
+export const LOCKED_MANUAL_ONLY_COMMANDS = AGENT_DISPATCH_EXCLUDED_COMMANDS
 
-const PRIVILEGED_CATEGORIES = new Set(['moderation', 'admin', 'admin-tools', 'admintools', 'governance', 'developer', 'owner'])
+const PRIVILEGED_CATEGORIES = AGENT_DISPATCH_EXCLUDED_CATEGORIES
 
 function usage(context: CommandContext): string {
   return [
@@ -154,6 +134,13 @@ function pipeInput(context: CommandContext): { target: string; text: string } | 
 }
 
 export function safeFailureMessage(error: unknown): string {
+  // A-H2 §9.2: penolakan limit harian — teks final yang disetujui owner,
+  // tanpa angka internal. Pesan ini dibuat lokal (bukan oleh model),
+  // jadi tidak pernah melewati Refusal Shield / combo LLM.
+  if (error instanceof DailyUsageLimitError) return DAILY_USAGE_LIMIT_MESSAGE
+  // A-H4/G2: semaphore penuh — tolak jujur (bukan antrean). Pesan dibuat
+  // lokal, tanpa angka internal.
+  if (error instanceof TurnConcurrencyError) return TURN_BUSY_MESSAGE
   if (error instanceof AiHandlerError) {
     // Anti-bocor: JANGAN kembalikan error.message mentah — pesan invalid_input
     // dari transport bisa memuat detail internal (mis. batas konteks/token).
@@ -459,6 +446,13 @@ export function createAiPlugin(options: AiPluginOptions = {}): Plugin {
         transport: options.transport,
         logger: context.logger,
         fallbackEnabled: options.fallbackEnabled,
+        // A-H2/G1: jalur non-agent (fallback bila agent tidak ready,
+        // !translate/!summarize/!aidetection) ikut limit harian yang sama
+        // dengan turn agent — ditolak + dicatat, bukan lolos diam-diam.
+        // Di mode test (options.transport terisi), getAgentService()
+        // mengembalikan undefined dan gate nonaktif.
+        checkDailyUsageLimit: () => getAgentService()?.assertDailyUsageAvailable(),
+        onUsage: (inputTokens, outputTokens) => getAgentService()?.recordExternalUsage(inputTokens, outputTokens),
       })
 
       const getMemoryService = (): AiMemoryService | undefined => {
@@ -484,6 +478,14 @@ export function createAiPlugin(options: AiPluginOptions = {}): Plugin {
           }
         }
         return undefined
+      }
+
+      // A-H2/G1: jalur vision (describeImageWithAi) tidak melewati
+      // runMemberAgent — cek gate di sini sebelum mengunduh/mengirim ke
+      // model. Bila limit tercapai, pemanggil membalas dengan pesan §9.2.
+      const isDailyCapReached = (): boolean => getAgentService()?.isDailyUsageLimitReached() ?? false
+      const recordVisionUsage = (inputTokens: number, outputTokens: number): void => {
+        getAgentService()?.recordExternalUsage(inputTokens, outputTokens)
       }
 
       const getContextPolicyFor = (remoteJid: string): 'full' | 'ooc_limited' | 'moderator_only' | 'silent' => {
@@ -594,6 +596,12 @@ export function createAiPlugin(options: AiPluginOptions = {}): Plugin {
               await commandContext.reply('Waduh, belum bisa ambil gambarnya nih. Coba kirim ulang ya~ 📥')
               return
             }
+            // A-H2/G1: vision tidak lewat runMemberAgent — tolak di sini
+            // sebelum mengunduh/membakar token (balasan = pesan §9.2).
+            if (isDailyCapReached()) {
+              await commandContext.reply(DAILY_USAGE_LIMIT_MESSAGE)
+              return
+            }
             try {
               const downloaded = await commandContext.whatsapp.downloadMedia(commandContext.message, imageSource.source, {
                 maxBytes: 10 * 1024 * 1024,
@@ -604,7 +612,7 @@ export function createAiPlugin(options: AiPluginOptions = {}): Plugin {
               const dataUrl = `data:${mime};base64,${base64}`
 
               const prompt = rawPrompt || (quotedText ? `Perhatikan gambar ini berdasarkan konteks berikut:\n"${quotedText}"` : undefined)
-              const result = await describeImageWithAi(dataUrl, prompt)
+              const result = await describeImageWithAi(dataUrl, prompt, { onUsage: recordVisionUsage })
               const formattedResult = formatToWhatsApp(sanitizeReply(result, commandContext.logger))
               await memory?.appendExchange(commandContext.message.remoteJid, senderJid, prompt ?? '[Kirim Gambar]', formattedResult)
               await commandContext.reply(formattedResult)
@@ -935,6 +943,13 @@ export function createAiPlugin(options: AiPluginOptions = {}): Plugin {
           // Stage 3: Multimodal Image Vision on mention (when not a sticker/hd/nobg command)
           const imageSource = extractImageSourceFromMessage(message)
           if (imageSource && whatsapp.downloadMedia) {
+            // A-H2/G1: lihat catatan di 1A (!ai vision) — tolak sebelum
+            // mengunduh/membakar token; pesan §9.2 via sendText (pola
+            // yang sama dengan semua pesan gagal jalur mention).
+            if (isDailyCapReached()) {
+              await whatsapp.sendText(message.remoteJid, DAILY_USAGE_LIMIT_MESSAGE)
+              return
+            }
             try {
               const downloaded = await whatsapp.downloadMedia(message, imageSource.source, {
                 maxBytes: 10 * 1024 * 1024,
@@ -944,7 +959,7 @@ export function createAiPlugin(options: AiPluginOptions = {}): Plugin {
               const mime = downloaded.mimeType || 'image/jpeg'
               const dataUrl = `data:${mime};base64,${base64}`
               const visionPrompt = instruction || (message.quotedText ? `Perhatikan gambar ini berdasarkan konteks: "${message.quotedText}"` : undefined)
-              const result = await describeImageWithAi(dataUrl, visionPrompt)
+              const result = await describeImageWithAi(dataUrl, visionPrompt, { onUsage: recordVisionUsage })
               const formattedResult = formatToWhatsApp(sanitizeReply(result, context.logger))
               await memory?.appendExchange(message.remoteJid, senderJid, visionPrompt ?? '[Gambar]', formattedResult)
               await whatsapp.sendText(message.remoteJid, formattedResult)
@@ -1355,6 +1370,12 @@ export function createAiPlugin(options: AiPluginOptions = {}): Plugin {
             return
           }
 
+          // A-H2/G1: lihat catatan di 1A (!ai vision).
+          if (isDailyCapReached()) {
+            await commandContext.reply(DAILY_USAGE_LIMIT_MESSAGE)
+            return
+          }
+
           try {
             const downloaded = await commandContext.whatsapp.downloadMedia(commandContext.message, selected.source, {
               maxBytes: 10 * 1024 * 1024,
@@ -1365,7 +1386,7 @@ export function createAiPlugin(options: AiPluginOptions = {}): Plugin {
             const dataUrl = `data:${mime};base64,${base64}`
 
             const prompt = commandContext.args.join(' ').trim() || undefined
-            const result = await describeImageWithAi(dataUrl, prompt)
+            const result = await describeImageWithAi(dataUrl, prompt, { onUsage: recordVisionUsage })
             await commandContext.reply(`🤖 *Analisis Gambar (AI Vision):*\n\n${result}`)
           } catch (error) {
             commandContext.logger.warn({ errorName: error instanceof Error ? error.name : 'UnknownError' }, 'img2text command failed')
@@ -1395,6 +1416,12 @@ export function createAiPlugin(options: AiPluginOptions = {}): Plugin {
             return
           }
 
+          // A-H2/G1: lihat catatan di 1A (!ai vision).
+          if (isDailyCapReached()) {
+            await commandContext.reply(DAILY_USAGE_LIMIT_MESSAGE)
+            return
+          }
+
           try {
             const downloaded = await commandContext.whatsapp.downloadMedia(commandContext.message, selected.source, {
               maxBytes: 10 * 1024 * 1024,
@@ -1407,7 +1434,7 @@ export function createAiPlugin(options: AiPluginOptions = {}): Plugin {
             const result = await describeImageWithAi(
               dataUrl,
               'Ekstrak dan salin seluruh teks yang tertulis di dalam gambar ini secara presisi dan lengkap. Tuliskan ulang teksnya saja tanpa basa-basi atau analisis visual.',
-              { maxTokens: 1_200 },
+              { maxTokens: 1_200, onUsage: recordVisionUsage },
             )
             await commandContext.reply(`🔍 *Hasil Ekstraksi Teks (OCR):*\n\n${result}`)
           } catch (error) {

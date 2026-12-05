@@ -1,8 +1,10 @@
+import { randomUUID } from 'node:crypto'
 import type { Logger } from 'pino'
 import type {
   CommandContext,
   CommandDefinition,
   CommandMiddleware,
+  CommandDispatchResult,
   CommandRegistryLike,
   CommandPrefixResolver,
   CommandScope,
@@ -17,6 +19,7 @@ import { isGroupJid } from './validation.js'
 import { isSameJid } from '../permissions.js'
 import { TypoGuard } from './typo-guard.js'
 import {
+  CommandDispatchDenied,
   composeMiddleware,
   createCooldownMiddleware,
   createPermissionMiddleware,
@@ -142,16 +145,21 @@ export class CommandRegistry implements CommandRegistryLike {
     }
   }
 
-  async dispatch(message: CoreMessage): Promise<boolean> {
-    if (message.fromMe) return false
+  async dispatch(message: CoreMessage): Promise<CommandDispatchResult> {
+    // Satu ID per pemanggilan: hasil + event before/executed/failed dari
+    // dispatch yang sama memakai dispatchId ini (korelasi per-dispatch).
+    const dispatchId = randomUUID()
+    if (message.fromMe) return { status: 'ignored', reason: 'from-me', dispatchId }
     const text = (message.text ?? message.buttonId)?.trim()
     const prefix = this.prefixResolver(message, this.services, this.config.commandPrefix)
     const inputPrefix = [prefix, this.config.commandPrefix].find((candidate, index, candidates) =>
       candidates.indexOf(candidate) === index && Boolean(text?.startsWith(candidate)),
     )
-    if (!text || !inputPrefix) return false
+    if (!text || !inputPrefix) {
+      return { status: 'ignored', reason: !text ? 'no-text' : 'no-prefix', dispatchId }
+    }
     const body = text.slice(inputPrefix.length).trim()
-    if (!body) return false
+    if (!body) return { status: 'ignored', reason: 'no-text', dispatchId }
 
     const [token, ...args] = body.split(/\s+/)
     const isGroup = isGroupJid(message.remoteJid)
@@ -163,12 +171,12 @@ export class CommandRegistry implements CommandRegistryLike {
     const command = this.get(token ?? '')
     if (!command) {
       if (contextPolicy === 'silent' || contextPolicy === 'moderator_only') {
-        return false
+        return { status: 'not-found', reason: 'unknown-command', dispatchId }
       }
       if (token && token.length >= 2 && token.length <= 32) {
         await this.handleTypoSuggestion(message, token, inputPrefix)
       }
-      return false
+      return { status: 'not-found', reason: 'unknown-command', dispatchId }
     }
 
     if (command.freshness?.maxAgeMs !== undefined && command.freshness.maxAgeMs > 0) {
@@ -179,7 +187,7 @@ export class CommandRegistry implements CommandRegistryLike {
           { command: command.name, messageId: message.id, messageAge, maxAgeMs: command.freshness.maxAgeMs },
           'dropping stale command message by freshness policy',
         )
-        return false
+        return { status: 'ignored', reason: 'stale', dispatchId }
       }
     }
 
@@ -194,26 +202,26 @@ export class CommandRegistry implements CommandRegistryLike {
     if (!isOwner) {
       if (effectiveScope === 'group' && !isGroup) {
         await this.whatsapp.sendText(message.remoteJid, 'Perintah ini cuma bisa dijalankan di dalam grup ya~ 🙏')
-        return true
+        return { status: 'denied', command: command.name, reason: 'scope-group', dispatchId }
       }
 
       if (effectiveScope === 'private' && isGroup) {
         await this.whatsapp.sendText(message.remoteJid, 'Perintah ini cuma bisa dijalankan di private chat ya~ 🙏')
-        return true
+        return { status: 'denied', command: command.name, reason: 'scope-private', dispatchId }
       }
 
       if (effectiveScope === 'internal') {
-        return false
+        return { status: 'denied', command: command.name, reason: 'scope-internal', dispatchId }
       }
 
       if (contextPolicy === 'silent') {
-        return false
+        return { status: 'denied', command: command.name, reason: 'context-silent', dispatchId }
       }
 
       if (contextPolicy === 'moderator_only') {
         const isModerationCmd = command.category === 'moderation' || MODERATION_CONTEXT_EXTRA_COMMANDS.has(command.name.toLowerCase())
         if (!isModerationCmd) {
-          return false
+          return { status: 'denied', command: command.name, reason: 'context-moderator-only', dispatchId }
         }
       }
 
@@ -226,7 +234,7 @@ export class CommandRegistry implements CommandRegistryLike {
             message.remoteJid,
             `⚠️ Grup *OOC* hanya mengizinkan AI Chlona, *${inputPrefix}menu*, *${inputPrefix}report/${inputPrefix}suggest*, *${inputPrefix}afk*, & moderasi. Untuk Game, Media & Downloader lengkap, silakan gunakan *Voice & Bot Room*.`,
           )
-          return true
+          return { status: 'denied', command: command.name, reason: 'context-ooc-limited', dispatchId }
         }
       }
 
@@ -255,7 +263,7 @@ export class CommandRegistry implements CommandRegistryLike {
               message.remoteJid,
               `Kamu harus bergabung ke grup resmi OOC Allyssea dulu untuk menggunakan fitur Allybot.${invite}`,
             )
-            return true
+            return { status: 'denied', command: command.name, reason: 'not-ooc-member', dispatchId }
           }
         }
       }
@@ -348,11 +356,33 @@ export class CommandRegistry implements CommandRegistryLike {
       },
     }
 
-    await this.events.emit('command.before', { command: command.name, context })
+    await this.events.emit('command.before', { command: command.name, context, dispatchId })
+    // `handlerRan` membedakan sukses handler dari short-circuit help:
+    // middleware help membalas lalu return tanpa next() — itu pemenuhan
+    // permintaan ('ok', reason 'help'), bukan kegagalan.
+    let handlerRan = false
     try {
-      await this.middleware({ command, context }, async () => command.handler(context))
-      await this.events.emit('command.executed', { command: command.name, context })
+      await this.middleware({ command, context }, async () => {
+        handlerRan = true
+        await command.handler(context)
+      })
+      await this.events.emit('command.executed', { command: command.name, context, dispatchId })
+      return {
+        status: 'ok',
+        command: command.name,
+        ...(handlerRan ? {} : { reason: 'help' }),
+        dispatchId,
+      }
     } catch (error) {
+      if (error instanceof CommandDispatchDenied) {
+        // Balasan penolakan sudah dikirim middleware; JANGAN kirim fallback
+        // generik kedua. 'command.failed' tetap di-emit agar tiap dispatch
+        // berakhir di tepat satu terminal event dengan dispatchId yang sama
+        // (bedakan dari handler-error lewat `error instanceof
+        // CommandDispatchDenied`).
+        await this.events.emit('command.failed', { command: command.name, context, error, dispatchId })
+        return { status: 'denied', command: command.name, reason: error.reason, dispatchId }
+      }
       context.logger.error({ err: error }, 'command execution failed')
       if (!replyDelivered) {
         try {
@@ -361,12 +391,12 @@ export class CommandRegistry implements CommandRegistryLike {
           context.logger.warn({ err: fallbackError }, 'command failure fallback reply failed')
         }
       }
-      await this.events.emit('command.failed', { command: command.name, context, error })
+      await this.events.emit('command.failed', { command: command.name, context, error, dispatchId })
       await this.events.emit('framework.error', { source: `command:${command.name}`, error })
+      return { status: 'failed', command: command.name, reason: 'handler-error', dispatchId }
     } finally {
       cleanupTyping()
     }
-    return true
   }
 
   private getSuggestionCandidates(): readonly string[] {

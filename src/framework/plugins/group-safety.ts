@@ -174,7 +174,10 @@ export function createGroupSafetyPlugin(whatsapp: WhatsAppPort): Plugin {
             }
           } catch {}
           const safety = safetyService(commandContext)
-          const warning = safety.issueWarning(group, target, actor, reason)
+          // R-J2-04: single enforcement path. The handler enforces the threshold
+          // itself (awaited, below), so the service fire-and-forget auto-enforce
+          // is skipped — otherwise the threshold executes twice per violation.
+          const warning = safety.issueWarning(group, target, actor, reason, undefined, { skipAutoEnforce: true })
           const activeCount = safety.countActiveWarnings(group, target)
 
           let limit = 3
