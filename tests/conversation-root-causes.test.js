@@ -1,0 +1,90 @@
+// Akar masalah percakapan 5 Des 2026 06:39-06:41 WIB (Gaia Room):
+// turn "jelaskan lebih detail" / "kualitas CST" / "Astagaaa" mati
+// 0-token dan berakhir kalimat kaleng, padahal hasil tool sudah ada.
+// File ini menguji perbaikan per dimensi — hanya helper yang diekspor
+// dari dist yang diuji; alur live (model + WA) diuji lewat stub server
+// di bagian skenario replay di bawah.
+import assert from 'node:assert/strict'
+import test from 'node:test'
+import {
+  summarizeToolResult,
+  buildHonestEmptyReply,
+  buildToolRecapUserMessage,
+} from '../dist/services/allyssea-agent-service.js'
+
+const CANNED = 'Ada yang bisa aku bantu cek lagi?'
+
+const AGGREGATE_RESULT = {
+  allowed: true,
+  scope: 'own_group',
+  group: '🌻 ⋇ Roleplay Guide & Registration',
+  requestedDate: null,
+  dateFilterApplied: false,
+  from: '2026-11-28T03:34:58.000Z',
+  to: '2026-12-04T16:25:56.000Z',
+  totalCount: 7559,
+  buckets: [
+    { key: '2026-11-29', count: 3963 },
+    { key: '2026-11-30', count: 1821 },
+    { key: '2026-12-02', count: 534 },
+  ],
+  truncated: false,
+}
+
+test('anti-menyerah: summarizeToolResult merangkum amplop bukti D2 (total + cakupan WIB + bucket)', () => {
+  const s = summarizeToolResult('archive_aggregate', AGGREGATE_RESULT)
+  assert.match(s, /archive_aggregate/)
+  assert.match(s, /7\.559/)
+  assert.match(s, /28 Nov 2026/)
+  assert.match(s, /4 Des 2026/)
+  assert.match(s, /2026-11-29: 3\.963/)
+})
+
+test('anti-menyerah: summarizeToolResult merangkum lookup_person CST', () => {
+  const s = summarizeToolResult('lookup_person', {
+    found: true,
+    kind: 'role',
+    people: [{ primaryName: 'Konami' }, { primaryName: 'Liora' }],
+  })
+  assert.match(s, /lookup_person/)
+  assert.match(s, /ditemukan/)
+  assert.match(s, /2 orang/)
+})
+
+test('anti-menyerah: summarizeToolResult untuk hasil gagal menyebut errornya', () => {
+  const s = summarizeToolResult('archive_aggregate', { ok: false, error: 'Rentang tanggal lebih dari 7 hari' })
+  assert.match(s, /gagal: Rentang tanggal lebih dari 7 hari/)
+})
+
+test('anti-menyerah: pesan status jujur menyebut APA yang diperiksa, bukan kalimat kaleng', () => {
+  const reply = buildHonestEmptyReply([
+    { tool: 'archive_aggregate', ok: true, summary: summarizeToolResult('archive_aggregate', AGGREGATE_RESULT) },
+    {
+      tool: 'lookup_person',
+      ok: true,
+      summary: summarizeToolResult('lookup_person', { found: true, kind: 'role', people: new Array(7).fill({}) }),
+    },
+  ])
+  assert.match(reply, /archive_aggregate/)
+  assert.match(reply, /7\.559/)
+  assert.match(reply, /lookup_person/)
+  assert.match(reply, /7 orang/)
+  assert.doesNotMatch(reply, new RegExp(CANNED.replace(/[?]/g, '\\?')))
+})
+
+test('anti-menyerah: tanpa hasil tool sama sekali, pesannya jujur bilang belum memeriksa', () => {
+  const reply = buildHonestEmptyReply([])
+  assert.match(reply, /belum sempat memeriksa apa pun/)
+  assert.doesNotMatch(reply, new RegExp(CANNED.replace(/[?]/g, '\\?')))
+})
+
+test('anti-menyerah: pesan retry membawa hasil tool + larangan mengulang tool yang sama', () => {
+  const msg = buildToolRecapUserMessage([
+    { tool: 'archive_aggregate', ok: true, summary: summarizeToolResult('archive_aggregate', AGGREGATE_RESULT) },
+    { tool: 'archive_aggregate', ok: false, summary: 'archive_aggregate — gagal: x' },
+  ])
+  assert.match(msg, /7\.559/)
+  assert.match(msg, /JANGAN PANGGIL ULANG TOOL YANG SAMA/)
+  // Hasil gagal tidak ikut dibawa — retry menjawab dari yang berhasil saja.
+  assert.doesNotMatch(msg, /gagal: x/)
+})

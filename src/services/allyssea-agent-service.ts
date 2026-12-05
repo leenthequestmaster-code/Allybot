@@ -1090,6 +1090,87 @@ export class TurnScratchpad {
   }
 }
 
+// --- Anti-menyerah-diam-diam (insiden 5 Des 2026 06:40–06:41 WIB) ---
+// Model mengembalikan teks kosong (atau hanya baris RENCANA) setelah
+// tool berhasil, dan turn berakhir dengan kalimat kaleng generik —
+// padahal hasil tool (2.039 karakter di turn "kualitas CST") sudah
+// cukup untuk menjawab. Tiga helper di bawah + toolResultLog membuat
+// kegagalan itu tidak mungkin diam-diam: retry sekali dengan hasil
+// tool di konteks, lalu pesan status jujur yang menyebut APA yang
+// sudah diperiksa (tool + cakupan + hasil ringkas).
+export interface TurnToolResult {
+  readonly tool: string
+  readonly ok: boolean
+  readonly summary: string
+}
+
+function wibShortDate(iso: string): string {
+  const d = new Date(iso)
+  if (Number.isNaN(d.getTime())) return iso.slice(0, 10)
+  return d.toLocaleDateString('id-ID', { day: 'numeric', month: 'short', year: 'numeric', timeZone: 'Asia/Jakarta' })
+}
+
+// Ringkasan satu hasil tool untuk pesan status / retry / rekap antar-turn.
+// Deterministik, tanpa model: hanya field amplop bukti + 3 bucket teratas.
+export function summarizeToolResult(toolName: string, result: unknown): string {
+  if (typeof result !== 'object' || result === null) {
+    return `${toolName}: ${String(result).slice(0, 200)}`
+  }
+  const r = result as Record<string, unknown>
+  const parts: string[] = []
+  if (typeof r.group === 'string' && r.group) parts.push(`grup ${r.group}`)
+  if (typeof r.requestedDate === 'string' && r.requestedDate) parts.push(`tanggal ${r.requestedDate}`)
+  if (typeof r.totalCount === 'number') parts.push(`total ${r.totalCount.toLocaleString('id-ID')} pesan`)
+  if (typeof r.from === 'string' && r.from) parts.push(`cakupan ${wibShortDate(r.from)}`)
+  if (typeof r.to === 'string' && r.to) parts.push(`s.d. ${wibShortDate(r.to)}`)
+  if (typeof r.count === 'number') parts.push(`jumlah ${r.count}`)
+  if (typeof r.found === 'boolean') parts.push(r.found ? 'ditemukan' : 'tidak ditemukan')
+  if (typeof r.kind === 'string' && r.kind) parts.push(`jenis ${r.kind}`)
+  if (Array.isArray(r.buckets)) {
+    const top = (r.buckets as readonly { key?: unknown; count?: unknown }[])
+      .slice(0, 3)
+      .map((b) => `${String(b.key)}: ${Number(b.count ?? 0).toLocaleString('id-ID')}`)
+      .join(', ')
+    if (top) parts.push(`teratas ${top}`)
+  }
+  if (Array.isArray(r.people)) parts.push(`${r.people.length} orang`)
+  if (typeof r.error === 'string' && r.error) parts.push(`gagal: ${r.error.slice(0, 120)}`)
+  if (parts.length === 0) return `${toolName}: ${JSON.stringify(result).slice(0, 200)}`
+  return `${toolName} — ${parts.join(', ')}`
+}
+
+// Pesan status jujur bila turn berakhir dengan teks kosong. Menyebut
+// APA yang sudah diperiksa — tidak pernah kalimat kaleng generik.
+export function buildHonestEmptyReply(toolResults: readonly TurnToolResult[], maxChars = 900): string {
+  const ok = toolResults.filter((r) => r.ok)
+  const failed = toolResults.filter((r) => !r.ok)
+  const lines: string[] = []
+  if (ok.length > 0) {
+    lines.push('Maaf, aku sudah memeriksa ini tapi gagal merangkai jawabannya:')
+    for (const r of ok.slice(0, 4)) lines.push(`• ${r.summary}`)
+    if (ok.length > 4) lines.push(`• …dan ${ok.length - 4} pemeriksaan lain.`)
+  } else if (failed.length > 0) {
+    lines.push('Maaf, pemeriksaanku gagal dan aku tidak mendapat hasil yang bisa dipakai:')
+    for (const r of failed.slice(0, 4)) lines.push(`• ${r.summary}`)
+  } else {
+    lines.push('Maaf, jawabanku kosong dan aku belum sempat memeriksa apa pun untuk pertanyaan ini.')
+  }
+  lines.push('Coba ulangi pertanyaanmu, atau minta bagian tertentu (mis. per hari / per jam / per pengirim).')
+  return lines.join('\n').slice(0, maxChars)
+}
+
+// Pesan user untuk retry sekali: hasil tool yang sudah diperiksa,
+// supaya model menjawab dari data itu tanpa mengulang tool yang sama.
+export function buildToolRecapUserMessage(toolResults: readonly TurnToolResult[]): string {
+  const ok = toolResults.filter((r) => r.ok)
+  const lines = ok.slice(0, 6).map((r) => `• ${r.summary}`)
+  return (
+    '[HASIL TOOL TURN INI — SUDAH DIPERIKSA, JANGAN PANGGIL ULANG TOOL YANG SAMA]\n' +
+    lines.join('\n') +
+    '\nJawab pertanyaan user HANYA dari hasil di atas. Bila hasil tidak cukup untuk menjawab, katakan apa yang sudah diperiksa dan apa yang kurang — jangan jawab generik dan jangan ulangi pertanyaan.'
+  )
+}
+
 export function sanitizeUntrustedTranscript(lines: readonly string[], maxChars: number): string {
   const sanitized = lines
     .map((line) => line.replace(/<\/?untrusted_chat_transcript>/gi, '[tag]').trim())
@@ -1528,6 +1609,15 @@ export class AllysseaAgentService implements Service {
     // karakter hasil) — dicatat di wrapper tool di bawah, bukan di
     // tiap execute, supaya semua tool terhitung (D2/D3 sebelumnya 0).
     const toolUsage = new AgentToolUsageTracker()
+    // Anti-menyerah-diam-diam (5 Des 2026): ringkasan hasil tool turn
+    // ini — dipakai retry sekali + pesan status jujur bila model
+    // mengembalikan teks kosong setelah tool berhasil, dan rekap
+    // antar-turn (komitmen berikutnya). Maks 12 entri (cap tool/turn).
+    const toolResultLog: TurnToolResult[] = []
+    const recordToolResult = (toolName: string, ok: boolean, result: unknown): void => {
+      toolResultLog.push({ tool: toolName, ok, summary: summarizeToolResult(toolName, result) })
+      if (toolResultLog.length > MAX_TOOL_CALLS_PER_TURN) toolResultLog.shift()
+    }
     let mediaToolDispatches = 0
 
     // A1: anggaran kumulatif hasil tool per turn (karakter). Cap per
@@ -3068,14 +3158,17 @@ export class AllysseaAgentService implements Service {
               if (!parsed.success) {
                 const invalid = { ok: false, error: formatZodErrorForLlm(parsed.error, toolName) }
                 toolUsage.record(toolName, false, toolResultCharsOf(invalid))
+                recordToolResult(toolName, false, invalid)
                 return invalid
               }
               try {
                 const result = await def.execute(parsed.data)
                 toolUsage.record(toolName, !isSoftToolFailure(result), toolResultCharsOf(result))
+                recordToolResult(toolName, !isSoftToolFailure(result), result)
                 return result
               } catch (err) {
                 toolUsage.record(toolName, false, 0)
+                recordToolResult(toolName, false, { error: err instanceof Error ? err.message : 'UnknownError' })
                 throw err
               }
             },
@@ -3128,14 +3221,19 @@ export class AllysseaAgentService implements Service {
     // fallback — dan hasil tool tetap membawa amplop cakupan jujur.
     const forceMentionTool = isGroup && detectMentionQuestion(input.instruction)
 
-    const runWithModel = async (targetModelId: string, useFallbackProvider = false, allowRetry = true) => {
+    const runWithModel = async (
+      targetModelId: string,
+      useFallbackProvider = false,
+      allowRetry = true,
+      extraMessages: readonly ModelMessage[] = [],
+    ) => {
       const activeProvider = useFallbackProvider ? fallbackProvider : provider
       const scratchpad = new TurnScratchpad()
       try {
         const result = streamText({
           model: activeProvider(targetModelId),
           system: systemPrompt,
-          messages,
+          messages: [...messages, ...extraMessages],
           maxOutputTokens: 3_000,
           tools: cappedAgentTools,
           ...(forceMentionTool ? { toolChoice: { type: 'tool', toolName: 'who_mentioned' } } : {}),
@@ -3191,6 +3289,28 @@ export class AllysseaAgentService implements Service {
       }
     }
 
+    // Anti-menyerah-diam-diam: teks kosong (atau hanya baris RENCANA)
+    // setelah tool BERHASIL bukan jawaban — coba sekali lagi dengan
+    // hasil tool di konteks; bila tetap kosong, pesan status jujur
+    // (di bawah) yang menyebut apa yang sudah diperiksa.
+    if (!stripTurnScratchpad(text).trim() && toolResultLog.some((r) => r.ok)) {
+      this.logger?.warn(
+        { tools: toolResultLog.filter((r) => r.ok).map((r) => r.tool) },
+        'Agent returned empty text after successful tools; retrying once with tool results in context',
+      )
+      try {
+        const retryOut = await runWithModel(usedModelId, usedModelId === this.fallbackModelId, false, [
+          { role: 'user', content: buildToolRecapUserMessage(toolResultLog) },
+        ])
+        ;({ text, steps, usage } = retryOut)
+      } catch (retryErr) {
+        // Kuota habis tetap dilempar supaya pemanggil menjawab jujur
+        // soal kuota; kegagalan lain jatuh ke pesan status jujur.
+        if (isRateLimitError(retryErr)) throw retryErr
+        this.logger?.warn({ err: retryErr }, 'Agent empty-output retry failed; falling back to honest status reply')
+      }
+    }
+
     const latencyMs = Date.now() - startedAt
     const telemetry: AgentTelemetryRecord = {
       at: new Date().toISOString(),
@@ -3228,7 +3348,16 @@ export class AllysseaAgentService implements Service {
 
     // Fase 3: rencana `RENCANA:` adalah catatan internal turn — jangan
     // sampai terkirim ke user bila model menuliskannya sebagai teks.
-    let finalText = stripTurnScratchpad(text).trim() || 'Ada yang bisa aku bantu cek lagi?'
+    // Teks kosong setelah semua upaya (termasuk retry) TIDAK PERNAH
+    // jadi kalimat kaleng generik — kirim status jujur dari hasil tool.
+    let finalText = stripTurnScratchpad(text).trim()
+    if (!finalText) {
+      finalText = buildHonestEmptyReply(toolResultLog)
+      this.logger?.warn(
+        { tools: toolResultLog.map((r) => r.tool) },
+        'Agent turn ended with empty text; sending honest status reply instead of canned fallback',
+      )
+    }
     // T3: bila model menulis token buram `@tagN` atau `@Nama` (bukan
     // `@<nomor>`), tulis ulang menjadi token nomor hasil resolve supaya
     // ping tetap terkirim.
