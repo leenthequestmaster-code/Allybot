@@ -341,13 +341,24 @@ export const remoteOpsPlugin: Plugin = {
         }
 
         if (subcommand === 'bulk') {
-          const raw = commandContext.args.slice(1).join(' ')
+          // R-J2-07: mass registration needs explicit owner confirmation.
+          // Without 'confirm', this only previews — nothing is registered.
+          const confirmed = (commandContext.args[1] ?? '').toLowerCase() === 'confirm'
+          const raw = commandContext.args.slice(confirmed ? 2 : 1).join(' ')
           const matches = raw.match(/[0-9]{15,25}@g\.us/g)
           if (!matches || matches.length === 0) {
             await commandContext.reply('Usage: `!auth bulk <jid1@g.us> <jid2@g.us> ...`\n\nKirim daftar JID grup yang dipisahkan spasi atau baris baru.')
             return
           }
           const uniqueJids = Array.from(new Set(matches))
+          if (!confirmed) {
+            await commandContext.reply(
+              `*DEV // BULK REGISTER — PRATINJAU*\n\n• ${uniqueJids.length} grup akan didaftarkan:\n` +
+              uniqueJids.map((jid, idx) => `${idx + 1}. \`${jid}\``).join('\n') +
+              `\n\nJalankan \`!auth bulk confirm <jid yang sama>\` untuk mengeksekusi. Tanpa konfirmasi, tidak ada grup yang didaftarkan.`,
+            )
+            return
+          }
           let addedCount = 0
           for (const jid of uniqueJids) {
             gatekeeper.registerGroup(jid, 'Official Community Group', commandContext.message.senderJid ?? 'owner')
@@ -363,7 +374,11 @@ export const remoteOpsPlugin: Plugin = {
             await commandContext.reply('Adapter WhatsApp belum mendukung listParticipatingGroups.')
             return
           }
-          const excludeTerms = commandContext.args.slice(1).map((s) => s.toLowerCase().trim()).filter(Boolean)
+          // R-J2-06: enrolling every participating group at once needs explicit
+          // owner confirmation. Without 'confirm', this only previews — nothing
+          // is registered.
+          const confirmed = (commandContext.args[1] ?? '').toLowerCase() === 'confirm'
+          const excludeTerms = commandContext.args.slice(confirmed ? 2 : 1).map((s) => s.toLowerCase().trim()).filter(Boolean)
           const filters = excludeTerms.length > 0 ? excludeTerms : ['s.e.n.t.r.y', 'sentry', 'unnamed', 'althara', 'garden of memories', 'star paradise', 'paradise']
 
           try {
@@ -377,9 +392,28 @@ export const remoteOpsPlugin: Plugin = {
               if (isExcluded) {
                 skipped.push({ jid: g.jid, name: g.subject, reason: 'Match exclusion filter' })
               } else {
-                gatekeeper.registerGroup(g.jid, g.subject || 'Official Community Group', commandContext.message.senderJid ?? 'owner')
                 enrolled.push({ jid: g.jid, name: g.subject })
               }
+            }
+
+            if (!confirmed) {
+              const lines = [
+                '*DEV // AUTO-ENROLLMENT GRUP — PRATINJAU*',
+                '',
+                `• Akan didaftarkan: ${enrolled.length} grup`,
+                ...enrolled.map((e, idx) => `${idx + 1}. *${e.name}* (\`${e.jid}\`)`),
+                '',
+                `• Dilewati (Exclusion): ${skipped.length} grup`,
+                ...skipped.map((s) => `- ~${s.name}~ (\`${s.jid}\`)`),
+                '',
+                '_Jalankan `!auth enrollall confirm` untuk mengeksekusi. Tanpa konfirmasi, tidak ada grup yang didaftarkan._',
+              ]
+              await commandContext.reply(lines.join('\n'))
+              return
+            }
+
+            for (const e of enrolled) {
+              gatekeeper.registerGroup(e.jid, e.name || 'Official Community Group', commandContext.message.senderJid ?? 'owner')
             }
 
             const lines = [
@@ -422,13 +456,24 @@ export const remoteOpsPlugin: Plugin = {
           await commandContext.reply('GatekeeperService tidak aktif.')
           return
         }
-        const raw = commandContext.args.join(' ')
+        // R-J2-07: same confirmation rule as !auth bulk — preview without
+        // 'confirm', register only with it.
+        const confirmed = (commandContext.args[0] ?? '').toLowerCase() === 'confirm'
+        const raw = commandContext.args.slice(confirmed ? 1 : 0).join(' ')
         const matches = raw.match(/[0-9]{15,25}@g\.us/g)
         if (!matches || matches.length === 0) {
           await commandContext.reply('Usage: `!addjidbulk <jid1@g.us> <jid2@g.us> ...`')
           return
         }
         const uniqueJids = Array.from(new Set(matches))
+        if (!confirmed) {
+          await commandContext.reply(
+            `*DEV // ADDJIDBULK — PRATINJAU*\n\n• ${uniqueJids.length} grup akan didaftarkan:\n` +
+            uniqueJids.map((jid, idx) => `${idx + 1}. \`${jid}\``).join('\n') +
+            `\n\nJalankan \`!addjidbulk confirm <jid yang sama>\` untuk mengeksekusi. Tanpa konfirmasi, tidak ada grup yang didaftarkan.`,
+          )
+          return
+        }
         for (const jid of uniqueJids) {
           gatekeeper.registerGroup(jid, 'Official Community Group', commandContext.message.senderJid ?? 'owner')
         }

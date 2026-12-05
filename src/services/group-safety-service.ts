@@ -287,7 +287,7 @@ export class GroupSafetyService implements Service {
     })
   }
 
-  issueWarning(groupJid: string, targetJid: string, issuedBy: string, reason: string, now = this.clock()): WarningRecord {
+  issueWarning(groupJid: string, targetJid: string, issuedBy: string, reason: string, now = this.clock(), options: { skipAutoEnforce?: boolean } = {}): WarningRecord {
     validateGroupJid(groupJid)
     validateJid(targetJid, 'warning target')
     validateJid(issuedBy, 'warning issuer')
@@ -305,7 +305,7 @@ export class GroupSafetyService implements Service {
       return this.getWarning(id, now) as WarningRecord
     })
     this.auditBestEffort('group.safety.warning.issued', issuedBy, targetJid, 'changed', { warningId: id })
-    if (this.autoEnforceWarnings && this.whatsapp && issuedBy !== '__plugin_manual_warn__') {
+    if (this.autoEnforceWarnings && this.whatsapp && !options.skipAutoEnforce && issuedBy !== '__plugin_manual_warn__') {
       const limit = this.resolveWarnLimit(groupJid)
       const activeCount = this.countActiveWarnings(groupJid, targetJid, now)
       if (activeCount >= limit) {
