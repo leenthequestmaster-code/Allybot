@@ -28,6 +28,10 @@ import { generateImageWithAi } from '../../services/image-generation-service.js'
 import { isSameJid } from '../../permissions.js'
 import { classifyAiError, describeAiError, formatRateLimitWait } from '../../services/rate-limit-gate.js'
 import { isGroupJid } from '../validation.js'
+import {
+  AGENT_DISPATCH_EXCLUDED_CATEGORIES,
+  AGENT_DISPATCH_EXCLUDED_COMMANDS,
+} from '../agent-dispatch-policy.js'
 import { GroupConfigurationService } from '../../services/group-configuration-service.js'
 import { AiMemoryService } from '../../services/ai-memory-service.js'
 import { AllybotMemoryService } from '../../services/allybot-memory-service.js'
@@ -97,36 +101,12 @@ export function cleanTextForSpeech(text: string): string {
  * Economy mutation and sensitive commands that MUST be typed manually with a prefix
  * (e.g. `!pay`, `!bank`, `!taxbayar`) to prevent accidental transfers via natural language.
  */
-export const LOCKED_MANUAL_ONLY_COMMANDS = new Set([
-  'pay',
-  'transfer',
-  'tf',
-  'bank',
-  'deposit',
-  'depo',
-  'withdraw',
-  'tarik',
-  'upgrade',
-  'tax',
-  'pajak',
-  'taxbayar',
-  'paytax',
-  'claim',
-  'klaim',
-  'menfess',
-  'confess',
-  'menfessquit',
-  'stopmenfess',
-  'suggest',
-  'saran',
-  'report',
-  'lapor',
-  'ai',
-  'ally',
-  'tanya',
-])
+// Daftar manual-only: single source of truth di
+// `src/framework/agent-dispatch-policy.ts` (Fase 3 Wave 1 A-H1 / RC-1).
+// Nama ini dipertahankan sebagai alias untuk kompatibilitas.
+export const LOCKED_MANUAL_ONLY_COMMANDS = AGENT_DISPATCH_EXCLUDED_COMMANDS
 
-const PRIVILEGED_CATEGORIES = new Set(['moderation', 'admin', 'admin-tools', 'admintools', 'governance', 'developer', 'owner'])
+const PRIVILEGED_CATEGORIES = AGENT_DISPATCH_EXCLUDED_CATEGORIES
 
 function usage(context: CommandContext): string {
   return [
