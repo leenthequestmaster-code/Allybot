@@ -273,10 +273,32 @@ export type CommandMiddleware = (
   next: () => Promise<void>,
 ) => Promise<void>
 
+// Hasil nyata satu dispatch (A-M4, Fase 3 Wave 1). Sebelumnya `dispatch`
+// mengembalikan `boolean` yang bernilai `true` di hampir semua jalur gagal
+// (handler throw, penolakan permission/scope/kebijakan) sehingga pemanggil
+// — terutama `dispatch_bot_tool` — melaporkan sukses palsu ke model.
+// - 'ok': handler (atau balasan help) selesai tanpa throw.
+// - 'denied': command dikenali tapi ditolak gerbang kebijakan (scope,
+//   permission, validasi, cooldown, rate-limit, context policy, OOC gate).
+// - 'failed': handler/middleware throw (fallback reply sudah dicoba).
+// - 'not-found': token command tidak terdaftar.
+// - 'ignored': pesan bukan pemanggilan command yang bisa di-dispatch
+//   (fromMe, tanpa prefix/teks, freshness kedaluwarsa).
+// `dispatchId` mengorelasikan hasil ini dengan event `command.before` /
+// `command.executed` / `command.failed` dari dispatch yang sama.
+export type CommandDispatchStatus = 'ok' | 'denied' | 'failed' | 'not-found' | 'ignored'
+
+export interface CommandDispatchResult {
+  readonly status: CommandDispatchStatus
+  readonly command?: string
+  readonly reason?: string
+  readonly dispatchId: string
+}
+
 export interface CommandRegistryLike {
   register(command: CommandDefinition): () => void
   get(nameOrAlias: string): CommandDefinition | undefined
-  dispatch(message: CoreMessage): Promise<boolean>
+  dispatch(message: CoreMessage): Promise<CommandDispatchResult>
   list(): readonly CommandDefinition[]
 }
 
@@ -284,9 +306,9 @@ export interface EventMap {
   'connection.changed': CoreConnectionState
   'message.received': CoreMessage
   'group.participants.changed': CoreGroupParticipantUpdate
-  'command.before': { command: string; context: CommandContext }
-  'command.executed': { command: string; context: CommandContext }
-  'command.failed': { command: string; context: CommandContext; error: unknown }
+  'command.before': { command: string; context: CommandContext; dispatchId: string }
+  'command.executed': { command: string; context: CommandContext; dispatchId: string }
+  'command.failed': { command: string; context: CommandContext; error: unknown; dispatchId: string }
   'plugin.loaded': { name: string }
   'plugin.failed': { name: string; error: unknown }
   'framework.error': { source: string; error: unknown }
