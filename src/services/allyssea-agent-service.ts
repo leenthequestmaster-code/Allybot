@@ -15,6 +15,12 @@ import type {
   WhatsAppPort,
 } from '../framework/contracts.js'
 import { isGroupJid } from '../framework/validation.js'
+import {
+  AGENT_DISPATCH_BLOCKED_COMMANDS,
+  getAgentDispatchDenialReason,
+  isBotRoomMediaCommand,
+  isDispatchableByAgent,
+} from '../framework/agent-dispatch-policy.js'
 import { isSameJid } from '../permissions.js'
 import { buildNowWibHeader, buildPersonaSystemPrompt, CHLONA_CANONICAL_SAFETY_BLOCK, DEFAULT_CHLONA_PERSONA, type PersonaProfile } from './ai-persona-engine.js'
 import { describeAiError, isRateLimitError, noteRateLimit, parseRateLimitResetMs, RateLimitError, rateLimitWaitMs, sleep, waitForRateLimitGate } from './rate-limit-gate.js'
@@ -312,15 +318,10 @@ export function isSenderGroupAdmin(
   )
 }
 
-const BLOCKED_COMMANDS_IN_AGENT = new Set([
-  'pay', 'transfer', 'tf', 'bank', 'deposit', 'depo', 'withdraw', 'tarik',
-  'upgrade', 'tax', 'pajak', 'taxbayar', 'paytax', 'claim', 'klaim',
-  'kick', 'ban', 'unban', 'mute', 'unmute', 'warn', 'unwarn', 'clearwarn',
-  'setgroup', 'setsafety', 'modaction', 'groupmode', 'vps', 'restart', 'auth',
-  'shadowban', 'silence', 'broadcast', 'remoteleave', 'say', 'addjid', 'deljid',
-  'ai', 'chlona', 'ally', 'tanya',
-  'diag', 'health', // diagnostik internal (daftar service/node/uptime) — bukan untuk AI
-])
+// Daftar guardrail dispatch agent pindah ke
+// `src/framework/agent-dispatch-policy.ts` (single source of truth,
+// Fase 3 Wave 1 A-H1) — diimpor di atas sebagai
+// AGENT_DISPATCH_BLOCKED_COMMANDS.
 
 // Grup internal / Pillar / Staf / Report Box yang DILARANG keras diakses lintas-grup
 export const RESTRICTED_INTERNAL_GROUP_JIDS = new Set([
@@ -812,26 +813,12 @@ export function resolveWhoMentionedTarget(input: WhoMentionedTargetInput): WhoMe
   }
 }
 
-const BOT_ROOM_MEDIA_COMMANDS = new Set([
-  's', 'sticker', 'toimg', 'brat', 'brats', 'qc', 'iqc', 'iqcs', 'smeme',
-  'removebg', 'hd', 'img', 'img2text', 'ocr', 'play', 'spotify', 'lirik',
-  'dl', 'ig', 'fb', 'x', 'tw', 'threads', 'th', 'sc', 'yts', 'tts', 'translate',
-])
-// Command yang WAJIB diketik manual user (tidak boleh di-dispatch AI maupun di-RUN_CMD).
-// Mirror dari LOCKED_MANUAL_ONLY_COMMANDS di src/framework/plugins/ai.ts — bila daftar
-// di sana berubah, samakan di sini. Sengaja diduplikasi, bukan diimpor, untuk menghindari
-// circular import (ai.ts mengimpor service ini). Model lite (gpt-6-luna) tidak
-// menggeneralisasi dari contoh, jadi daftar eksplisit ini wajib ada.
-const AGENT_DISPATCH_EXCLUDED_COMMANDS = new Set([
-  'pay', 'transfer', 'tf', 'bank', 'deposit', 'depo', 'withdraw', 'tarik',
-  'upgrade', 'tax', 'pajak', 'taxbayar', 'paytax', 'claim', 'klaim',
-  'menfess', 'confess', 'menfessquit', 'stopmenfess', 'suggest', 'saran',
-  'report', 'lapor', 'ai', 'ally', 'tanya',
-])
-
-const AGENT_DISPATCH_EXCLUDED_CATEGORIES = new Set([
-  'moderation', 'admin', 'admin-tools', 'admintools', 'governance', 'developer', 'owner',
-])
+// Daftar guardrail dispatch agent (BOT_ROOM_MEDIA_COMMANDS,
+// AGENT_DISPATCH_EXCLUDED_COMMANDS, AGENT_DISPATCH_EXCLUDED_CATEGORIES)
+// pindah ke `src/framework/agent-dispatch-policy.ts` (single source of
+// truth, Fase 3 Wave 1 A-H1). Daftar lama sengaja diduplikasi untuk
+// menghindari circular import; modul baru hanya bergantung pada tipe
+// `contracts.js`, jadi duplikasi itu tidak lagi diperlukan.
 
 // Katalog command publik yang BISA dipanggil agent lewat dispatch_bot_tool.
 // Dibangun DINAMIS dari command registry tiap turn supaya tidak basi; format padat
@@ -972,21 +959,7 @@ export function buildDispatchCatalog(commands: CommandRegistryLike): string {
   for (const group of CATALOG_GROUP_ORDER) grouped.set(group, [])
   commands
     .list()
-    .filter((cmd) => {
-      if (!cmd || cmd.hidden || cmd.permission || cmd.scope === 'internal') return false
-      if (AGENT_DISPATCH_EXCLUDED_CATEGORIES.has((cmd.category ?? '').trim().toLowerCase())) return false
-      const name = cmd.name.toLowerCase()
-      if (BLOCKED_COMMANDS_IN_AGENT.has(name) || AGENT_DISPATCH_EXCLUDED_COMMANDS.has(name)) return false
-      if (
-        (cmd.aliases ?? []).some(
-          (a) =>
-            BLOCKED_COMMANDS_IN_AGENT.has(a.toLowerCase()) ||
-            AGENT_DISPATCH_EXCLUDED_COMMANDS.has(a.toLowerCase()),
-        )
-      )
-        return false
-      return true
-    })
+    .filter((cmd) => cmd && isDispatchableByAgent(cmd))
     .slice(0, 60)
     .forEach((cmd) => {
       const group = catalogGroupFor(cmd)
@@ -3528,18 +3501,34 @@ export class AllysseaAgentService implements Service {
         execute: async ({ commandName, argsText }) => {
           const cleanCmd = commandName.trim().toLowerCase()
           toolsCalled.push(`dispatch:${cleanCmd}`)
-          if (BLOCKED_COMMANDS_IN_AGENT.has(cleanCmd)) {
+          if (AGENT_DISPATCH_BLOCKED_COMMANDS.has(cleanCmd)) {
             return { ok: false, error: `Command ${cleanCmd} dilarang dieksekusi oleh AI demi keamanan.` }
-          }
-          if (!isFullBotRoom && BOT_ROOM_MEDIA_COMMANDS.has(cleanCmd)) {
-            return { ok: false, error: 'Command media/musik/download tidak diizinkan di grup OOC. Arahkan member ke Voice & Bot Room.' }
-          }
-          if (mediaToolDispatches >= 2) {
-            return { ok: false, error: 'Batas maksimal 2 aksi media per permintaan sudah tercapai.' }
           }
           const cmd = input.commands.get(cleanCmd)
           if (!cmd || cmd.hidden || cmd.permission || cmd.scope === 'internal') {
             return { ok: false, error: `Command ${cleanCmd} tidak tersedia untuk publik.` }
+          }
+          // A-H1: tegakkan exclusion SETELAH resolve (nama kanonik + alias).
+          // Cek nama-mentah di atas saja tidak cukup: alias seperti `fess`,
+          // `menfes`, `endmenfess`, `stopmf` atau `tendang` lolos bila hanya
+          // string input yang diperiksa.
+          const denial = getAgentDispatchDenialReason(cmd)
+          if (denial) {
+            return {
+              ok: false,
+              error:
+                denial === 'blocked'
+                  ? `Command ${cmd.name} dilarang dieksekusi oleh AI demi keamanan.`
+                  : `Command ${cmd.name} wajib diketik manual oleh user dan tidak bisa dijalankan AI.`,
+            }
+          }
+          // R-J1-03: room gate diperiksa pada nama kanonik + alias yang
+          // sudah di-resolve (bukan string input) + daftar media diperluas.
+          if (!isFullBotRoom && isBotRoomMediaCommand(cmd)) {
+            return { ok: false, error: 'Command media/musik/download tidak diizinkan di grup OOC. Arahkan member ke Voice & Bot Room.' }
+          }
+          if (mediaToolDispatches >= 2) {
+            return { ok: false, error: 'Batas maksimal 2 aksi media per permintaan sudah tercapai.' }
           }
           mediaToolDispatches += 1
           const syntheticText = `${input.prefix}${cmd.name}${argsText.trim() ? ` ${argsText.trim()}` : ''}`
