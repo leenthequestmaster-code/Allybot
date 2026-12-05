@@ -31,7 +31,7 @@ import { isGroupJid } from '../validation.js'
 import { GroupConfigurationService } from '../../services/group-configuration-service.js'
 import { AiMemoryService } from '../../services/ai-memory-service.js'
 import { AllybotMemoryService } from '../../services/allybot-memory-service.js'
-import { AllysseaAgentService } from '../../services/allyssea-agent-service.js'
+import { AllysseaAgentService, TurnConcurrencyError, TURN_BUSY_MESSAGE } from '../../services/allyssea-agent-service.js'
 import { detectChlonaWake } from '../../services/chlona-wake-gate.js'
 import { LivingModeratorService } from '../../services/living-moderator-service.js'
 import {
@@ -154,6 +154,9 @@ function pipeInput(context: CommandContext): { target: string; text: string } | 
 }
 
 export function safeFailureMessage(error: unknown): string {
+  // A-H4/G2: semaphore penuh — tolak jujur (bukan antrean). Pesan dibuat
+  // lokal, tanpa angka internal.
+  if (error instanceof TurnConcurrencyError) return TURN_BUSY_MESSAGE
   if (error instanceof AiHandlerError) {
     // Anti-bocor: JANGAN kembalikan error.message mentah — pesan invalid_input
     // dari transport bisa memuat detail internal (mis. batas konteks/token).

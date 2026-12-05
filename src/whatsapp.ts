@@ -399,7 +399,6 @@ export class SendGate {
 
 export class WhatsAppConnection implements WhatsAppPort, NativeQuickReplyTransport {
   socket: WASocket | undefined = undefined
-  lastSentMessageId?: string = undefined
   /** T7: dipanggil setiap kali sebuah LID berhasil dipetakan ke nomor telepon. */
   onIdentityResolved?: (lidJid: string, phoneJid: string) => void
   private reconnectTimer: NodeJS.Timeout | undefined
@@ -574,8 +573,7 @@ export class WhatsAppConnection implements WhatsAppPort, NativeQuickReplyTranspo
           linkPreview: null,
         }
       : { text: normalizedText, linkPreview: null }
-    const result = await withTimeout(socket.sendMessage(remoteJid, content), 20_000, 'framework text response')
-    this.lastSentMessageId = result?.key?.id ?? undefined
+    await withTimeout(socket.sendMessage(remoteJid, content), 20_000, 'framework text response')
   }
 
   async groupLeave(groupJid: string): Promise<void> {
@@ -823,8 +821,7 @@ export class WhatsAppConnection implements WhatsAppPort, NativeQuickReplyTranspo
         default:
           throw new Error('Unsupported media kind')
       }
-      const result = await withTimeout(socket.sendMessage(remoteJid, content), 120_000, 'framework media response')
-      this.lastSentMessageId = result?.key?.id ?? undefined
+      await withTimeout(socket.sendMessage(remoteJid, content), 120_000, 'framework media response')
     } finally {
       releaseMediaSlot()
     }
@@ -880,12 +877,11 @@ export class WhatsAppConnection implements WhatsAppPort, NativeQuickReplyTranspo
         messageContextInfo: { messageSecret: generateMessageSecret() },
       })
 
-      const msgId = await withTimeout(
+      await withTimeout(
         socket.relayMessage(remoteJid, relayPayload as proto.IMessage, {}),
         120_000,
         'framework sound sticker response',
       )
-      this.lastSentMessageId = typeof msgId === 'string' ? msgId : undefined
     } finally {
       releaseMediaSlot()
     }
@@ -910,12 +906,11 @@ export class WhatsAppConnection implements WhatsAppPort, NativeQuickReplyTranspo
         payload,
         socket.waUploadToServer as never,
       )
-      const msgId = await withTimeout(
+      await withTimeout(
         socket.relayMessage(remoteJid, { stickerPackMessage } as proto.IMessage, {}),
         120_000,
         'framework sticker pack response',
       )
-      this.lastSentMessageId = typeof msgId === 'string' ? msgId : undefined
     } finally {
       releaseMediaSlot()
     }
@@ -1040,8 +1035,7 @@ export class WhatsAppConnection implements WhatsAppPort, NativeQuickReplyTranspo
               ...(payload.mentions && payload.mentions.length > 0 ? { mentions: [...payload.mentions] } : {}),
               albumParentKey: parentResult.key,
             }
-        const childResult = await withTimeout(socket.sendMessage(remoteJid, content), 120_000, 'framework album item response')
-        this.lastSentMessageId = childResult?.key?.id ?? this.lastSentMessageId
+        await withTimeout(socket.sendMessage(remoteJid, content), 120_000, 'framework album item response')
       } finally {
         releaseMediaSlot()
       }

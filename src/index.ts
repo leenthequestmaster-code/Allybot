@@ -67,7 +67,6 @@ import { SandboxComputeService } from './services/sandbox-compute-service.js'
 import { AllysseaAgentService } from './services/allyssea-agent-service.js'
 import { LivingModeratorService } from './services/living-moderator-service.js'
 import { SleepConsolidationService } from './services/sleep-consolidation-service.js'
-import { AegisQueueService } from './services/aegis-queue/index.js'
 import { ReminderService } from './services/reminder-service.js'
 import { reminderPlugin } from './framework/plugins/reminder.js'
 import { certificatePlugin } from './framework/plugins/certificate.js'
@@ -157,7 +156,6 @@ async function main(): Promise<void> {
       logger,
     }),
   )
-  framework.registerService(new AegisQueueService(whatsapp, logger, { redis }))
   framework.registerService(new ReminderService(config.DATABASE_PATH, whatsapp, logger))
   const groupSafetyService = new GroupSafetyService(config.DATABASE_PATH, logger, {
     whatsapp,
