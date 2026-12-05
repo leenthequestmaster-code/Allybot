@@ -144,6 +144,50 @@ export function createModerationSuitePlugin(whatsapp: WhatsAppPort): Plugin {
     name: 'moderation-suite',
     version: '0.1.0',
     load(context) {
+      // 0. Register Mute Gate: a muted member must not reach commands or AI.
+      // application.ts evaluates message gates BEFORE the parallel
+      // Promise.all of message.received listeners + command dispatch, so
+      // rejecting here blocks !menu and every other command, the AI
+      // mention listener and all other listeners at once. The legacy mute
+      // listener below is kept as defense in depth.
+      // No owner/admin exemption, mirroring the legacy listener.
+      // Group scope only; DMs are unaffected. Fail-open on service/DB
+      // errors: a moderation lookup failure must not silence the group.
+      context.messageGates.register('mute-gate', async (message: CoreMessage) => {
+        const group = message.remoteJid
+        if (!isGroupJid(group) || message.fromMe || !message.senderJid) return { allowed: true }
+        let suite: GroupModerationSuiteService
+        try {
+          suite = getSuiteService(context.services)
+        } catch {
+          return { allowed: true }
+        }
+        let muted = false
+        try {
+          muted = suite.isMuted(group, message.senderJid)
+        } catch {
+          return { allowed: true }
+        }
+        if (!muted) return { allowed: true }
+        // Best-effort delete: !mute promises every muted message is
+        // deleted automatically. Without this the muted message would
+        // stay visible in the group even though the bot no longer
+        // answers it.
+        if (whatsapp.deleteMessage) {
+          try {
+            await whatsapp.deleteMessage(group, {
+              id: message.id,
+              remoteJid: group,
+              participant: message.senderJid,
+              fromMe: false,
+            })
+          } catch (err) {
+            context.logger.warn({ err, groupJid: group }, 'mute gate: failed to delete muted message')
+          }
+        }
+        return { allowed: false, reason: 'muted' }
+      })
+
       // 1. /kick @user
       context.commands.register({
         name: 'kick',
