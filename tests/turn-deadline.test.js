@@ -1,4 +1,6 @@
-// A-H4 (Fase 3 Wave 1): deadline total turn 90 detik (provisional, G8) +
+// A-H4 (Fase 3 Wave 1): deadline total turn 300 detik (dinaikkan owner
+// 2026-12-05 ~17:10 WIB untuk longtext 16k token/step, PR #29 —
+// menggantikan provisional G8 90 dtk) +
 // semaphore global (G2/G7) — kriteria penerimaan rencana §8.1.
 //
 // - Deadline ditegakkan (fake-timer via turnDeadlineMs kecil + stub model
@@ -95,8 +97,8 @@ function makeTurnInput(id = 'm-test-1') {
   }
 }
 
-test('A-H4: konstanta deadline 90 dtk (provisional G8) + cap semaphore 8', () => {
-  assert.equal(TURN_DEADLINE_MS, 90_000)
+test('A-H4: konstanta deadline 300 dtk (longtext, PR #29) + cap semaphore 8', () => {
+  assert.equal(TURN_DEADLINE_MS, 300_000)
   assert.equal(MAX_CONCURRENT_TURNS, 8)
 })
 
