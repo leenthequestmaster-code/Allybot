@@ -1062,21 +1062,11 @@ export function createModerationSuitePlugin(whatsapp: WhatsAppPort): Plugin {
 
           if (triggerRaidLock) {
             try {
-              if (whatsapp.groupSettingUpdate) {
-                await whatsapp.groupSettingUpdate(event.groupJid, 'announcement')
-              }
-              if (whatsapp.groupRevokeInvite) {
-                await whatsapp.groupRevokeInvite(event.groupJid)
-                suite.invalidateGroupInviteLink(event.groupJid)
-              }
-              if (whatsapp.groupParticipantsUpdate && event.participantJids.length > 0) {
-                const raiderJids = event.participantJids
-                  .map((j) => jidNormalizedUser(j))
-                  .filter(Boolean)
-                if (raiderJids.length > 0) {
-                  await whatsapp.groupParticipantsUpdate(event.groupJid, raiderJids, 'remove')
-                }
-              }
+              // R-J2-03: a join burst is only a watch signal now. Joiners are NOT
+              // mass-kicked, the group is NOT locked, and the invite link is NOT
+              // reset. Only already-suspicious joiners are removed, by the
+              // blacklist auto-kick above; the burst joiners stay under the 24h
+              // newcomer quarantine (recordGroupJoins) for admin review.
               let adminMentions: string[] = []
               try {
                 const meta = await whatsapp.getGroupMetadata(event.groupJid)
@@ -1087,11 +1077,11 @@ export function createModerationSuitePlugin(whatsapp: WhatsAppPort): Plugin {
 
               await whatsapp.sendText(
                 event.groupJid,
-                `🚨 [EMERGENCY RAID ALERT] Terdeteksi ${recentJoins} akun masuk serentak dalam 10 detik!\n🔒 Grup otomatis dikunci ke mode pengumuman.\n🔥 Link undangan telah di-reset & akun penyerang telah ditendang.`,
+                `🚨 [RAID WATCH] Terdeteksi ${recentJoins} akun masuk serentak dalam 10 detik.\nTidak ada yang ditendang otomatis, grup tidak dikunci, dan link undangan tidak direset — pendatang baru masuk karantina 24 jam (link langsung ditindak) dan menunggu peninjauan admin.`,
                 { mentions: adminMentions },
               )
             } catch (err) {
-              context.logger.error({ err, groupJid: event.groupJid }, 'failed to execute anti-raid lockdown')
+              context.logger.error({ err, groupJid: event.groupJid }, 'failed to send anti-raid watch notice')
             }
           }
         }
