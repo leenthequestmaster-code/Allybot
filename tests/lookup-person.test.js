@@ -39,10 +39,10 @@ test('D4 T2/T4: alias + jabatan masuk lewat tool yang sama', () => {
   noJidLeak(artificer)
 })
 
-test('D4 T3: lookup_person("CST") -> 7 orang + catatan piket', () => {
+test('D4 T3: lookup_person("CST") -> 9 orang + catatan piket', () => {
   const res = buildLookupPersonResult('CST', 'Guide')
   assert.equal(res.kind, 'role')
-  assert.equal(res.people.length, 7)
+  assert.equal(res.people.length, 9)
   assert.match(res.note ?? '', /jadwal piket belum dipasang/i)
   noJidLeak(res)
 })
@@ -70,10 +70,33 @@ test('D4 T7: "Alicia" -> Aliciaa; tak dikenal -> "tidak ditemukan" + saran', () 
   noJidLeak(miss)
 })
 
+test('D4 T8 (2026-12-05): lookup_person("Kaze")/"Hao" -> Hao person; "Aratta" -> alias Raka + 2 peran', () => {
+  const kaze = buildLookupPersonResult('Kaze')
+  assert.equal(kaze.found, true)
+  assert.equal(kaze.kind, 'person')
+  assert.equal(kaze.primaryName, 'Hao')
+  assert.ok(kaze.aliases.includes('Kaze'))
+  assert.ok(kaze.roles.includes('Community Support Team'))
+  const hao = buildLookupPersonResult('Hao', 'Guide')
+  assert.equal(hao.kind, 'person')
+  assert.equal(hao.primaryName, 'Hao')
+  // Raka terdata sebagai alias Aratta (2 peran). CATATAN: lookup
+  // langsung 'Raka' saat ini tertelan substring jabatan 'Archon of
+  // Sarakan' — bug resolver, didokumentasi + di-skip di
+  // staff-directory.test.js; perbaikan di pekerjaan tagging berikut.
+  const aratta = buildLookupPersonResult('Aratta')
+  assert.equal(aratta.primaryName, 'Aratta')
+  assert.ok(aratta.aliases.includes('Raka'))
+  assert.deepEqual([...aratta.roles].sort(), ['Community Support Team', 'Director of Blacksmith'])
+  noJidLeak(kaze)
+  noJidLeak(hao)
+  noJidLeak(aratta)
+})
+
 test('D4 T10: grep semua hasil tool — 0 JID/nomor lengkap', () => {
   const queries = [
     'Konami', 'Izuna', 'CST', 'Head of Artificer', 'Papa', 'mom', 'Alaric',
-    'Alicia', 'Vallen', 'Kaiser', 'Charlie', 'Liv', 'Hao', '0927', '0000',
+    'Alicia', 'Vallen', 'Kaiser', 'Charlie', 'Liv', 'Hao', 'Kaze', 'Raka', '0927', '0000',
     'Zzzzz', 'saito', 'Kanna', 'Liora', 'Director of Bank',
   ]
   for (const q of queries) {

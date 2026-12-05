@@ -15,11 +15,14 @@
 //   src/data/staff-directory.public.json
 //   src/data/member-nicknames.public.json
 //
-// Aturan isi (keputusan Vallen 2026-12-04):
-// - Staff: 37 orang (Lorem dihapus, Bank lowong = tanpa baris orang).
+// Aturan isi (keputusan Vallen 2026-12-04; update 2026-12-05):
+// - Staff: 38 orang (Hao masuk CST 2026-12-05; Lorem dihapus,
+//   Bank lowong = tanpa baris orang).
 // - Guide: HANYA confidence tinggi (8 orang). Sedang/rendah BELUM
 //   dikonfirmasi Vallen — jangan masuk.
-// - Pillar: HANYA klasifikasi publikasi_aman (11 orang).
+// - Pillar: HANYA klasifikasi publikasi_aman (11 baris SUMBER).
+//   Output Pillar 10 entri: Hao (8899) dikecualikan — lihat
+//   REDUNDANT_NICKNAME_DIGITS di bawah.
 // - Digit 4 angka harus unik per orang; bila tabrakan, script gagal.
 import { readFileSync, writeFileSync, mkdirSync } from 'node:fs'
 import { dirname, resolve } from 'node:path'
@@ -32,7 +35,23 @@ const NICK_OUT = resolve(ROOT, 'src', 'data', 'member-nicknames.public.json')
 // Istilah sapaan kontekstual peran keluarga RP — BUKAN nama orang.
 // Ditegakkan di kode (staff-directory-service), bukan hanya di prompt.
 const CONTEXT_ONLY_TERMS = ['papa', 'mama', 'mom']
-const DATA_AS_OF = '2026-12-04'
+const DATA_AS_OF = '2026-12-05'
+
+// Entri nickname yang sepenuhnya redundan dengan direktori staff —
+// nama panggilan == nama utama staff, orang yang sama — TIDAK
+// diterbitkan sebagai nickname terpisah. Saat ini hanya Hao (8899,
+// Pillar): masuk staff 2026-12-05 sebagai CST (nama utama Hao,
+// alias Kaze), jadi entri nickname Pillar-nya dihapus dari output
+// (SUMBER Pillar tetap 11 baris publikasi_aman; output 10 entri).
+//
+// Ini pengecualian EKSPLISIT, bukan aturan umum — JANGAN jadikan
+// pengecualian blanket atas semua digit staff: 15 dari 19 entri
+// nickname adalah digit staff BY DESIGN (bentuk nama per grup,
+// mis. Oky vs Kiwi, Lio vs Liora, raru vs Kurenai Reiru).
+// Blanket akan memangkas file ke ~7 entri dan merusak kontrak
+// 8 Guide + 11 Pillar. Hanya digit yang terdaftar di sini yang
+// dikecualikan, dan hanya bila nicknamenya == nama utama staff.
+const REDUNDANT_NICKNAME_DIGITS = new Set(['8899'])
 
 function parseArgs(argv) {
   const out = {}
@@ -130,8 +149,8 @@ function buildStaff(rows) {
       source: (r.bukti_singkat ?? '').includes('TERKONFIRMASI Vallen') ? 'Vallen' : 'bagan',
     })
   }
-  if (people.length !== 37) {
-    throw new Error(`jumlah staff ${people.length}, diharapkan 37 (Lorem dihapus, Bank lowong)`)
+  if (people.length !== 38) {
+    throw new Error(`jumlah staff ${people.length}, diharapkan 38 (Hao masuk CST 2026-12-05; Lorem dihapus, Bank lowong)`)
   }
   if (people.some((p) => p.primaryName.toLowerCase() === 'lorem')) {
     throw new Error('Lorem masih ada di direktori — harus dihapus')
@@ -142,9 +161,15 @@ function buildStaff(rows) {
   return people
 }
 
-function buildNicknames(guideRows, pillarRows) {
+function buildNicknames(guideRows, pillarRows, staffByDigits) {
   const entries = []
   const push = (digits, group, nickname, confidence, source) => {
+    // Kecualikan entri redundan penuh dengan direktori staff
+    // (lihat REDUNDANT_NICKNAME_DIGITS): nickname == nama utama.
+    if (REDUNDANT_NICKNAME_DIGITS.has(digits)) {
+      const person = staffByDigits.get(digits)
+      if (person && nickname.trim().toLowerCase() === person.primaryName.trim().toLowerCase()) return
+    }
     entries.push({ digits, group, nickname, confidence, source })
   }
   let guideCount = 0
@@ -173,17 +198,24 @@ function main() {
   const guideRows = parseCsv(readFileSync(args.guide, 'utf8'))
   const pillarRows = parseCsv(readFileSync(args.pillar, 'utf8'))
   const people = buildStaff(staffRows)
-  const nicknames = buildNicknames(guideRows, pillarRows)
+  const staffByDigits = new Map(people.map((p) => [p.digits, p]))
+  const nicknames = buildNicknames(guideRows, pillarRows, staffByDigits)
+  // Kunci output: 8 Guide + 10 Pillar = 18 entri (Hao keluar).
+  const guideOut = nicknames.filter((e) => e.group === 'Guide').length
+  const pillarOut = nicknames.filter((e) => e.group === 'Pillar').length
+  if (guideOut !== 8 || pillarOut !== 10 || nicknames.length !== 18) {
+    throw new Error(`output nickname ${guideOut} Guide + ${pillarOut} Pillar = ${nicknames.length}, diharapkan 8 + 10 = 18`)
+  }
 
   const staffDoc = {
     generatedAt: DATA_AS_OF,
-    source: 'bagan The Pillar kanon 2026-12-04 + resolusi Vallen',
+    source: 'bagan The Pillar kanon 2026-12-04 + perintah Vallen 2026-12-05 (Hao/Kaze, Aratta CST)',
     contextOnlyTerms: CONTEXT_ONLY_TERMS,
     people,
   }
   const nickDoc = {
     generatedAt: DATA_AS_OF,
-    source: 'nickname-mapping Guide (hanya confidence tinggi) + Pillar (hanya publikasi_aman)',
+    source: 'nickname-mapping Guide (hanya confidence tinggi) + Pillar (hanya publikasi_aman); Hao 8899 dikecualikan dari output (redundan dengan direktori staff)',
     entries: nicknames,
   }
   const staffText = `${JSON.stringify(staffDoc, null, 2)}\n`

@@ -1,9 +1,10 @@
 // staff-directory-service.ts — Direktori staff Allyssea + nama panggilan
 // member terkonfirmasi (integrasi direktori staff, 2026-12-04).
 //
-// Data: src/data/staff-directory.public.json (37 staff, digenerate dari
+// Data: src/data/staff-directory.public.json (38 staff, digenerate dari
 // CSV bagan kanon) + src/data/member-nicknames.public.json (8 tinggi
-// Guide + 11 publikasi_aman Pillar). TIDAK ADA JID di file data —
+// Guide + 10 Pillar publikasi_aman di output; sumber Pillar 11).
+// TIDAK ADA JID di file data —
 // hanya 4 digit akhir (publik, dari bagan) sebagai kunci.
 //
 // Resolusi JID -> orang terjadi DI SERVER (resolveGroupMembers):
@@ -146,7 +147,7 @@ const ROLE_ALIASES: Readonly<Record<string, string>> = {
   'community support team': 'Community Support Team',
 }
 
-const CST_NOTE = 'Jadwal piket belum dipasang — ini daftar seluruh CST (7 orang).'
+const CST_NOTE = 'Jadwal piket belum dipasang — ini daftar seluruh CST (9 orang).'
 
 export function normalizePersonQuery(raw: string): string {
   return raw.trim().toLowerCase().replace(/\s+/g, ' ')

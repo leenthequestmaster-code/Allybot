@@ -1,6 +1,6 @@
 {
-  "generatedAt": "2026-12-04",
-  "source": "nickname-mapping Guide (hanya confidence tinggi) + Pillar (hanya publikasi_aman)",
+  "generatedAt": "2026-12-05",
+  "source": "nickname-mapping Guide (hanya confidence tinggi) + Pillar (hanya publikasi_aman); Hao 8899 dikecualikan dari output (redundan dengan direktori staff)",
   "entries": [
     {
       "digits": "4530",
@@ -90,13 +90,6 @@
       "digits": "3813",
       "group": "Pillar",
       "nickname": "Zean",
-      "confidence": "tinggi",
-      "source": "arsip"
-    },
-    {
-      "digits": "8899",
-      "group": "Pillar",
-      "nickname": "Hao",
       "confidence": "tinggi",
       "source": "arsip"
     },
