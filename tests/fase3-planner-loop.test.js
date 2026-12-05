@@ -23,9 +23,9 @@ import {
   toolResultCharsOf,
 } from '../dist/services/allyssea-agent-service.js'
 
-test('Fase 3 loop: MAX_AGENT_STEPS 10, AGENT_TIMEOUT_MS 60.000', () => {
+test('Fase 3 loop: MAX_AGENT_STEPS 10, AGENT_TIMEOUT_MS 300.000', () => {
   assert.equal(MAX_AGENT_STEPS, 10)
-  assert.equal(AGENT_TIMEOUT_MS, 60_000)
+  assert.equal(AGENT_TIMEOUT_MS, 300_000)
   assert.equal(MAX_SAME_TOOL_ARGS_CALLS, 3)
   assert.equal(MAX_TOOL_CALLS_PER_TURN, 12)
   assert.equal(SCRATCHPAD_MAX_CHARS, 200)

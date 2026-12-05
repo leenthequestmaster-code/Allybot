@@ -56,21 +56,24 @@ import { initSqliteDatabase } from '../storage-helpers.js'
 export const AGENT_PRIMARY_MODEL = 'ag/gemini-4-hydrogen-medium'
 export const DEFAULT_DAILY_TOKEN_BUDGET = 40_000
 export const DEFAULT_ARCHIVE_TOKEN_BUDGET = 180_000
-export const AGENT_TIMEOUT_MS = 60_000
+export const AGENT_TIMEOUT_MS = 300_000
 export const MAX_AGENT_STEPS = 10
 // A-H4 (Fase 3 Wave 1, rencana §4.5 + §8.1; G2/G7/G8 diputuskan Chlona
 // atas delegasi Vallen 2026-12-05 ~14:01 WIB — BUKAN kata-kata langsung
 // Vallen):
-// - Deadline total turn 90 detik (PROVISIONAL — G8: tidak bisa dikunci
-//   tanpa data latensi; journal 7 hari hilang, Wave 0 §3.4. Kunci setelah
-//   ukur ulang ~12 Des 2026 dengan rumus max(90, p95+30), batas atas 180).
-//   90 dtk = 1,5x timeout SDK per attempt (60 dtk): attempt pertama yang
-//   sehat pasti muat, retry/fallback yang berlarut dipotong.
+// - Deadline total turn 300 detik (DINAIKKAN owner 2026-12-05 ~17:10 WIB
+//   bersamaan dengan output 16.000 token/step, PR #29 — menggantikan
+//   provisional G8 90 dtk / batas atas 180 dtk, yang diputuskan saat
+//   output cap masih 3.000 token/step. 300 dtk ~= 16.000 token pada
+//   ~55 token/detik (kecepatan dsw terukur 50-90 token/detik) + margin
+//   tool-call; kasus paling lambat (~320 dtk) masih bisa terpotong.
+//   Timeout attempt (AGENT_TIMEOUT_MS) ikut naik 60 -> 300 dtk karena
+//   satu generasi longtext adalah satu attempt.
 // - Semaphore global baru yang sederhana (G7: Aegis dihapus, bukan di-wire).
 //   Cap 8 = angka hot-pool Aegis yang lama — satu-satunya angka konkurensi
 //   global yang pernah ada di codebase. Slot ke-9+ DITOLAK JUJUR (G2),
 //   bukan antrean.
-export const TURN_DEADLINE_MS = 90_000
+export const TURN_DEADLINE_MS = 300_000
 export const MAX_CONCURRENT_TURNS = 8
 
 // A-H4: penolakan saat semaphore turn penuh (G2 — tolak jujur, bukan antre).
