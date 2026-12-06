@@ -388,7 +388,7 @@ export const utilityPlugin: Plugin = {
           '',
           '🎁 *Keuntungan Donator:*',
           '• Akses fitur aktivator Alight Motion (`!am`)',
-          '• Limit harian download & play 50x / hari (Regular: 5x)',
+          '• Limit harian download & play tanpa batas (Regular: 10x/hari)',
           '• Prioritas proses antrean downloader',
           '',
           '💳 *Cara Donasi:*',

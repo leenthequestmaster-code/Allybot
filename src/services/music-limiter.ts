@@ -79,10 +79,16 @@ export function startRolloverInterval(config: Config): NodeJS.Timeout {
 
 // ─── Quota logic ──────────────────────────────────────────────────────────────
 
-function quotaFor(tier: Tier, config: Config): number {
+// Owner-mandated daily play quotas (2026-12-06): free 10/day, premium and
+// owner unlimited. Enforced here as constants on purpose: the values in
+// data/config.json (default_quota / premium_quota) used to override the code
+// defaults, so reading them would let a stale config silently keep the old
+// limits. config.default_quota / premium_quota are retained in the schema
+// for compatibility but no longer drive the quota.
+function quotaFor(tier: Tier, _config: Config): number {
   if (tier === 'owner') return Infinity
-  if (tier === 'premium') return config.premium_quota
-  return config.default_quota
+  if (tier === 'premium') return Infinity
+  return 10
 }
 
 export function checkQuota(

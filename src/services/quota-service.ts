@@ -20,8 +20,8 @@ export interface QuotaServiceOptions {
 }
 
 const DEFAULT_LIMITS: Record<string, { free: number; donator: number }> = {
-  downloader: { free: 5, donator: 50 },
-  music: { free: 5, donator: 50 },
+  downloader: { free: 10, donator: Infinity },
+  music: { free: 10, donator: Infinity },
 }
 
 function getTodayString(tzOffsetHours = 7): string {
@@ -139,7 +139,7 @@ export class QuotaService implements Service {
 
   getLimit(tier: QuotaTier, quotaKey: string): number {
     if (tier === 'owner') return Infinity
-    const keyLimits = this.limits[quotaKey] ?? { free: 5, donator: 50 }
+    const keyLimits = this.limits[quotaKey] ?? { free: 10, donator: Infinity }
     return tier === 'donator' ? keyLimits.donator : keyLimits.free
   }
 
