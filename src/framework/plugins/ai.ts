@@ -35,7 +35,7 @@ import {
 import { GroupConfigurationService } from '../../services/group-configuration-service.js'
 import { AiMemoryService } from '../../services/ai-memory-service.js'
 import { AllybotMemoryService } from '../../services/allybot-memory-service.js'
-import { AllysseaAgentService, TurnConcurrencyError, TURN_BUSY_MESSAGE } from '../../services/allyssea-agent-service.js'
+import { AllysseaAgentService, PerChatTurnConcurrencyError, PER_CHAT_BUSY_MESSAGE, TurnConcurrencyError, TURN_BUSY_MESSAGE } from '../../services/allyssea-agent-service.js'
 import { detectChlonaWake } from '../../services/chlona-wake-gate.js'
 import { LivingModeratorService } from '../../services/living-moderator-service.js'
 import {
@@ -138,6 +138,9 @@ export function safeFailureMessage(error: unknown): string {
   // tanpa angka internal. Pesan ini dibuat lokal (bukan oleh model),
   // jadi tidak pernah melewati Refusal Shield / combo LLM.
   if (error instanceof DailyUsageLimitError) return DAILY_USAGE_LIMIT_MESSAGE
+  // Batas per-chat — cek SEBELUM error global (subclass-nya) supaya pesan
+  // per-chat yang keluar. Pesan dibuat lokal, tanpa angka internal.
+  if (error instanceof PerChatTurnConcurrencyError) return PER_CHAT_BUSY_MESSAGE
   // A-H4/G2: semaphore penuh — tolak jujur (bukan antrean). Pesan dibuat
   // lokal, tanpa angka internal.
   if (error instanceof TurnConcurrencyError) return TURN_BUSY_MESSAGE
