@@ -1919,3 +1919,612 @@ describe('Werewolf v2 Wave 2 Orchestrator, Arena Gate, Recovery & Award Ceremony
     }
   });
 });
+
+
+// ============================================================================
+// WAVE 3 AUDIT REGRESSION SUITE (#1, #3, #4, #6, #7, #10b/c, #11, #12)
+// ============================================================================
+
+describe('Werewolf v2 Wave 3 Audit Regression Tests', () => {
+  const LIVE_FAST_TIMING: Partial<WerewolfPacingTiming> = {
+    prologueBeatMs: 3,
+    roleDmDelayMs: 2,
+    roleDmRetryDelayMs: 2,
+    postRolePauseMs: 3,
+    nightDmDelayMs: 2,
+    night1TimeoutMs: 120,
+    nightNTimeoutMs: 120,
+    dawnBeatMs: 3,
+    dayDiscussionSmallMs: 140,
+    dayDiscussionMediumMs: 140,
+    dayDiscussionLargeMs: 140,
+    dayDiscussionWarningBeforeMs: 40,
+    voteDmDelayMs: 2,
+    voteTimeoutBaseMs: 120,
+    voteCompensationPerPlayerMs: 5,
+    voteResolutionBeatMs: 3,
+    epilogueBeatMs: 3,
+    awardBeatMs: 3,
+    minDiscussionMs: 0,
+    spectatorDmCooldownMs: 180_000,
+    spectatorCollectiveWindowMs: 30_000,
+    spectatorCollectiveCooldownMs: 60_000,
+    deadMuteDurationMs: 600_000,
+    enablePhaseTimers: true,
+  };
+
+  async function createLiveHarness(opts?: {
+    timing?: Partial<WerewolfPacingTiming>;
+    participants?: Array<{ jid: string; role: 'member' | 'admin' | 'superadmin' }>;
+    demoteGate?: () => Promise<void>;
+    enableSendMedia?: boolean;
+  }) {
+    const dir = mkdtempSync(join(tmpdir(), 'allybot-ww-w3-'));
+    const dbPath = join(dir, 'arcade.sqlite');
+    const logger = { child: () => logger, debug() {}, info() {}, warn() {}, error() {} } as any;
+    const moderationSuite = new GroupModerationSuiteService(dbPath, logger);
+
+    const groupTexts: Array<{ text: string; mentions?: readonly string[] }> = [];
+    const groupMedia: Array<{ payload: WhatsAppMediaPayload }> = [];
+    const dmTexts: Array<{ to: string; text: string }> = [];
+    const deletedKeys: Array<{ group: string; key: any }> = [];
+    const settingUpdates: Array<{ group: string; setting: string }> = [];
+    const participantUpdates: Array<{ group: string; jids: readonly string[]; action: string }> = [];
+
+    const participants = [
+      { jid: BOT_JID, role: 'admin' as const },
+      ...(opts?.participants ?? [
+        { jid: JID.host, role: 'member' as const },
+        { jid: JID.p2, role: 'member' as const },
+        { jid: JID.p3, role: 'member' as const },
+        { jid: JID.p4, role: 'member' as const },
+        { jid: JID.p5, role: 'member' as const },
+      ]),
+    ];
+
+    const whatsapp = {
+      isConnected: true,
+      userJid: BOT_JID,
+      onMessage: () => () => undefined,
+      onGroupParticipantUpdate: () => () => undefined,
+      onConnectionState: () => () => undefined,
+      getGroupMetadata: async () => ({
+        jid: GROUP,
+        subject: 'Werewolf Live Audit',
+        announce: false,
+        participants,
+      }),
+      groupSettingUpdate: async (group: string, setting: string) => {
+        settingUpdates.push({ group, setting });
+      },
+      groupParticipantsUpdate: async (group: string, jids: readonly string[], action: string) => {
+        if (action === 'demote' && opts?.demoteGate) {
+          await opts.demoteGate();
+        }
+        participantUpdates.push({ group, jids: [...jids], action });
+        return jids.map((j) => ({ participantJid: j, status: 'ok' }));
+      },
+      sendPresenceUpdate: async () => undefined,
+      deleteMessage: async (group: string, key: any) => {
+        deletedKeys.push({ group, key });
+      },
+      sendText: async (to: string, text: string, sendOpts?: { mentions?: readonly string[] }) => {
+        if (to.endsWith('@g.us')) groupTexts.push({ text, mentions: sendOpts?.mentions });
+        else dmTexts.push({ to, text });
+      },
+      ...(opts?.enableSendMedia
+        ? {
+            sendMedia: async (to: string, payload: WhatsAppMediaPayload) => {
+              if (to.endsWith('@g.us')) {
+                groupMedia.push({ payload });
+                if (payload.caption) groupTexts.push({ text: payload.caption, mentions: payload.mentions });
+              } else {
+                dmTexts.push({ to, text: payload.caption ?? '' });
+              }
+            },
+          }
+        : {}),
+    } as unknown as WhatsAppPort;
+
+    const service = new ArcadeService({
+      dbPath,
+      enableAutoTimers: true,
+      whatsapp,
+      moderationSuite,
+    });
+
+    const commands = new Map<string, CommandDefinition>();
+    const messageListeners: Array<(msg: CoreMessage) => Promise<void> | void> = [];
+    const gates = new Map<string, MessageGate>();
+    const config = { commandPrefix: PREFIX };
+    const services = {
+      has: (name: string) => name === 'group-moderation-suite',
+      get: (name: string) => (name === 'group-moderation-suite' ? moderationSuite : undefined),
+    };
+
+    const plugin = createArcadePlugin(whatsapp, {
+      service,
+      moderationSuite,
+      werewolfTiming: { ...LIVE_FAST_TIMING, ...(opts?.timing ?? {}) },
+    });
+
+    await plugin.load?.({
+      logger,
+      config,
+      events: {
+        on: (event: string, listener: (msg: CoreMessage) => Promise<void> | void) => {
+          if (event === 'message.received') messageListeners.push(listener);
+        },
+      },
+      commands: {
+        register: (def: CommandDefinition) => {
+          commands.set(def.name, def);
+          for (const alias of def.aliases ?? []) commands.set(alias, def);
+        },
+      },
+      services,
+      messageGates: {
+        register: (name: string, gate: MessageGate) => {
+          gates.set(name, gate);
+          return () => gates.delete(name);
+        },
+      },
+    } as unknown as PluginContext);
+
+    const runCmd = async (text: string, senderJid: string, pushName = 'Player'): Promise<string[]> => {
+      const tokens = text.trim().slice(PREFIX.length).split(/\s+/);
+      const head = tokens[0].toLowerCase();
+      const def = commands.get(head);
+      assert.ok(def, `missing command ${head}`);
+      const out: string[] = [];
+      await def.handler({
+        message: {
+          id: `W3-${++nextMessageId}`,
+          remoteJid: GROUP,
+          senderJid,
+          pushName,
+          text,
+          timestamp: Date.now(),
+          fromMe: false,
+        },
+        args: tokens.slice(1),
+        commandName: head,
+        prefix: PREFIX,
+        config,
+        logger,
+        services,
+        whatsapp,
+        reply: async (t: string) => {
+          out.push(t);
+        },
+        react: async () => undefined,
+      } as unknown as CommandContext);
+      return out;
+    };
+
+    const evaluateGate = async (msg: Partial<CoreMessage> & { senderJid: string }) => {
+      const gate = gates.get('werewolf-arena-gate');
+      assert.ok(gate);
+      return await gate({
+        id: msg.id ?? `W3G-${++nextMessageId}`,
+        remoteJid: msg.remoteJid ?? GROUP,
+        senderJid: msg.senderJid,
+        pushName: msg.pushName ?? 'Player',
+        text: msg.text,
+        media: msg.media,
+        quotedMedia: msg.quotedMedia,
+        nonTextKind: msg.nonTextKind,
+        isForwarded: msg.isForwarded,
+        rawKey: msg.rawKey,
+        timestamp: msg.timestamp ?? Date.now(),
+        fromMe: msg.fromMe ?? false,
+      });
+    };
+
+    const emitDm = async (senderJid: string, text: string) => {
+      for (const listener of messageListeners) {
+        await listener({
+          id: `W3DM-${++nextMessageId}`,
+          remoteJid: senderJid,
+          senderJid,
+          pushName: 'Player',
+          text,
+          timestamp: Date.now(),
+          fromMe: false,
+        });
+      }
+    };
+
+    const emitGroup = async (senderJid: string, text: string, pushName = 'Player') => {
+      for (const listener of messageListeners) {
+        await listener({
+          id: `W3GRP-${++nextMessageId}`,
+          remoteJid: GROUP,
+          senderJid,
+          pushName,
+          text,
+          timestamp: Date.now(),
+          fromMe: false,
+        });
+      }
+    };
+
+    return {
+      dir,
+      dbPath,
+      service,
+      moderationSuite,
+      groupTexts,
+      groupMedia,
+      dmTexts,
+      deletedKeys,
+      settingUpdates,
+      participantUpdates,
+      runCmd,
+      evaluateGate,
+      emitDm,
+      emitGroup,
+      cleanup: () => {
+        service.shutdown();
+        moderationSuite.shutdown();
+        rmSync(dir, { recursive: true, force: true });
+      },
+    };
+  }
+
+  test('#1 CRITICAL: Live phase sub-timers survive player actions (NIGHT_ACTION, STATUS, siap vote, VOTE)', async () => {
+    const h = await createLiveHarness();
+    try {
+      await h.runCmd('!ww start', JID.host, 'Andi');
+      for (const who of ['p2', 'p3', 'p4', 'p5'] as const) {
+        await h.runCmd('!ww join', JID[who], NAMES[who]);
+      }
+      await h.runCmd('!ww start', JID.host, 'Andi');
+
+      await vi.waitFor(() => assert.equal(h.service.getActiveSession(GROUP)?.state.status, 'night'), {
+        timeout: 2000,
+      });
+
+      // Wait until night timer is armed (after night DMs finish)
+      await vi.waitFor(
+        () => assert.ok((h.service.getActiveSession(GROUP)?.extraTimers.size ?? 0) >= 1),
+        { timeout: 1500 },
+      );
+
+      // 1. One night actor acts + someone runs !ww status -> night timer MUST survive & auto-resolve!
+      const sNight = h.service.getActiveSession(GROUP)!.state as WerewolfState;
+      const guardian = sNight.players.find((p) => p.role === 'guardian')!;
+      await h.emitDm(guardian.jid, 'skip');
+      await h.runCmd('!ww status', JID.host, 'Andi');
+      assert.ok(
+        (h.service.getActiveSession(GROUP)?.extraTimers.size ?? 0) >= 1,
+        'night phase sub-timer must NOT be wiped by NIGHT_ACTION or STATUS',
+      );
+
+      // Night timer fires automatically -> dawn_transition -> day_investigation
+      await vi.waitFor(
+        () => assert.equal(h.service.getActiveSession(GROUP)?.state.status, 'day_investigation'),
+        { timeout: 2500 },
+      );
+
+      // 2. Non-majority siap vote + !ww status -> day_investigation timer MUST survive & open DM vote!
+      await h.emitGroup(JID.host, 'siap vote', 'Andi');
+      await h.runCmd('!ww status', JID.host, 'Andi');
+      await vi.waitFor(
+        () => assert.equal(h.service.getActiveSession(GROUP)?.state.status, 'day_vote_dm'),
+        { timeout: 2500 },
+      );
+
+      // 3. One player votes via DM -> vote timer MUST survive & auto-resolve votes -> Night 2!
+      const sVote = h.service.getActiveSession(GROUP)!.state as WerewolfState;
+      const firstAlive = sVote.players.find((p) => !p.isEliminated)!;
+      await h.emitDm(firstAlive.jid, 'skip');
+      await vi.waitFor(
+        () => {
+          const cur = h.service.getActiveSession(GROUP)?.state as WerewolfState | undefined;
+          assert.ok(cur && cur.status === 'night' && cur.day === 2);
+        },
+        { timeout: 2500 },
+      );
+    } finally {
+      h.cleanup();
+    }
+  });
+
+  test('#3, #4, #11: Strict gate exemption blocks spoiler/media bypass, deletes superadmin public vote in day_vote_dm, and non-host !ww sidang maps to READY_TO_VOTE', async () => {
+    const spectator = '6289998881@s.whatsapp.net';
+    const h = await createLiveHarness({
+      timing: {
+        night1TimeoutMs: 60_000,
+        dayDiscussionSmallMs: 60_000,
+        voteTimeoutBaseMs: 60_000,
+        minDiscussionMs: 5_000,
+        enablePhaseTimers: false,
+      },
+      participants: [
+        { jid: JID.host, role: 'superadmin' },
+        { jid: JID.p2, role: 'member' },
+        { jid: JID.p3, role: 'member' },
+        { jid: JID.p4, role: 'member' },
+        { jid: JID.p5, role: 'member' },
+      ],
+    });
+    try {
+      await h.runCmd('!ww start', JID.host, 'Andi');
+      for (const who of ['p2', 'p3', 'p4', 'p5'] as const) {
+        await h.runCmd('!ww join', JID[who], NAMES[who]);
+      }
+      await h.runCmd('!ww start', JID.host, 'Andi');
+      await vi.waitFor(() => assert.equal(h.service.getActiveSession(GROUP)?.state.status, 'night'), {
+        timeout: 2000,
+      });
+
+      // #3a: Spectator bypass attempts MUST all be deleted & blocked
+      for (const attempt of ['ww stop si Andi wolf!', '!ww stop spoiler', '!ww status', 'ww status spoiler']) {
+        const delBefore = h.deletedKeys.length;
+        const res = await h.evaluateGate({ senderJid: spectator, text: attempt });
+        assert.equal(res.allowed, false, `spectator "${attempt}" must be blocked`);
+        assert.equal(h.deletedKeys.length, delBefore + 1, `spectator "${attempt}" must be deleted`);
+      }
+
+      // #3b: Exact `!ww stop` (no media, strict prefix + end anchor) IS exempt
+      const validStop = await h.evaluateGate({ senderJid: JID.host, text: '!ww stop' });
+      assert.equal(validStop.allowed, true);
+
+      // #3c: Alive player sending media with caption `!ww stop` or `ww status` CANNOT bypass media ban!
+      const mediaCaptionBypass = await h.evaluateGate({
+        senderJid: JID.p2,
+        text: '!ww stop',
+        media: { kind: 'image' },
+      });
+      assert.equal(mediaCaptionBypass.allowed, false);
+      assert.equal(mediaCaptionBypass.reason, 'werewolf-media-warn-1');
+
+      // Move to day_investigation
+      await h.service.dispatchAction({
+        groupJid: GROUP,
+        renderPng: false,
+        action: { type: 'RESOLVE_NIGHT', playerJid: JID.host },
+      });
+      if (h.service.getActiveSession(GROUP)?.state.status === 'dawn_transition') {
+        await h.service.dispatchAction({
+          groupJid: GROUP,
+          renderPng: false,
+          action: { type: 'ADVANCE_DAWN', playerJid: JID.host },
+        });
+      }
+      assert.equal(h.service.getActiveSession(GROUP)?.state.status, 'day_investigation');
+
+      // #4: Non-host `!ww sidang` redirects to READY_TO_VOTE (does NOT instant-skip discussion)
+      await h.runCmd('!ww sidang', JID.p2, 'Budi');
+      const dayState = h.service.getActiveSession(GROUP)!.state as WerewolfState;
+      assert.equal(dayState.status, 'day_investigation', 'non-host !ww sidang must NOT instant-skip discussion');
+      assert.ok(dayState.readyToVoteJids.includes(JID.p2), 'non-host !ww sidang should record READY_TO_VOTE');
+
+      // Host opens DM voting -> #11: superadmin public `!ww vote 2` during day_vote_dm is deleted & blocked
+      await h.runCmd('!ww sidang', JID.host, 'Andi');
+      await vi.waitFor(() => assert.equal(h.service.getActiveSession(GROUP)?.state.status, 'day_vote_dm'), {
+        timeout: 1500,
+      });
+      const delBeforeVote = h.deletedKeys.length;
+      const publicVote = await h.evaluateGate({ senderJid: JID.host, text: '!ww vote 2' });
+      assert.equal(publicVote.allowed, false);
+      assert.equal(publicVote.reason, 'werewolf-vote-blocked-during-vote-dm');
+      assert.equal(h.deletedKeys.length, delBeforeVote + 1, 'public vote in day_vote_dm must be deleted');
+    } finally {
+      h.cleanup();
+    }
+  });
+
+  test('#6: !ww stop mid-night, mid-award_ceremony, and while demoteOrdinaryAdmins is in-flight re-promotes & leaves no stale recovery row', async () => {
+    // A. Stop while demoteOrdinaryAdmins is in-flight
+    const spectatorAdmin = '6286660001@s.whatsapp.net';
+    let releaseDemote!: () => void;
+    let demoteStartedResolve!: () => void;
+    const demoteStarted = new Promise<void>((r) => {
+      demoteStartedResolve = r;
+    });
+    const demoteGate = () =>
+      new Promise<void>((resolve) => {
+        demoteStartedResolve();
+        releaseDemote = resolve;
+      });
+
+    const hDemoteRace = await createLiveHarness({
+      demoteGate,
+      participants: [
+        { jid: JID.host, role: 'member' },
+        { jid: JID.p2, role: 'member' },
+        { jid: JID.p3, role: 'member' },
+        { jid: JID.p4, role: 'member' },
+        { jid: JID.p5, role: 'member' },
+        { jid: spectatorAdmin, role: 'admin' },
+      ],
+    });
+    try {
+      await hDemoteRace.runCmd('!ww start', JID.host, 'Andi');
+      for (const who of ['p2', 'p3', 'p4', 'p5'] as const) {
+        await hDemoteRace.runCmd('!ww join', JID[who], NAMES[who]);
+      }
+      const startPromise = hDemoteRace.runCmd('!ww start', JID.host, 'Andi');
+      await demoteStarted;
+
+      // Cancel session WHILE demote is still awaiting WA transport!
+      await hDemoteRace.runCmd('!ww stop', JID.host, 'Andi');
+      assert.equal(hDemoteRace.service.getActiveSession(GROUP), undefined);
+
+      // Now let the in-flight demote finish
+      releaseDemote();
+      await startPromise;
+
+      // Must immediately re-promote spectatorAdmin and NOT leave a stale recovery row
+      assert.ok(
+        hDemoteRace.participantUpdates.some(
+          (u) => u.action === 'promote' && u.jids.includes(spectatorAdmin),
+        ),
+        'in-flight demote after !ww stop must immediately re-promote',
+      );
+      assert.equal(
+        hDemoteRace.service.getWerewolfRecovery(GROUP),
+        undefined,
+        'must NOT recreate stale WEREWOLF-UNKNOWN recovery row',
+      );
+    } finally {
+      hDemoteRace.cleanup();
+    }
+
+    // B. Stop mid-award_ceremony aborts remaining awards and skips FINISH_CEREMONY
+    const hAwardAbort = await createLiveHarness({
+      enableSendMedia: true,
+      timing: {
+        epilogueBeatMs: 5,
+        awardBeatMs: 120,
+        enablePhaseTimers: false,
+      },
+    });
+    try {
+      await hAwardAbort.runCmd('!ww start', JID.host, 'Andi');
+      for (const who of ['p2', 'p3', 'p4', 'p5'] as const) {
+        await hAwardAbort.runCmd('!ww join', JID[who], NAMES[who]);
+      }
+      await hAwardAbort.runCmd('!ww start', JID.host, 'Andi');
+      await vi.waitFor(() => assert.equal(hAwardAbort.service.getActiveSession(GROUP)?.state.status, 'night'), {
+        timeout: 2000,
+      });
+
+      const s = hAwardAbort.service.getActiveSession(GROUP)!.state as WerewolfState;
+      const wolf = s.players.find((p) => p.role === 'werewolf')!;
+      const nonWolves = s.players.filter((p) => p.jid !== wolf.jid);
+
+      // Night 1: wolf kills nonWolves[0] (triggers First Blood + winner awards)
+      await hAwardAbort.emitDm(wolf.jid, String(nonWolves[0].seat));
+      for (const actor of s.players.filter((p) => p.role === 'seer' || p.role === 'guardian')) {
+        await hAwardAbort.emitDm(actor.jid, 'skip');
+      }
+      await vi.waitFor(
+        () => assert.equal(hAwardAbort.service.getActiveSession(GROUP)?.state.status, 'day_investigation'),
+        { timeout: 2000 },
+      );
+      await hAwardAbort.runCmd('!ww sidang', JID.host, 'Andi');
+      await vi.waitFor(
+        () => assert.equal(hAwardAbort.service.getActiveSession(GROUP)?.state.status, 'day_vote_dm'),
+        { timeout: 2000 },
+      );
+
+      // Vote out wolf -> enters epilogue_win -> award_ceremony
+      for (const voter of nonWolves.slice(1)) {
+        await hAwardAbort.emitDm(voter.jid, String(wolf.seat));
+      }
+      await hAwardAbort.emitDm(wolf.jid, 'skip');
+
+      await vi.waitFor(
+        () => assert.equal(hAwardAbort.service.getActiveSession(GROUP)?.state.status, 'award_ceremony'),
+        { timeout: 2000 },
+      );
+
+      // Stop mid-award_ceremony!
+      await hAwardAbort.runCmd('!ww stop', JID.host, 'Andi');
+      await new Promise((r) => setTimeout(r, 250));
+      assert.ok(
+        !hAwardAbort.groupTexts.some((g) => /PENGUNGKAPAN PERAN & KRONOLOGI/i.test(g.text)),
+        'FINISH_CEREMONY reveal must NOT run after !ww stop mid-award_ceremony',
+      );
+      assert.equal(hAwardAbort.service.getWerewolfRecovery(GROUP), undefined);
+    } finally {
+      hAwardAbort.cleanup();
+    }
+  });
+
+  test('#7: Crash recovery waits for connected event, preserves SQLite row on transient failure, prunes succeeded work, and respects wasClosedBefore=true', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'allybot-ww-w3-crash-'));
+    const dbPath = join(dir, 'arcade.sqlite');
+    const logger = { child: () => logger, debug() {}, info() {}, warn() {}, error() {} } as any;
+    const modSuite = new GroupModerationSuiteService(dbPath, logger);
+    const admin1 = '6283330001@s.whatsapp.net';
+    const groupClosed = '120363000999@g.us';
+
+    try {
+      // Seed 2 crashed groups: GROUP (was open) and groupClosed (wasClosedBefore=true)
+      const seedSvc = new ArcadeService({ dbPath, moderationSuite: modSuite });
+      seedSvc.saveWerewolfRecovery({
+        groupJid: GROUP,
+        gameId: 'WW-CRASH-OPEN',
+        wasClosedBefore: false,
+        originalAdminJids: [admin1],
+        demotedAdminJids: [admin1],
+      });
+      seedSvc.saveWerewolfRecovery({
+        groupJid: groupClosed,
+        gameId: 'WW-CRASH-CLOSED',
+        wasClosedBefore: true,
+        originalAdminJids: [],
+        demotedAdminJids: [],
+      });
+      modSuite.muteForSystem(GROUP, JID.p2, 'system:werewolf:dead', 300_000);
+      seedSvc.shutdown();
+
+      let connected = false;
+      let connListener: ((ev: { status: string; at: number }) => Promise<void> | void) | undefined;
+      let promoteAttempts = 0;
+      const unlockCalls: string[] = [];
+      const promoteCalls: string[] = [];
+
+      const mockWa = {
+        get isConnected() {
+          return connected;
+        },
+        onMessage: () => () => undefined,
+        onGroupParticipantUpdate: () => () => undefined,
+        onConnectionState: (cb: any) => {
+          connListener = cb;
+          return () => {
+            connListener = undefined;
+          };
+        },
+        groupSettingUpdate: async (g: string, setting: string) => {
+          if (setting === 'not_announcement') unlockCalls.push(g);
+        },
+        groupParticipantsUpdate: async (_g: string, jids: readonly string[], action: string) => {
+          if (action === 'promote') {
+            promoteAttempts += 1;
+            if (promoteAttempts === 1) {
+              throw new Error('ECONNRESET transient socket drop');
+            }
+            promoteCalls.push(...jids);
+          }
+          return jids.map((j) => ({ participantJid: j, status: 'ok' }));
+        },
+      } as unknown as WhatsAppPort;
+
+      const svc = new ArcadeService({ dbPath, whatsapp: mockWa, moderationSuite: modSuite });
+      // 1. Disconnected startup: clears SQLite mutes, keeps recovery rows intact!
+      await svc.initialize();
+      assert.equal(modSuite.isMuted(GROUP, JID.p2), false, 'SQLite mutes cleared immediately');
+      assert.ok(svc.getWerewolfRecovery(GROUP), 'recovery row MUST NOT be deleted while disconnected');
+      assert.ok(svc.getWerewolfRecovery(groupClosed));
+      assert.equal(unlockCalls.length, 0);
+
+      // 2. Socket connects -> first promote hits transient ECONNRESET -> unlock succeeds, row kept with demotedAdminJids!
+      connected = true;
+      await connListener?.({ status: 'connected', at: Date.now() });
+
+      assert.deepEqual(unlockCalls, [GROUP], 'only non-wasClosedBefore group should be unlocked');
+      assert.equal(svc.getWerewolfRecovery(groupClosed), undefined, 'wasClosedBefore group resolved without unlock');
+      const partial = svc.getWerewolfRecovery(GROUP);
+      assert.ok(partial, 'transient promote failure must preserve SQLite row for retry');
+      assert.deepEqual(partial.demotedAdminJids, [admin1]);
+      assert.equal(partial.wasClosedBefore, true, 'already-succeeded unlock should not be repeated on retry');
+
+      // 3. Retry succeeds -> promotes admin1, does NOT re-unlock, deletes SQLite row!
+      const recoveredCount = await svc.recoverCrashedWerewolfGroups();
+      assert.equal(recoveredCount, 1);
+      assert.deepEqual(promoteCalls, [admin1]);
+      assert.deepEqual(unlockCalls, [GROUP], 'already-unlocked group should not be unlocked twice');
+      assert.equal(svc.getWerewolfRecovery(GROUP), undefined);
+      svc.shutdown();
+    } finally {
+      modSuite.shutdown();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});

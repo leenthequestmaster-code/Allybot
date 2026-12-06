@@ -22,6 +22,7 @@ const ADMIN_JID = '6289900000101@s.whatsapp.net'
 const PLAYER_1 = '6289900000102@s.whatsapp.net'
 const PLAYER_2 = '6289900000103@s.whatsapp.net'
 const PLAYER_3 = '6289900000104@s.whatsapp.net'
+const PLAYER_4 = '6289900000105@s.whatsapp.net'
 const PLAYER_1_LID = '100000000000102@lid'
 const BOT_JID = '6289900000199@s.whatsapp.net'
 
@@ -60,6 +61,7 @@ function createFakeWhatsapp() {
         jid: groupJid,
         subject: 'WW Test Group',
         ownerJid: OWNER_JID,
+        announce: false,
         participants: [
           { jid: OWNER_JID, role: 'superadmin' },
           { jid: ADMIN_JID, role: 'admin' },
@@ -127,7 +129,7 @@ async function startHarness() {
   return { root, framework, suiteService, whatsapp, wwCommandsReceived }
 }
 
-test('muteForSystem preserves longer manual admin mutes and overwrites shorter or system mutes', (t) => {
+test('muteForSystem never overwrites any active non-werewolf mute (even <2h) and still updates expired or system mutes', async (t) => {
   const root = mkdtempSync(join(tmpdir(), 'allybot-ww-svc-'))
   t.after(() => rmSync(root, { recursive: true, force: true }))
 
@@ -141,21 +143,34 @@ test('muteForSystem preserves longer manual admin mutes and overwrites shorter o
   assert.equal(rec1?.mutedBy, 'system:werewolf:game-1')
 
   // 2. Existing longer manual admin mute is preserved (returns false)
-  const adminExpiresAt = suite.mute(GROUP_A, PLAYER_2, ADMIN_JID, 60 * 60_000)
-  const skipped = suite.muteForSystem(GROUP_A, PLAYER_2, 'system:werewolf:game-1', 15 * 60_000)
-  assert.equal(skipped, false)
+  const adminLongExpiresAt = suite.mute(GROUP_A, PLAYER_2, ADMIN_JID, 3 * 60 * 60_000)
+  const skippedLong = suite.muteForSystem(GROUP_A, PLAYER_2, 'system:werewolf:game-1', 2 * 60 * 60_000)
+  assert.equal(skippedLong, false)
   const rec2 = suite.getMute(GROUP_A, PLAYER_2)
   assert.equal(rec2?.mutedBy, ADMIN_JID)
-  assert.equal(rec2?.expiresAt, adminExpiresAt)
+  assert.equal(rec2?.expiresAt, adminLongExpiresAt)
 
-  // 3. Existing shorter manual admin mute is overwritten (returns true)
-  suite.mute(GROUP_A, PLAYER_3, ADMIN_JID, 2 * 60_000)
-  const overwritten = suite.muteForSystem(GROUP_A, PLAYER_3, 'system:werewolf:game-1', 20 * 60_000)
-  assert.equal(overwritten, true)
+  // 3. Existing shorter (<2h) active manual admin mute is ALSO preserved (returns false)
+  const adminShortExpiresAt = suite.mute(GROUP_A, PLAYER_3, ADMIN_JID, 15 * 60_000)
+  const skippedShort = suite.muteForSystem(GROUP_A, PLAYER_3, 'system:werewolf:game-1', 2 * 60 * 60_000)
+  assert.equal(skippedShort, false)
   const rec3 = suite.getMute(GROUP_A, PLAYER_3)
-  assert.equal(rec3?.mutedBy, 'system:werewolf:game-1')
+  assert.equal(rec3?.mutedBy, ADMIN_JID)
+  assert.equal(rec3?.expiresAt, adminShortExpiresAt)
+  // Clearing werewolf mutes does NOT wipe the preserved <2h manual mute
+  suite.clearSystemMutes(GROUP_A)
+  assert.equal(suite.isMuted(GROUP_A, PLAYER_3), true)
+  assert.equal(suite.getMute(GROUP_A, PLAYER_3)?.mutedBy, ADMIN_JID)
 
-  // 4. Existing longer system:werewolf: mute CAN be updated by another system:werewolf: call
+  // 4. Existing EXPIRED manual admin mute CAN be replaced by system:werewolf:
+  suite.mute(GROUP_A, PLAYER_4, ADMIN_JID, 1)
+  await new Promise((resolve) => setTimeout(resolve, 15))
+  const replacedExpired = suite.muteForSystem(GROUP_A, PLAYER_4, 'system:werewolf:game-1', 15 * 60_000)
+  assert.equal(replacedExpired, true)
+  assert.equal(suite.getMute(GROUP_A, PLAYER_4)?.mutedBy, 'system:werewolf:game-1')
+
+  // 5. Existing system:werewolf: mute CAN be updated by another system:werewolf: call
+  suite.muteForSystem(GROUP_A, PLAYER_1, 'system:werewolf:game-1', 15 * 60_000)
   const updatedSystem = suite.muteForSystem(GROUP_A, PLAYER_1, 'system:werewolf:game-2', 5 * 60_000)
   assert.equal(updatedSystem, true)
   assert.equal(suite.getMute(GROUP_A, PLAYER_1)?.mutedBy, 'system:werewolf:game-2')
@@ -185,7 +200,7 @@ test('unmuteIfSystem and clearSystemMutes only clear system:werewolf: mutes in t
   assert.equal(suite.unmuteIfSystem(GROUP_A, PLAYER_1_LID), true)
   assert.equal(suite.isMuted(GROUP_A, PLAYER_1), false)
 
-  // Re-add two werewolf mutes in GROUP_A and verify clearSystemMutes scope
+  // Re-add werewolf mute in GROUP_A and verify clearSystemMutes scope
   suite.muteForSystem(GROUP_A, PLAYER_1, 'system:werewolf:game-2', 15 * 60_000)
   const cleared = suite.clearSystemMutes(GROUP_A)
   assert.equal(cleared, 1)
@@ -197,7 +212,7 @@ test('unmuteIfSystem and clearSystemMutes only clear system:werewolf: mutes in t
   assert.equal(suite.isMuted(GROUP_B, PLAYER_1), true)
 })
 
-test('mute-gate uses rawKey for LID deletion and exempts only !ww stop/cancel/batal for system:werewolf: mutes', async (t) => {
+test('mute-gate uses rawKey for LID deletion, exempts exact prefixed !ww stop/cancel/batal, and blocks spoiler/media bypasses', async (t) => {
   const { root, framework, suiteService, whatsapp, wwCommandsReceived } = await startHarness()
   t.after(() => rmSync(root, { recursive: true, force: true }))
 
@@ -227,24 +242,68 @@ test('mute-gate uses rawKey for LID deletion and exempts only !ww stop/cancel/ba
     lidRawKey,
   )
 
-  // 2. Non-stop commands from werewolf-muted player are blocked and deleted
-  for (const text of ['!menu', '!ww join', '!ww vote 2', '!ww stopper']) {
+  // 2. Non-stop commands, unprefixed stop, and trailing spoiler bypass attempts are blocked and deleted
+  const blockedTexts = [
+    '!menu',
+    '!ww join',
+    '!ww vote 2',
+    '!ww stopper',
+    'ww stop',
+    'WW STOP',
+    'ww stop si budi serigalanya',
+    '!ww stop si budi werewolfnya',
+    '!ww cancel spoiler: alice wolf',
+    '/werewolf batal aku tau wolfnya',
+  ]
+  for (const text of blockedTexts) {
+    const id = `msg-blocked-${text}`
     const res = await framework.messageGates.evaluate({
-      id: `msg-blocked-${text}`,
+      id,
       remoteJid: GROUP_A,
       senderJid: PLAYER_1,
-      rawKey: { id: `msg-blocked-${text}`, remoteJid: GROUP_A, participant: PLAYER_1_LID, fromMe: false },
+      rawKey: { id, remoteJid: GROUP_A, participant: PLAYER_1_LID, fromMe: false },
       text,
       timestamp: Date.now(),
       fromMe: false,
     })
     assert.equal(res.allowed, false, `expected "${text}" to be blocked`)
-    assert.ok(whatsapp.deletedMessages.some((d) => d.key.id === `msg-blocked-${text}`))
+    assert.ok(whatsapp.deletedMessages.some((d) => d.key.id === id))
   }
 
-  // 3. Emergency stop/cancel/batal commands pass mute-gate and are NOT deleted end-to-end
+  // 3. Media+caption, nonTextKind, and forwarded messages with "!ww stop" are blocked and deleted
+  const mediaBypassCases = [
+    {
+      id: 'msg-bypass-media',
+      text: '!ww stop',
+      media: { kind: 'image', mimeType: 'image/jpeg', sizeBytes: 1234 },
+    },
+    {
+      id: 'msg-bypass-nontext',
+      text: '!ww stop',
+      nonTextKind: 'poll',
+    },
+    {
+      id: 'msg-bypass-forwarded',
+      text: '!ww stop',
+      isForwarded: true,
+    },
+  ]
+  for (const payload of mediaBypassCases) {
+    const res = await framework.messageGates.evaluate({
+      remoteJid: GROUP_A,
+      senderJid: PLAYER_1,
+      rawKey: { id: payload.id, remoteJid: GROUP_A, participant: PLAYER_1_LID, fromMe: false },
+      timestamp: Date.now(),
+      fromMe: false,
+      ...payload,
+    })
+    assert.equal(res.allowed, false, `expected ${payload.id} to be blocked`)
+    assert.ok(whatsapp.deletedMessages.some((d) => d.key.id === payload.id))
+  }
+
+  // 4. Exact prefixed stop/cancel/batal commands pass mute-gate and are NOT deleted
   const deletedBeforeExempt = whatsapp.deletedMessages.length
-  for (const text of ['!ww stop', '!ww cancel', '!ww batal', '/werewolf stop', '.ww cancel', '?ww batal', 'WW STOP']) {
+  for (const text of ['!ww stop', '!ww cancel', '!ww batal', '/werewolf stop', '.ww cancel', '?ww batal', '  !WW STOP  ']) {
     const res = await framework.messageGates.evaluate({
       id: `msg-exempt-${text}`,
       remoteJid: GROUP_A,
@@ -271,7 +330,7 @@ test('mute-gate uses rawKey for LID deletion and exempts only !ww stop/cancel/ba
   assert.equal(wwCommandsReceived[0].text, '!ww stop')
   assert.equal(whatsapp.deletedMessages.some((d) => d.key.id === 'msg-e2e-ww-stop'), false)
 
-  // 4. Manual admin mute does NOT exempt !ww stop / cancel / batal
+  // 5. Manual admin mute does NOT exempt !ww stop / cancel / batal
   suiteService.mute(GROUP_A, PLAYER_2, ADMIN_JID, 15 * 60_000)
   for (const text of ['!ww stop', '!ww cancel', '!ww batal']) {
     const res = await framework.messageGates.evaluate({
@@ -316,7 +375,6 @@ test('WhatsApp normalization populates nonTextKind, isForwarded, and separates m
       message,
       messageTimestamp: 1_700_000_000 + idx,
     })),
-    // Forwarded via isForwarded: true
     {
       key: { remoteJid: GROUP_A, id: 'fwd-bool', participant: PLAYER_1, fromMe: false },
       message: {
@@ -327,7 +385,6 @@ test('WhatsApp normalization populates nonTextKind, isForwarded, and separates m
       },
       messageTimestamp: 1_700_000_100,
     },
-    // Forwarded via forwardingScore > 0
     {
       key: { remoteJid: GROUP_A, id: 'fwd-score', participant: PLAYER_1, fromMe: false },
       message: {
@@ -339,7 +396,6 @@ test('WhatsApp normalization populates nonTextKind, isForwarded, and separates m
       },
       messageTimestamp: 1_700_000_101,
     },
-    // Forwarded non-text message (location with forwardingScore)
     {
       key: { remoteJid: GROUP_A, id: 'fwd-loc', participant: PLAYER_1, fromMe: false },
       message: {
@@ -351,7 +407,6 @@ test('WhatsApp normalization populates nonTextKind, isForwarded, and separates m
       },
       messageTimestamp: 1_700_000_102,
     },
-    // Plain text reply to an old image message: quotedMedia set, media & nonTextKind & isForwarded undefined
     {
       key: { remoteJid: GROUP_A, id: 'reply-to-media', participant: PLAYER_1, fromMe: false },
       message: {
@@ -368,7 +423,6 @@ test('WhatsApp normalization populates nonTextKind, isForwarded, and separates m
       },
       messageTimestamp: 1_700_000_103,
     },
-    // Plain text reply to an old poll: nonTextKind & media must remain undefined
     {
       key: { remoteJid: GROUP_A, id: 'reply-to-poll', participant: PLAYER_1, fromMe: false },
       message: {
@@ -408,4 +462,62 @@ test('WhatsApp normalization populates nonTextKind, isForwarded, and separates m
   assert.equal(replyToPoll?.media, undefined)
   assert.equal(replyToPoll?.nonTextKind, undefined)
   assert.equal(replyToPoll?.isForwarded, undefined)
+})
+
+test('WhatsAppConnection.getGroupMetadata exposes announce and groupSettingUpdate invalidates metadata cache', async () => {
+  let currentAnnounce = false
+  let metadataCalls = 0
+  const settingUpdates = []
+
+  const connection = new WhatsAppConnection({}, {}, { debug() {}, warn() {}, error() {} })
+  connection.status = 'connected'
+  connection.socket = {
+    user: { id: BOT_JID },
+    signalRepository: {
+      lidMapping: {
+        getPNForLID: async () => null,
+      },
+    },
+    groupMetadata: async (jid) => {
+      metadataCalls += 1
+      return {
+        id: jid,
+        subject: 'WW Arena',
+        owner: OWNER_JID,
+        announce: currentAnnounce,
+        participants: [
+          { id: OWNER_JID, admin: 'superadmin' },
+          { id: ADMIN_JID, admin: 'admin' },
+          { id: PLAYER_1, admin: null },
+        ],
+      }
+    },
+    groupSettingUpdate: async (jid, setting) => {
+      settingUpdates.push({ jid, setting })
+      currentAnnounce = setting === 'announcement'
+    },
+  }
+
+  // Initial lookup returns announce: false and caches it
+  const meta1 = await connection.getGroupMetadata(GROUP_A)
+  assert.equal(meta1.announce, false)
+  assert.equal(metadataCalls, 1)
+
+  // Cached lookup does not re-hit socket
+  const metaCached = await connection.getGroupMetadata(GROUP_A)
+  assert.equal(metaCached.announce, false)
+  assert.equal(metadataCalls, 1)
+
+  // groupSettingUpdate('announcement') invalidates cache -> next lookup sees announce: true
+  await connection.groupSettingUpdate(GROUP_A, 'announcement')
+  assert.deepEqual(settingUpdates, [{ jid: GROUP_A, setting: 'announcement' }])
+  const meta2 = await connection.getGroupMetadata(GROUP_A)
+  assert.equal(meta2.announce, true)
+  assert.equal(metadataCalls, 2)
+
+  // bypassCache forces fresh socket lookup even when cached
+  currentAnnounce = false
+  const metaBypass = await connection.getGroupMetadata(GROUP_A, { bypassCache: true })
+  assert.equal(metaBypass.announce, false)
+  assert.equal(metadataCalls, 3)
 })

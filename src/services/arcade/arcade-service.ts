@@ -98,6 +98,17 @@ function uniqueStrings(items: readonly string[]): string[] {
   return out;
 }
 
+function isPermanentWhatsAppModerationError(err: unknown): boolean {
+  if (!err) return false;
+  const anyErr = err as { statusCode?: number; output?: { statusCode?: number }; message?: string };
+  const code = anyErr.statusCode ?? anyErr.output?.statusCode;
+  if (code === 401 || code === 403 || code === 404 || code === 410) return true;
+  const msg = err instanceof Error ? err.message : String(err);
+  return /\b(401|403|404|410|forbidden|not-authorized|item-not-found|not-a-participant|gone)\b/i.test(
+    msg,
+  );
+}
+
 export class ArcadeService implements Service {
   public readonly name = 'arcade';
   private readonly engines = createArcadeEngineRegistry();
@@ -105,6 +116,7 @@ export class ArcadeService implements Service {
   private readonly playerGroupIndex = new Map<string, string>();
   private readonly memoryStats = new Map<string, ArcadeLeaderboardEntry>();
   private readonly werewolfRecoveryMemory = new Map<string, WerewolfGroupRecoveryRecord>();
+  private readonly inFlightWerewolfRecoveries = new Set<string>();
   private db: DatabaseInstance | null = null;
   private readonly dbPath: string;
   private readonly enableAutoTimers: boolean;
@@ -300,16 +312,28 @@ export class ArcadeService implements Service {
   public addWerewolfDemotedAdmins(
     groupJid: string,
     newlyDemotedJids: readonly string[],
+    expectedGameId?: string,
   ): WerewolfGroupRecoveryRecord | undefined {
     const cleaned = uniqueStrings(newlyDemotedJids);
     if (cleaned.length === 0) return this.getWerewolfRecovery(groupJid);
 
+    const activeSession = this.sessions.get(groupJid);
+    if (expectedGameId && (!activeSession || activeSession.gameId !== expectedGameId)) {
+      return undefined;
+    }
+
     const existing = this.getWerewolfRecovery(groupJid);
+    if (expectedGameId && existing && existing.gameId !== expectedGameId) {
+      return undefined;
+    }
+
     if (!existing) {
-      const session = this.sessions.get(groupJid);
+      if (!activeSession) {
+        return undefined;
+      }
       return this.saveWerewolfRecovery({
         groupJid,
-        gameId: session?.gameId ?? 'WEREWOLF-UNKNOWN',
+        gameId: activeSession.gameId,
         wasClosedBefore: false,
         originalAdminJids: cleaned,
         demotedAdminJids: cleaned,
@@ -393,46 +417,172 @@ export class ArcadeService implements Service {
     }
   }
 
+  private updateWerewolfRecoveryPartial(
+    record: WerewolfGroupRecoveryRecord,
+    updates: { wasClosedBefore: boolean; demotedAdminJids: string[] },
+  ): void {
+    const now = Date.now();
+    const next: WerewolfGroupRecoveryRecord = {
+      ...record,
+      wasClosedBefore: updates.wasClosedBefore,
+      demotedAdminJids: uniqueStrings(updates.demotedAdminJids),
+      updatedAt: now,
+    };
+    this.werewolfRecoveryMemory.set(record.groupJid, next);
+    const db = this.ensureDb();
+    if (db) {
+      try {
+        db.prepare(
+          `UPDATE werewolf_group_recovery
+           SET was_closed_before = ?, demoted_admin_jids = ?, updated_at = ?
+           WHERE group_jid = ? AND game_id = ?`,
+        ).run(
+          next.wasClosedBefore ? 1 : 0,
+          JSON.stringify(next.demotedAdminJids),
+          now,
+          next.groupJid,
+          next.gameId,
+        );
+      } catch {
+        // Keep in-memory copy updated.
+      }
+    }
+  }
+
   public async restoreWerewolfGroup(
     groupJid: string,
     whatsappOverride?: WhatsAppPort,
-  ): Promise<void> {
+    opts?: { expectedGameId?: string; isCrashRecovery?: boolean },
+  ): Promise<boolean> {
+    if (this.inFlightWerewolfRecoveries.has(groupJid)) {
+      return false;
+    }
+
+    const active = this.sessions.get(groupJid);
+    if (opts?.expectedGameId && active && active.gameId !== opts.expectedGameId) {
+      return false;
+    }
+
     const record = this.getWerewolfRecovery(groupJid);
+    if (opts?.expectedGameId && record && record.gameId !== opts.expectedGameId) {
+      return false;
+    }
+
     const wa = whatsappOverride ?? this.whatsapp;
+    if (opts?.isCrashRecovery && (!wa || !wa.isConnected)) {
+      return false;
+    }
 
-    // 1. Always clear Werewolf dead-player system mutes
+    this.inFlightWerewolfRecoveries.add(groupJid);
     try {
-      this.moderationSuite?.clearSystemMutes(groupJid);
-    } catch {
-      // Fail-soft: never abort restoration on mute cleanup error.
-    }
-
-    // 2. Unlock group unless it was already closed (announcement) before the game
-    if (wa?.groupSettingUpdate && (!record || !record.wasClosedBefore)) {
+      // 1. Always clear Werewolf dead-player system mutes
       try {
-        await wa.groupSettingUpdate(groupJid, 'not_announcement');
+        this.moderationSuite?.clearSystemMutes(groupJid);
       } catch {
-        // Graceful fallback if bot lost admin or network hiccuped.
+        // Fail-soft: never abort restoration on mute cleanup error.
       }
-    }
 
-    // 3. Re-promote temporarily demoted ordinary admins
-    if (wa?.groupParticipantsUpdate && record && record.demotedAdminJids.length > 0) {
-      try {
-        await wa.groupParticipantsUpdate(groupJid, record.demotedAdminJids, 'promote');
-      } catch {
-        // Retry individually so one departed/invalid member doesn't block other admins.
-        for (const adminJid of record.demotedAdminJids) {
-          try {
-            await wa.groupParticipantsUpdate(groupJid, [adminJid], 'promote');
-          } catch {
-            // Continue restoring remaining admins.
+      // 2. Unlock group unless it was already closed (announcement) before the game
+      let unlockResolved = true;
+      const needsUnlock = !record || !record.wasClosedBefore;
+      if (needsUnlock) {
+        if (wa?.groupSettingUpdate) {
+          if (opts?.isCrashRecovery && !wa.isConnected) {
+            unlockResolved = false;
+          } else {
+            try {
+              await wa.groupSettingUpdate(groupJid, 'not_announcement');
+            } catch (err) {
+              unlockResolved = isPermanentWhatsAppModerationError(err);
+            }
           }
+        } else if (opts?.isCrashRecovery) {
+          unlockResolved = false;
         }
       }
-    }
 
-    this.deleteWerewolfRecovery(groupJid);
+      // 3. Re-promote temporarily demoted ordinary admins
+      let remainingDemoted: string[] = record ? [...record.demotedAdminJids] : [];
+      if (remainingDemoted.length > 0) {
+        if (wa?.groupParticipantsUpdate) {
+          if (opts?.isCrashRecovery && !wa.isConnected) {
+            // Leave remainingDemoted intact for retry once connected
+          } else {
+            try {
+              const results = await wa.groupParticipantsUpdate(
+                groupJid,
+                remainingDemoted,
+                'promote',
+              );
+              if (Array.isArray(results) && results.length > 0) {
+                const resolvedSet = new Set(
+                  results
+                    .filter((r) =>
+                      r.status === 'ok' ||
+                      r.status === '200' ||
+                      r.status === '403' ||
+                      r.status === '404',
+                    )
+                    .map((r) => r.participantJid),
+                );
+                remainingDemoted = remainingDemoted.filter((j) => !resolvedSet.has(j));
+              } else {
+                remainingDemoted = [];
+              }
+            } catch (batchErr) {
+              if (isPermanentWhatsAppModerationError(batchErr)) {
+                remainingDemoted = [];
+              } else if (remainingDemoted.length > 1) {
+                const stillPending: string[] = [];
+                for (const adminJid of remainingDemoted) {
+                  try {
+                    const res = await wa.groupParticipantsUpdate(groupJid, [adminJid], 'promote');
+                    if (
+                      Array.isArray(res) &&
+                      res.length > 0 &&
+                      res[0]?.status !== 'ok' &&
+                      res[0]?.status !== '200' &&
+                      res[0]?.status !== '403' &&
+                      res[0]?.status !== '404'
+                    ) {
+                      stillPending.push(adminJid);
+                    }
+                  } catch (singleErr) {
+                    if (!isPermanentWhatsAppModerationError(singleErr)) {
+                      stillPending.push(adminJid);
+                    }
+                  }
+                }
+                remainingDemoted = stillPending;
+              }
+            }
+          }
+        } else if (!opts?.isCrashRecovery) {
+          remainingDemoted = [];
+        }
+      }
+
+      // Guard against a brand-new session having started while WA calls were in flight
+      const latestRecord = this.getWerewolfRecovery(groupJid);
+      if (opts?.expectedGameId && latestRecord && latestRecord.gameId !== opts.expectedGameId) {
+        return false;
+      }
+
+      if (unlockResolved && remainingDemoted.length === 0) {
+        this.deleteWerewolfRecovery(groupJid);
+        return true;
+      }
+
+      if (record) {
+        this.updateWerewolfRecoveryPartial(record, {
+          wasClosedBefore: unlockResolved ? true : record.wasClosedBefore,
+          demotedAdminJids: remainingDemoted,
+        });
+      }
+      return false;
+    } finally {
+      this.inFlightWerewolfRecoveries.delete(groupJid);
+    }
   }
 
   public async recoverCrashedWerewolfGroups(whatsappOverride?: WhatsAppPort): Promise<number> {
@@ -440,32 +590,44 @@ export class ArcadeService implements Service {
     if (records.length === 0) return 0;
 
     const wa = whatsappOverride ?? this.whatsapp;
-    let recovered = 0;
 
+    // System mutes live in SQLite and can always be cleared even before WhatsApp connects.
     for (const rec of records) {
-      // System mutes live in SQLite and can be cleared even before WhatsApp connects.
       try {
         this.moderationSuite?.clearSystemMutes(rec.groupJid);
       } catch {
         // Ignore.
       }
-
-      if (!wa || wa.isConnected) {
-        await this.restoreWerewolfGroup(rec.groupJid, wa);
-        recovered += 1;
-      }
     }
 
-    // If WhatsApp exists but is not yet connected (startup before socket connect),
-    // defer WA unlock & admin re-promote until the socket opens.
-    if (wa && !wa.isConnected && !this.unbindRecoveryConnectionListener) {
-      this.unbindRecoveryConnectionListener = wa.onConnectionState(async (event) => {
-        if (event.status !== 'connected') return;
-        const unbind = this.unbindRecoveryConnectionListener;
-        this.unbindRecoveryConnectionListener = undefined;
-        unbind?.();
-        await this.recoverCrashedWerewolfGroups(wa).catch(() => undefined);
+    // Strictly require a connected WhatsApp transport before touching/deleting recovery rows.
+    if (!wa) {
+      return 0;
+    }
+
+    if (!wa.isConnected) {
+      if (!this.unbindRecoveryConnectionListener) {
+        this.unbindRecoveryConnectionListener = wa.onConnectionState(async (event) => {
+          if (event.status !== 'connected') return;
+          const unbind = this.unbindRecoveryConnectionListener;
+          this.unbindRecoveryConnectionListener = undefined;
+          unbind?.();
+          await this.recoverCrashedWerewolfGroups(wa).catch(() => undefined);
+        });
+      }
+      return 0;
+    }
+
+    let recovered = 0;
+    for (const rec of records) {
+      if (this.sessions.has(rec.groupJid) || this.inFlightWerewolfRecoveries.has(rec.groupJid)) {
+        continue;
+      }
+      const ok = await this.restoreWerewolfGroup(rec.groupJid, wa, {
+        expectedGameId: rec.gameId,
+        isCrashRecovery: true,
       });
+      if (ok) recovered += 1;
     }
 
     return recovered;
@@ -641,17 +803,24 @@ export class ArcadeService implements Service {
   }
 
   private scheduleSessionTimerIfNeeded(session: ActiveArcadeSession): void {
-    this.clearSessionTimer(session);
-    if (!this.enableAutoTimers) return;
-    // When Werewolf v2 pacing orchestrator is active, it owns all non-lobby phase timers
-    // to guarantee zero double-timers and strict post-DM timer start.
+    // CRITICAL (#1): When Werewolf v2 pacing orchestrator is active, it owns all non-lobby
+    // phase timers (`session.extraTimers`). Check this guard BEFORE `clearSessionTimer` so
+    // player actions (`NIGHT_ACTION`, `VOTE`, `READY_TO_VOTE`, `STATUS`, `REVEAL_MAYOR`)
+    // never wipe active phase deadline sub-timers!
     if (
       session.gameType === 'werewolf' &&
       this.werewolfPacingManaged &&
       session.state?.status !== 'lobby'
     ) {
+      if (session.timer) {
+        clearTimeout(session.timer);
+        session.timer = null;
+      }
       return;
     }
+
+    this.clearSessionTimer(session);
+    if (!this.enableAutoTimers) return;
 
     const engine = this.engines[session.gameType];
     const timeoutMs =
@@ -1081,7 +1250,9 @@ export class ArcadeService implements Service {
     this.clearSessionPlayerIndex(groupJid);
 
     if (wasWerewolf) {
-      await this.restoreWerewolfGroup(groupJid, whatsappOverride);
+      await this.restoreWerewolfGroup(groupJid, whatsappOverride, {
+        expectedGameId: session.gameId,
+      });
     }
 
     return true;

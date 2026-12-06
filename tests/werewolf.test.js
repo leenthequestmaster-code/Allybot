@@ -1072,3 +1072,370 @@ test('9. handleTurnTimeout walks full phase pipeline, Sheriff double-tap & award
   assert.equal(finPhase.state.status, 'finished');
   assert.equal(finPhase.isGameOver, true);
 });
+
+// ============================================================================
+// 10. W3 AUDIT: NON-HOST OPEN_VOTE REJECTED & PRE-N3 INFECTED DEATH REVEAL
+// ============================================================================
+
+test('10. Non-host OPEN_VOTE is rejected (directed to siap vote) & pre-N3 infected death reveals Villager only', () => {
+  const engine = new WerewolfEngine();
+  const { state: baseState } = startToNight1(engine, 8, { seed: 201 });
+  let state = assignExplicitRoles(baseState, {
+    1: 'werewolf',
+    2: 'infected',
+    3: 'seer',
+    4: 'guardian',
+    5: 'sheriff',
+    6: 'mayor',
+    7: 'jester',
+    8: 'villager',
+  });
+  const [wolf, infected, seer] = state.players;
+
+  // Night 1: Wolf kills untransformed Infected -> death broadcast MUST reveal Villager, NOT Infected!
+  state = engine.processAction(state, {
+    type: 'NIGHT_ACTION',
+    playerJid: wolf.jid,
+    isDirectMessage: true,
+    payload: { targetNumber: infected.seat },
+  }).state;
+  const dawnRes = engine.processAction(state, { type: 'RESOLVE_NIGHT', playerJid: state.hostJid });
+  assert.equal(dawnRes.state.status, 'day_investigation');
+  assert.equal(dawnRes.state.players.find((p) => p.jid === infected.jid).isEliminated, true);
+  assert.match(dawnRes.broadcastMessage, /Villager/i);
+  assert.doesNotMatch(dawnRes.broadcastMessage, /Infected/i);
+
+  // STATUS dead roster must also conceal untransformed Infected as Villager
+  const statusRes = engine.processAction(dawnRes.state, { type: 'STATUS', playerJid: seer.jid });
+  assert.equal(statusRes.success, true);
+  assert.match(statusRes.broadcastMessage, /Villager/i);
+  assert.doesNotMatch(statusRes.broadcastMessage, /Infected/i);
+
+  // Non-host OPEN_VOTE is rejected and directed to `siap vote`
+  const nonHostOpen = engine.processAction(dawnRes.state, {
+    type: 'OPEN_VOTE',
+    playerJid: seer.jid,
+  });
+  assert.equal(nonHostOpen.success, false);
+  assert.match(nonHostOpen.error, /siap vote/i);
+
+  // Host OPEN_VOTE succeeds
+  const hostOpen = engine.processAction(dawnRes.state, {
+    type: 'OPEN_VOTE',
+    playerJid: dawnRes.state.hostJid,
+  });
+  assert.equal(hostOpen.success, true);
+  assert.equal(hostOpen.state.status, 'day_vote_dm');
+
+  // End match -> FINISH_CEREMONY reveals the true original Infected role!
+  const modEnd = engine.processAction(hostOpen.state, {
+    type: 'MODERATE_ELIMINATE',
+    playerJid: wolf.jid,
+    payload: { targetNumber: wolf.seat },
+  });
+  assert.equal(modEnd.state.status, 'epilogue_win');
+  const fin = engine.processAction(modEnd.state, {
+    type: 'FINISH_CEREMONY',
+    playerJid: modEnd.state.hostJid,
+  });
+  assert.match(fin.broadcastMessage, /Infected \(True Sleeper/i);
+});
+
+// ============================================================================
+// 11. W3 AUDIT: ALPHA BLOODLUST MULTI-WOLF COLLISION & ALPHA DEATH CANCELS BLOODLUST
+// ============================================================================
+
+test('11. Alpha Bloodlust resolves multi-wolf collision cleanly & Alpha death cancels Bloodlust without burning cooldown', () => {
+  const engine = new WerewolfEngine();
+  const { state: baseState } = startToNight1(engine, 14, { seed: 303 });
+  let state = assignExplicitRoles(baseState, {
+    1: 'alpha_wolf',
+    2: 'werewolf',
+    3: 'werewolf',
+    4: 'infected',
+    5: 'seer',
+    6: 'guardian',
+    7: 'sheriff',
+    8: 'mayor',
+    9: 'tracker',
+    10: 'jester',
+    11: 'executioner',
+    12: 'serial_killer',
+    13: 'villager',
+    14: 'villager',
+  });
+  const [alpha, w2, w3, , , , , , , , , , v1, v2] = state.players;
+
+  // Move to Night 2
+  state = engine.processAction(state, { type: 'RESOLVE_NIGHT', playerJid: state.hostJid }).state;
+  const n2Base = advanceDayNoLynchToNextNight(engine, state).state;
+  assert.equal(n2Base.day, 2);
+
+  // Branch A: Multi-wolf collision — Alpha chooses (v1, v2), BOTH w2 & w3 vote v2!
+  // Engine must exclude v2 from primary pack tally so BOTH v1 and v2 are attacked & killed!
+  let col = n2Base;
+  col = engine.processAction(col, {
+    type: 'NIGHT_ACTION',
+    playerJid: alpha.jid,
+    isDirectMessage: true,
+    payload: { targetNumber: v1.seat, secondTargetNumber: v2.seat, bloodlust: true },
+  }).state;
+  col = engine.processAction(col, {
+    type: 'NIGHT_ACTION',
+    playerJid: w2.jid,
+    isDirectMessage: true,
+    payload: { targetNumber: v2.seat },
+  }).state;
+  col = engine.processAction(col, {
+    type: 'NIGHT_ACTION',
+    playerJid: w3.jid,
+    isDirectMessage: true,
+    payload: { targetNumber: v2.seat },
+  }).state;
+  const colEnd = engine.processAction(col, { type: 'RESOLVE_NIGHT', playerJid: col.hostJid });
+  assert.equal(colEnd.state.players.find((p) => p.jid === v1.jid).isEliminated, true);
+  assert.equal(colEnd.state.players.find((p) => p.jid === v2.jid).isEliminated, true);
+  assert.ok(colEnd.state.telemetry.alphaDoubleKillSuccessJids.includes(alpha.jid));
+  assert.equal(colEnd.state.alphaBloodlustLastUsedDay, 2);
+
+  // Branch B: Alpha dies via MODERATE_ELIMINATE during Night 2 after queuing Bloodlust ->
+  // Bloodlust is cancelled, v2 is NOT killed by Bloodlust, and alphaBloodlustLastUsedDay is NOT set!
+  let cancelSt = n2Base;
+  cancelSt = engine.processAction(cancelSt, {
+    type: 'NIGHT_ACTION',
+    playerJid: alpha.jid,
+    isDirectMessage: true,
+    payload: { targetNumber: v1.seat, secondTargetNumber: v2.seat, bloodlust: true },
+  }).state;
+  cancelSt = engine.processAction(cancelSt, {
+    type: 'NIGHT_ACTION',
+    playerJid: w2.jid,
+    isDirectMessage: true,
+    payload: { targetNumber: v1.seat },
+  }).state;
+  cancelSt = engine.processAction(cancelSt, {
+    type: 'MODERATE_ELIMINATE',
+    playerJid: alpha.jid,
+    payload: { targetNumber: alpha.seat },
+  }).state;
+  assert.equal(cancelSt.nightActions.alphaSecondTargetJid, undefined);
+  const cancelEnd = engine.processAction(cancelSt, { type: 'RESOLVE_NIGHT', playerJid: cancelSt.hostJid });
+  assert.equal(cancelEnd.state.players.find((p) => p.jid === v1.jid).isEliminated, true);
+  assert.equal(cancelEnd.state.players.find((p) => p.jid === v2.jid).isEliminated, false);
+  assert.equal(cancelEnd.state.alphaBloodlustLastUsedDay, undefined);
+  assert.equal(cancelEnd.state.telemetry.alphaDoubleKillSuccessJids.length, 0);
+
+  // Branch C: Alpha queues Bloodlust (v1, v2), but v1 dies via MODERATE_ELIMINATE mid-night ->
+  // Only 1 distinct target (v2) remains; v2 is killed as single wolf kill & Bloodlust cooldown is NOT consumed!
+  let singleSt = n2Base;
+  singleSt = engine.processAction(singleSt, {
+    type: 'NIGHT_ACTION',
+    playerJid: alpha.jid,
+    isDirectMessage: true,
+    payload: { targetNumber: v1.seat, secondTargetNumber: v2.seat, bloodlust: true },
+  }).state;
+  singleSt = engine.processAction(singleSt, {
+    type: 'MODERATE_ELIMINATE',
+    playerJid: v1.jid,
+    payload: { targetNumber: v1.seat },
+  }).state;
+  const singleEnd = engine.processAction(singleSt, { type: 'RESOLVE_NIGHT', playerJid: singleSt.hostJid });
+  assert.equal(singleEnd.state.players.find((p) => p.jid === v2.jid).isEliminated, true);
+  assert.equal(singleEnd.state.alphaBloodlustLastUsedDay, undefined);
+  assert.equal(singleEnd.state.telemetry.alphaDoubleKillSuccessJids.length, 0);
+});
+
+// ============================================================================
+// 12. W3 AUDIT: MODERATE_ELIMINATE CLEANS NIGHT ACTIONS & SHERIFF BULLET + SIMULTANEOUS + GUARDIAN MISFIRE
+// ============================================================================
+
+test('12. MODERATE_ELIMINATE clears all nightActions & spares Sheriff bullet on dead target; Sheriff simultaneous wolf kill & Guardian misfire block', () => {
+  const engine = new WerewolfEngine();
+  const { state: baseState } = startToNight1(engine, 11, { seed: 404 });
+  let state = assignExplicitRoles(baseState, {
+    1: 'alpha_wolf',
+    2: 'werewolf',
+    3: 'infected',
+    4: 'seer',
+    5: 'guardian',
+    6: 'sheriff',
+    7: 'mayor',
+    8: 'tracker',
+    9: 'jester',
+    10: 'serial_killer',
+    11: 'villager',
+  });
+  const [alpha, wolf, , seer, guard, sheriff, mayor, tracker, jester, sk, villager] = state.players;
+
+  // Move to Night 2
+  state = engine.processAction(state, { type: 'RESOLVE_NIGHT', playerJid: state.hostJid }).state;
+  const n2Base = advanceDayNoLynchToNextNight(engine, state).state;
+
+  // Part A: Every night actor queues an action, then MODERATE_ELIMINATE clears their specific fields!
+  let modSt = n2Base;
+  modSt = engine.processAction(modSt, { type: 'NIGHT_ACTION', playerJid: alpha.jid, isDirectMessage: true, payload: { targetNumber: villager.seat, secondTargetNumber: mayor.seat, bloodlust: true } }).state;
+  modSt = engine.processAction(modSt, { type: 'NIGHT_ACTION', playerJid: seer.jid, isDirectMessage: true, payload: { targetNumber: wolf.seat } }).state;
+  modSt = engine.processAction(modSt, { type: 'NIGHT_ACTION', playerJid: guard.jid, isDirectMessage: true, payload: { targetNumber: mayor.seat } }).state;
+  modSt = engine.processAction(modSt, { type: 'NIGHT_ACTION', playerJid: sheriff.jid, isDirectMessage: true, payload: { targetNumber: jester.seat } }).state;
+  modSt = engine.processAction(modSt, { type: 'NIGHT_ACTION', playerJid: tracker.jid, isDirectMessage: true, payload: { targetNumber: wolf.seat } }).state;
+  modSt = engine.processAction(modSt, { type: 'NIGHT_ACTION', playerJid: sk.jid, isDirectMessage: true, payload: { targetNumber: villager.seat } }).state;
+
+  // Eliminate Seer, Guardian, Tracker, SK, and Sheriff's target (Jester) before RESOLVE_NIGHT!
+  modSt = engine.processAction(modSt, { type: 'MODERATE_ELIMINATE', playerJid: seer.jid, payload: { targetNumber: seer.seat } }).state;
+  modSt = engine.processAction(modSt, { type: 'MODERATE_ELIMINATE', playerJid: guard.jid, payload: { targetNumber: guard.seat } }).state;
+  modSt = engine.processAction(modSt, { type: 'MODERATE_ELIMINATE', playerJid: tracker.jid, payload: { targetNumber: tracker.seat } }).state;
+  modSt = engine.processAction(modSt, { type: 'MODERATE_ELIMINATE', playerJid: sk.jid, payload: { targetNumber: sk.seat } }).state;
+  modSt = engine.processAction(modSt, { type: 'MODERATE_ELIMINATE', playerJid: jester.jid, payload: { targetNumber: jester.seat } }).state;
+
+  assert.equal(modSt.nightActions.seerTargetJid, undefined);
+  assert.equal(modSt.nightActions.guardianTargetJid, undefined);
+  assert.equal(modSt.nightActions.trackerTargetJid, undefined);
+  assert.equal(modSt.nightActions.skTargetJid, undefined);
+
+  // Resolve Night 2 -> Sheriff's target (Jester) already died, so Sheriff MUST keep 2 bullets!
+  const modResolved = engine.processAction(modSt, { type: 'RESOLVE_NIGHT', playerJid: modSt.hostJid });
+  assert.equal(modResolved.state.players.find((p) => p.jid === sheriff.jid).bulletsLeft, 2);
+  assert.equal(modResolved.state.telemetry.sheriffShotsFiredByJid[sheriff.jid] ?? 0, 0);
+
+  // Also test MODERATE_ELIMINATE on Sheriff itself clears sheriffTargetJid
+  let modSheriffSt = engine.processAction(n2Base, {
+    type: 'NIGHT_ACTION',
+    playerJid: sheriff.jid,
+    isDirectMessage: true,
+    payload: { targetNumber: wolf.seat },
+  }).state;
+  modSheriffSt = engine.processAction(modSheriffSt, {
+    type: 'MODERATE_ELIMINATE',
+    playerJid: sheriff.jid,
+    payload: { targetNumber: sheriff.seat },
+  }).state;
+  assert.equal(modSheriffSt.nightActions.sheriffTargetJid, undefined);
+
+  // Also verify Tracker does NOT report a phantom visit for a player moderated out mid-night
+  let trackerSt = n2Base;
+  trackerSt = engine.processAction(trackerSt, {
+    type: 'NIGHT_ACTION',
+    playerJid: sk.jid,
+    isDirectMessage: true,
+    payload: { targetNumber: villager.seat },
+  }).state;
+  trackerSt = engine.processAction(trackerSt, {
+    type: 'NIGHT_ACTION',
+    playerJid: tracker.jid,
+    isDirectMessage: true,
+    payload: { targetNumber: sk.seat },
+  }).state;
+  trackerSt = engine.processAction(trackerSt, {
+    type: 'MODERATE_ELIMINATE',
+    playerJid: sk.jid,
+    payload: { targetNumber: sk.seat },
+  }).state;
+  assert.equal(trackerSt.nightActions.skTargetJid, undefined);
+  const trackerRes = engine.processAction(trackerSt, { type: 'RESOLVE_NIGHT', playerJid: trackerSt.hostJid });
+  const trackerDm = (trackerRes.directMessages ?? []).find((dm) => dm.recipientJid === tracker.jid);
+  assert.ok(trackerDm, 'Tracker must receive tracking DM');
+  assert.match(trackerDm.text, /tidak keluar rumah semalam/i);
+  assert.doesNotMatch(trackerDm.text, new RegExp(villager.name));
+
+  // Part B: Simultaneous kill — Wolf kills Sheriff & Sheriff shoots Wolf on Night 2 -> BOTH die, sheriffHits=1!
+  let simSt = n2Base;
+  simSt = engine.processAction(simSt, {
+    type: 'NIGHT_ACTION',
+    playerJid: wolf.jid,
+    isDirectMessage: true,
+    payload: { targetNumber: sheriff.seat },
+  }).state;
+  simSt = engine.processAction(simSt, {
+    type: 'NIGHT_ACTION',
+    playerJid: alpha.jid,
+    isDirectMessage: true,
+    payload: { targetNumber: sheriff.seat },
+  }).state;
+  simSt = engine.processAction(simSt, {
+    type: 'NIGHT_ACTION',
+    playerJid: sheriff.jid,
+    isDirectMessage: true,
+    payload: { targetNumber: wolf.seat },
+  }).state;
+  const simEnd = engine.processAction(simSt, { type: 'RESOLVE_NIGHT', playerJid: simSt.hostJid });
+  assert.equal(simEnd.state.players.find((p) => p.jid === wolf.jid).isEliminated, true);
+  assert.equal(simEnd.state.players.find((p) => p.jid === sheriff.jid).isEliminated, true);
+  assert.equal(simEnd.state.telemetry.sheriffHitsByJid[sheriff.jid], 1);
+  assert.equal(simEnd.state.telemetry.sheriffMisfiredJids.length, 0);
+
+  // Part C: Guardian blocks Sheriff misfire on Villager -> Villager survives, Sheriff survives, guardianSaves=1!
+  let guardBlockSt = n2Base;
+  guardBlockSt = engine.processAction(guardBlockSt, {
+    type: 'NIGHT_ACTION',
+    playerJid: guard.jid,
+    isDirectMessage: true,
+    payload: { targetNumber: villager.seat },
+  }).state;
+  guardBlockSt = engine.processAction(guardBlockSt, {
+    type: 'NIGHT_ACTION',
+    playerJid: sheriff.jid,
+    isDirectMessage: true,
+    payload: { targetNumber: villager.seat },
+  }).state;
+  const guardBlockEnd = engine.processAction(guardBlockSt, {
+    type: 'RESOLVE_NIGHT',
+    playerJid: guardBlockSt.hostJid,
+  });
+  assert.equal(guardBlockEnd.state.players.find((p) => p.jid === villager.jid).isEliminated, false);
+  assert.equal(guardBlockEnd.state.players.find((p) => p.jid === sheriff.jid).isEliminated, false);
+  assert.equal(guardBlockEnd.state.telemetry.sheriffMisfiredJids.length, 0);
+  assert.equal(guardBlockEnd.state.telemetry.guardianSavesByJid[guard.jid], 1);
+});
+
+// ============================================================================
+// 13. W3 AUDIT: JESTER AFK IDLE-KILL DOES NOT WIN
+// ============================================================================
+
+test('13. Jester eliminated via 2 consecutive AFK timeouts does NOT win', () => {
+  const engine = new WerewolfEngine();
+  const { state: baseState } = startToNight1(engine, 6, { seed: 505 });
+  let state = assignExplicitRoles(baseState, {
+    1: 'werewolf',
+    2: 'seer',
+    3: 'guardian',
+    4: 'sheriff',
+    5: 'jester',
+    6: 'villager',
+  });
+  const [wolf, seer, guard, sheriff, jester, villager] = state.players;
+
+  // Round 1: Everyone votes SKIP except Jester (AFK #1)
+  state = engine.processAction(state, { type: 'RESOLVE_NIGHT', playerJid: state.hostJid }).state;
+  state = engine.processAction(state, { type: 'OPEN_VOTE', playerJid: state.hostJid }).state;
+  for (const voter of [wolf, seer, guard, sheriff, villager]) {
+    state = engine.processAction(state, {
+      type: 'VOTE',
+      playerJid: voter.jid,
+      isDirectMessage: true,
+      payload: { skip: true },
+    }).state;
+  }
+  const r1 = engine.processAction(state, { type: 'RESOLVE_VOTES', playerJid: state.hostJid });
+  assert.equal(r1.state.status, 'vote_resolution');
+  assert.equal(r1.state.players.find((p) => p.jid === jester.jid).consecutiveAfkRounds, 1);
+  assert.equal(r1.state.players.find((p) => p.jid === jester.jid).isEliminated, false);
+
+  // Round 2: Everyone votes SKIP except Jester (AFK #2) -> Jester dies by AFK & NEVER wins!
+  let n2 = engine.processAction(r1.state, { type: 'START_NIGHT', playerJid: r1.state.hostJid }).state;
+  n2 = engine.processAction(n2, { type: 'RESOLVE_NIGHT', playerJid: n2.hostJid }).state;
+  let d2 = engine.processAction(n2, { type: 'OPEN_VOTE', playerJid: n2.hostJid }).state;
+  for (const voter of [wolf, seer, guard, sheriff, villager]) {
+    d2 = engine.processAction(d2, {
+      type: 'VOTE',
+      playerJid: voter.jid,
+      isDirectMessage: true,
+      payload: { skip: true },
+    }).state;
+  }
+  const r2 = engine.processAction(d2, { type: 'RESOLVE_VOTES', playerJid: d2.hostJid });
+  const deadJester = r2.state.players.find((p) => p.jid === jester.jid);
+  assert.equal(deadJester.isEliminated, true);
+  assert.equal(deadJester.eliminatedBy, 'afk');
+  assert.equal(r2.state.status, 'vote_resolution'); // Game continues, Jester did NOT win!
+  assert.notEqual(r2.state.winnerFaction, 'neutral');
+});

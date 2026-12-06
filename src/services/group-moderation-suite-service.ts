@@ -490,12 +490,7 @@ export class GroupModerationSuiteService implements Service {
   muteForSystem(groupJid: string, targetJid: string, systemActorTag: string, durationMs: number): boolean {
     const now = Date.now()
     const existing = this.getMute(groupJid, targetJid)
-    if (
-      existing &&
-      existing.expiresAt > now &&
-      !existing.mutedBy.startsWith('system:werewolf:') &&
-      existing.expiresAt > now + durationMs
-    ) {
+    if (existing && existing.expiresAt > now && !existing.mutedBy.startsWith('system:werewolf:')) {
       return false
     }
     if (existing && existing.targetJid !== targetJid) {

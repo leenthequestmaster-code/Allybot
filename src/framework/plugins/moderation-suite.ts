@@ -133,15 +133,16 @@ function parseDuration(input: string): { ms: number; text: string } | undefined 
   return undefined
 }
 
-const WEREWOLF_EMERGENCY_STOP_RE = /^[!./?]?(?:ww|werewolf)\s+(?:stop|cancel|batal)\b/i
+const WEREWOLF_EMERGENCY_STOP_RE = /^[!./?](?:ww|werewolf)\s+(?:stop|cancel|batal)\s*$/i
 
 function isWerewolfEmergencyStopExempt(
   suite: GroupModerationSuiteService,
   groupJid: string,
   senderJid: string,
-  text?: string,
+  message: CoreMessage,
 ): boolean {
-  const trimmed = text?.trim() ?? ''
+  if (message.media || message.nonTextKind || message.isForwarded) return false
+  const trimmed = message.text?.trim() ?? ''
   if (!trimmed || !WEREWOLF_EMERGENCY_STOP_RE.test(trimmed)) return false
   try {
     return Boolean(suite.getMute(groupJid, senderJid)?.mutedBy.startsWith('system:werewolf:'))
@@ -186,7 +187,7 @@ export function createModerationSuitePlugin(whatsapp: WhatsAppPort): Plugin {
           return { allowed: true }
         }
         if (!muted) return { allowed: true }
-        if (isWerewolfEmergencyStopExempt(suite, group, message.senderJid, message.text)) {
+        if (isWerewolfEmergencyStopExempt(suite, group, message.senderJid, message)) {
           return { allowed: true }
         }
         // Best-effort delete: !mute promises every muted message is
@@ -1165,7 +1166,7 @@ export function createModerationSuitePlugin(whatsapp: WhatsAppPort): Plugin {
 
         // Cek Mute
         if (suite.isMuted(group, sender)) {
-          if (isWerewolfEmergencyStopExempt(suite, group, sender, text)) {
+          if (isWerewolfEmergencyStopExempt(suite, group, sender, message)) {
             return
           }
           if (whatsapp.deleteMessage) {

@@ -571,7 +571,7 @@ function formatCompactTargets(
 function formatRevealedDeathRole(player: WerewolfPlayer): string {
   const role = player.role ?? 'villager';
   if (role === 'infected' && !player.isTransformed) {
-    return `${WEREWOLF_ROLE_LABELS.infected} (Belum Berubah)`;
+    return WEREWOLF_ROLE_LABELS.villager;
   }
   if (role === 'jester' && player.transformedFromExecutioner) {
     return `${WEREWOLF_ROLE_LABELS.jester} (Eks-Executioner)`;
@@ -1291,10 +1291,23 @@ function resolveNightPhase(
   // -------------------------------------------------------------------------
   // STEP 3: SIMULTANEOUS KILLS (WOLF PACK + ALPHA 2ND + SHERIFF + SK)
   // -------------------------------------------------------------------------
+  const alphaWolf = state.players.find((p) => !p.isEliminated && p.role === 'alpha_wolf');
+  const rawAlphaSecondTargetJid =
+    alphaWolf && state.nightActions.alphaSecondTargetJid
+      ? state.nightActions.alphaSecondTargetJid
+      : undefined;
+  let alphaSecondTargetJid =
+    rawAlphaSecondTargetJid &&
+    state.players.some((p) => p.jid === rawAlphaSecondTargetJid && !p.isEliminated)
+      ? rawAlphaSecondTargetJid
+      : undefined;
+
   const wolfTargetCounts = new Map<string, number>();
   for (const [wolfJid, target] of Object.entries(state.nightActions.werewolfTargets)) {
     const wolf = state.players.find((p) => p.jid === wolfJid && !p.isEliminated && isActiveWolf(p));
     if (!wolf || target === 'SKIP') continue;
+    if (!state.players.some((p) => p.jid === target && !p.isEliminated)) continue;
+    if (alphaSecondTargetJid && target === alphaSecondTargetJid) continue;
     wolfTargetCounts.set(target, (wolfTargetCounts.get(target) ?? 0) + 1);
   }
 
@@ -1318,23 +1331,49 @@ function resolveNightPhase(
     wolfPrimaryTargetJid = shuffled.items[0];
   }
 
-  const alphaWolf = state.players.find((p) => !p.isEliminated && p.role === 'alpha_wolf');
-  const alphaSecondTargetJid =
-    alphaWolf && state.nightActions.alphaSecondTargetJid
-      ? state.nightActions.alphaSecondTargetJid
-      : undefined;
-  if (alphaWolf && alphaSecondTargetJid) {
+  // Fallback to Alpha's primary target if pack tally excluded alphaSecondTargetJid and became empty
+  if (alphaWolf && alphaSecondTargetJid && !wolfPrimaryTargetJid) {
+    const alphaPrimary = state.nightActions.werewolfTargets[alphaWolf.jid];
+    if (
+      alphaPrimary &&
+      alphaPrimary !== 'SKIP' &&
+      alphaPrimary !== alphaSecondTargetJid &&
+      state.players.some((p) => p.jid === alphaPrimary && !p.isEliminated)
+    ) {
+      wolfPrimaryTargetJid = alphaPrimary;
+    }
+  }
+
+  // Only consume Bloodlust cooldown when 2 distinct alive targets are actually attacked
+  const bloodlustExecuting = Boolean(
+    alphaWolf &&
+      alphaSecondTargetJid &&
+      wolfPrimaryTargetJid &&
+      wolfPrimaryTargetJid !== alphaSecondTargetJid,
+  );
+  if (bloodlustExecuting) {
     state.alphaBloodlustLastUsedDay = state.day;
+  } else if (alphaSecondTargetJid && !wolfPrimaryTargetJid) {
+    // Primary target died pre-resolution; convert remaining target to single kill without spending cooldown
+    wolfPrimaryTargetJid = alphaSecondTargetJid;
+    alphaSecondTargetJid = undefined;
+  } else {
+    alphaSecondTargetJid = undefined;
   }
 
   const sheriff = state.players.find((p) => !p.isEliminated && p.role === 'sheriff');
-  const sheriffShotTargetJid =
+  const rawSheriffTargetJid =
     sheriff &&
     state.day >= 2 &&
     (sheriff.bulletsLeft ?? 0) > 0 &&
     state.nightActions.sheriffTargetJid &&
     state.nightActions.sheriffTargetJid !== 'SKIP'
       ? state.nightActions.sheriffTargetJid
+      : undefined;
+  const sheriffShotTargetJid =
+    rawSheriffTargetJid &&
+    state.players.some((p) => p.jid === rawSheriffTargetJid && !p.isEliminated)
+      ? rawSheriffTargetJid
       : undefined;
   if (sheriff && sheriffShotTargetJid) {
     sheriff.bulletsLeft = Math.max(0, (sheriff.bulletsLeft ?? 0) - 1);
@@ -2475,11 +2514,11 @@ export class WerewolfEngine implements GameEngine<WerewolfState, WerewolfAction>
           skipBoardRender: true,
         };
       }
-      const actor = state.players.find((p) => p.jid === action.playerJid && !p.isEliminated);
-      if (!actor && action.playerJid !== state.hostJid) {
+      if (action.playerJid !== state.hostJid) {
         return {
           success: false,
-          error: 'Hanya host atau warga yang masih hidup yang dapat membuka voting.',
+          error:
+            'Hanya host yang dapat langsung membuka voting. Gunakan `siap vote` untuk mempercepat sidang.',
           state,
           skipBoardRender: true,
         };
@@ -2617,6 +2656,27 @@ export class WerewolfEngine implements GameEngine<WerewolfState, WerewolfAction>
       target.eliminatedBy = 'moderation';
 
       delete state.nightActions.werewolfTargets[target.jid];
+      if (target.role === 'alpha_wolf') {
+        state.nightActions.alphaSecondTargetJid = undefined;
+      }
+      if (target.role === 'seer') {
+        state.nightActions.seerTargetJid = undefined;
+      }
+      if (target.role === 'guardian') {
+        state.nightActions.guardianTargetJid = undefined;
+      }
+      if (target.role === 'sheriff') {
+        state.nightActions.sheriffTargetJid = undefined;
+      }
+      if (target.role === 'tracker') {
+        state.nightActions.trackerTargetJid = undefined;
+      }
+      if (target.role === 'serial_killer') {
+        state.nightActions.skTargetJid = undefined;
+      }
+      state.nightActions.actedJids = state.nightActions.actedJids.filter(
+        (jid) => jid !== target.jid,
+      );
       delete state.dayVotes[target.jid];
       state.readyToVoteJids = state.readyToVoteJids.filter((jid) => jid !== target.jid);
 

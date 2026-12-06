@@ -1124,10 +1124,15 @@ export class WhatsAppConnection implements WhatsAppPort, NativeQuickReplyTranspo
       .sort((left, right) => left.subject.localeCompare(right.subject) || left.jid.localeCompare(right.jid))
   }
 
-  async getGroupMetadata(groupJid: string): Promise<WhatsAppGroupMetadata> {
+  async getGroupMetadata(
+    groupJid: string,
+    options?: { readonly bypassCache?: boolean },
+  ): Promise<WhatsAppGroupMetadata> {
     if (!isGroupJid(groupJid)) throw new Error('group metadata is only available for WhatsApp groups')
-    const cached = this.groupMetadataCache.get(groupJid)
-    if (cached && cached.expiresAt > Date.now()) return cached.metadata
+    if (!options?.bypassCache) {
+      const cached = this.groupMetadataCache.get(groupJid)
+      if (cached && cached.expiresAt > Date.now()) return cached.metadata
+    }
 
     const socket = this.requireSocket()
     const ownLid = (socket.user as { lid?: string } | undefined)?.lid
@@ -1165,6 +1170,7 @@ export class WhatsAppConnection implements WhatsAppPort, NativeQuickReplyTranspo
       subject,
       ...(ownerJid ? { ownerJid } : {}),
       ...(description ? { description } : {}),
+      announce: Boolean(metadata.announce),
       participants,
     }
     this.groupMetadataCache.set(groupJid, { metadata: result, expiresAt: Date.now() + 300_000 })
@@ -1196,12 +1202,16 @@ export class WhatsAppConnection implements WhatsAppPort, NativeQuickReplyTranspo
       this.logger.warn({ errorName: error instanceof Error ? error.name : 'UnknownError' }, 'group participant update failed')
       throw error
     }
-  }    async groupSettingUpdate(groupJid: string, setting: GroupSettingValue): Promise<void> {
+  }
+
+  async groupSettingUpdate(groupJid: string, setting: GroupSettingValue): Promise<void> {
     if (!isGroupJid(groupJid)) throw new Error('group setting update is only available for WhatsApp groups')
     const socket = this.requireSocket()
 
     try {
+      this.groupMetadataCache.delete(groupJid)
       await withTimeout(socket.groupSettingUpdate(groupJid, setting), 20_000, 'group setting update')
+      this.groupMetadataCache.delete(groupJid)
     } catch (error) {
       this.logger.warn({ errorName: error instanceof Error ? error.name : 'UnknownError' }, 'group setting update failed')
       throw error
