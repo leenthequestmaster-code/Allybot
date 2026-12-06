@@ -548,9 +548,9 @@ export class ArcadeService {
     const clean = params.text.trim();
     const resolvedPlayerJid = this.resolveSessionPlayerJid(session, params.senderJid);
 
-    // 1. LMS Quiz secret DM answer: "A" | "B" | "C" | "D" or "!lms A"
+    // 1. LMS Quiz secret DM answer: "A" | "B" | "C" | "D" or "!lms A" / ".lms A"
     if (session.gameType === 'lms_quiz' && session.state.status === 'question_open') {
-      const m = clean.match(/^(?:!?(?:lms|jawab|answer)\s+)?([A-Da-d])$/);
+      const m = clean.match(/^(?:[!./?]?(?:lms|jawab|answer)\s+)?([A-Da-d])$/);
       if (m) {
         return await this.dispatchAction({
           groupJid: session.groupJid,
@@ -600,7 +600,7 @@ export class ArcadeService {
 
     // 3. Werewolf secret DM night action: "<num>" | "kill <num>" | "terawang <num>" | "lindungi <num>" | "skip"
     if (session.gameType === 'werewolf' && session.state.status === 'night') {
-      if (/^(?:!?(?:ww|werewolf)\s+)?(?:skip|lewat)$/i.test(clean)) {
+      if (/^(?:[!./?]?(?:ww|werewolf)\s+)?(?:skip|lewat)$/i.test(clean)) {
         return await this.dispatchAction({
           groupJid: session.groupJid,
           renderPng: false,
@@ -613,7 +613,7 @@ export class ArcadeService {
         });
       }
       const m = clean.match(
-        /^(?:(?:!?(?:ww|werewolf)s+)?(?:kill|bunuh|mangsa|seer|terawang|cek|guard|lindungi|lindung|protect)\s+)?#?(\d{1,2})$/i,
+        /^(?:(?:[!./?]?(?:ww|werewolf)\s+)?(?:kill|bunuh|mangsa|seer|terawang|cek|guard|lindungi|lindung|protect)\s+)?#?(\d{1,2})$/i,
       );
       if (m) {
         return await this.dispatchAction({

@@ -491,12 +491,19 @@ export class MinigamesService {
     challengerJid: string;
     challengerName: string;
     opponentJid?: string | null;
+    prefix?: string;
   }): MinigameActionResponse {
     const { chatJid, gameType } = params;
     const challengerJid = normalizeUserJid(params.challengerJid);
     const opponentJid = params.opponentJid ? normalizeUserJid(params.opponentJid) : null;
     const gameLabel = getGameDisplayName(gameType);
-    const cmdAlias = gameType === 'connect4' ? '!c4' : gameType === 'tictactoe' ? '!ttt' : '!dam';
+    const cmdPrefix = params.prefix ?? '!';
+    const cmdAlias =
+      gameType === 'connect4'
+        ? `${cmdPrefix}c4`
+        : gameType === 'tictactoe'
+          ? `${cmdPrefix}ttt`
+          : `${cmdPrefix}dam`;
 
     if (this.sessions.has(chatJid)) {
       return {
@@ -1089,7 +1096,7 @@ export class MinigamesService {
     if (isDraw) {
       resultBanner = `🤝 *PERMAINAN SERI (DRAW)!*\nKedua pemain bermain seimbang di ${gameLabel}.`;
     } else {
-      resultBanner = `🏆 *SKAKMAT / KEMENANGAN!*\nSelamat ${formatMentionTag(winnerJid!)} (${winnerName}) keluar sebagai pemenang!`;
+      resultBanner = `🏆 *KEMENANGAN!*\nSelamat ${formatMentionTag(winnerJid!)} (${winnerName}) keluar sebagai pemenang!`;
     }
 
     const mentions = [session.p1Jid, session.p2Jid].filter(

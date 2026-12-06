@@ -5,6 +5,7 @@ import { CommandRegistry } from '../dist/framework/command-registry.js'
 import { EventBus } from '../dist/framework/event-bus.js'
 import { ServiceRegistry } from '../dist/framework/service-registry.js'
 import { utilityPlugin } from '../dist/framework/plugins/utility.js'
+import { COMMAND_HELP_MAP } from '../dist/framework/command-help-registry.js'
 
 const logger = pino({ level: 'silent' })
 
@@ -133,4 +134,23 @@ test('fun commands stay within bounded ranges and reject malformed dice', async 
     senderJid: challenged,
   }))
   assert.match(whatsapp.sent.at(-1).text, /Format:/)
+})
+
+
+test('command-help-registry covers all 23 fun commands with valid metadata', () => {
+  const funCommands = [
+    'catur', 'review', 'leaderboardchess', 'elochess',
+    'connect4', 'random', 'choose', 'tictactoe', 'dam', 'flip', 'roll', 'truth', 'dare', 'rps', '8ball',
+    'wordle', 'lms', 'blackjack', 'uno', 'cashguns', 'ludo', 'werewolf', 'arcade',
+  ]
+  assert.equal(funCommands.length, 23)
+  for (const name of funCommands) {
+    const entry = COMMAND_HELP_MAP[name]
+    assert.ok(entry, `missing COMMAND_HELP_MAP entry for fun command: ${name}`)
+    assert.ok(entry.summary.trim().length > 0, `empty summary for ${name}`)
+    assert.ok(entry.description.trim().length > 0, `empty description for ${name}`)
+    assert.ok(entry.usage.trim().length > 0, `empty usage for ${name}`)
+    assert.ok(Array.isArray(entry.examples) && entry.examples.length > 0, `missing examples for ${name}`)
+    assert.ok(['Q', 'R', 'N', 'C'].includes(entry.type), `invalid type for ${name}: ${entry.type}`)
+  }
 })

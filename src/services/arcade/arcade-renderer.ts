@@ -1,5 +1,5 @@
 // ============================================================================
-// ALLYBOT 10-MINIGAME ARCADE VISUAL RENDERER (SATORI + RESVG + SHARP)
+// ALLYBOT 7-MINIGAME ARCADE VISUAL RENDERER (SATORI + RESVG + SHARP)
 // Renders clean, high-contrast 1:1 / 4:3 PNG boards & HUD cards for all 10 games
 // ============================================================================
 
@@ -2125,7 +2125,7 @@ async function renderArcadeSummaryCardPng(params: {
 }
 
 /**
- * Unified visual dispatcher that renders any of the 10 Arcade game states into a PNG Buffer.
+ * Unified visual dispatcher that renders any of the Arcade game states into a PNG Buffer.
  */
 export async function renderArcadeGameStatePng(
   gameType: string,
@@ -2158,27 +2158,6 @@ export async function renderArcadeGameStatePng(
         footer: s.winnerJid
           ? `Pemenang: ${s.players.find((p) => p.jid === s.winnerJid)?.name ?? ''}`
           : 'Ketik .pass @target untuk mengoper bom!',
-      });
-    }
-    case 'lms_quiz': {
-      const s = state as LmsQuizState;
-      const q = s.currentQuestion;
-      return await renderArcadeSummaryCardPng({
-        title: 'LAST MAN STANDING QUIZ',
-        subtitle: `Ronde ${s.round} • ${q?.category ?? 'Lobby'}`,
-        rows: q
-          ? [
-              { left: `A. ${q.options.A}`, right: 'Via DM' },
-              { left: `B. ${q.options.B}`, right: 'Via DM' },
-              { left: `C. ${q.options.C}`, right: 'Via DM' },
-              { left: `D. ${q.options.D}`, right: 'Via DM' },
-            ]
-          : s.players.map((p) => ({
-              left: p.name,
-              right: p.isEliminated ? 'Gugur' : `${p.score ?? 0} Poin`,
-              highlight: !p.isEliminated,
-            })),
-        footer: q ? q.prompt.slice(0, 64) : 'Jawab rahasia via DM ke bot!',
       });
     }
     case 'blackjack': {

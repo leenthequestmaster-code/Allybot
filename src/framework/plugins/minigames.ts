@@ -163,6 +163,7 @@ export function createMinigamesPlugin(
         challengerJid: senderJid,
         challengerName: senderName,
         opponentJid: null,
+        prefix: ctx.prefix,
       });
       await dispatchAction(ctx, res, activeWhatsapp);
       return;
@@ -255,7 +256,6 @@ export function createMinigamesPlugin(
     if (
       sub.startsWith('@') ||
       targetRaw ||
-      (!sub && targetRaw) ||
       (targetRaw && !['board', 'papan', 'bot', 'open', 'join', 'acc', 'decline', 'cancel', 'remis', 'draw', 'menyerah', 'resign'].includes(sub))
     ) {
       if (!targetRaw) {
@@ -273,6 +273,7 @@ export function createMinigamesPlugin(
         challengerJid: senderJid,
         challengerName: senderName,
         opponentJid,
+        prefix: ctx.prefix,
       });
       await dispatchAction(ctx, res, activeWhatsapp);
       return;

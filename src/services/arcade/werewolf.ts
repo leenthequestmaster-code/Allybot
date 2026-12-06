@@ -215,7 +215,7 @@ function finalizeGame(
     '*Faksi Warga Desa:*',
     villagerLines,
     '',
-    'Ketik `!ww start` untuk ronde baru atau `!arcade` untuk melihat leaderboard.',
+    'Gunakan perintah *ww start* untuk ronde baru atau *arcade* untuk melihat leaderboard.',
   ]
     .filter((line, idx, arr) => !(line === '' && arr[idx - 1] === ''))
     .join('\n')
@@ -410,7 +410,7 @@ function resolveNightPhase(
     formatAliveRoster(state.players),
     deadLine ? `\n☠️ *Gugur:* ${deadLine}` : '',
     '',
-    `⏳ Waktu diskusi *${discussionSec} detik*. Ketik \`!ww vote\` kapan saja untuk langsung membuka voting.`,
+    `⏳ Waktu diskusi *${discussionSec} detik*. Ketik \`ww vote\` (dengan prefix bot) kapan saja untuk langsung membuka voting.`,
   ]
     .filter(Boolean)
     .join('\n');
@@ -443,7 +443,7 @@ function openDayVotePhase(state: WerewolfState): GameActionResult<WerewolfState>
     `*Daftar Target (${alive.length} hidup):*`,
     formatAliveRoster(state.players),
     '',
-    'Cara vote: ketik `vote <angka>` atau `!ww vote <angka>` (ketik `vote skip` untuk abstain).',
+    'Cara vote: ketik `vote <angka>` atau `ww vote <angka>` (ketik `vote skip` untuk abstain).',
   ].join('\n');
 
   state.lastSummary = broadcastMessage;
@@ -561,8 +561,8 @@ export function buildWerewolfLobbyBroadcast(state: WerewolfState): string {
     `*Pemain (${state.players.length}/20):*`,
     formatAliveRoster(state.players),
     '',
-    '• Ketik `!ww join` (atau cukup ketik `join`) untuk bergabung.',
-    '• Minimal *4 pemain* (ideal 5–12). Host ketik `!ww start` untuk memulai!',
+    '• Ketik `join` (atau perintah *ww join*) untuk bergabung.',
+    '• Minimal *4 pemain* (ideal 5–12). Host jalankan *ww start* untuk memulai!',
   ].join('\n');
 }
 
@@ -698,8 +698,8 @@ export class WerewolfEngine implements GameEngine<WerewolfState, WerewolfAction>
           formatAliveRoster(state.players),
           '',
           state.players.length >= this.minPlayers
-            ? 'Host bisa ketik `!ww start` kapan saja untuk memulai!'
-            : `Minimal *${this.minPlayers} pemain* untuk memulai (\`!ww join\` atau ketik \`join\`).`,
+            ? 'Host dapat memulai kapan saja dengan perintah *ww start*!'
+            : `Minimal *${this.minPlayers} pemain* untuk memulai (ketik \`join\` atau *ww join*).`,
         ].join('\n'),
       };
     }

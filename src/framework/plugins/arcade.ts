@@ -1,6 +1,6 @@
 /**
  * @file arcade.ts
- * @description Official Allybot Plugin for the 10-Minigame Arcade Suite.
+ * @description Official Allybot Plugin for the 7-Minigame Arcade Suite.
  * Commands registered:
  *   - !wordle (aliases: !katla)
  *   - !tarot (aliases: !arcana)
@@ -95,19 +95,19 @@ export function isArcadeMoveOrDm(
   if (isDm && msg.senderJid) {
     const dmSession = service.getActiveSessionForPlayerDm(msg.senderJid);
     if (!dmSession) return false;
-    if (dmSession.gameType === 'lms_quiz' && /^(?:!?(?:lms|jawab|answer)\s+)?[A-Da-d]$/.test(text)) {
+    if (dmSession.gameType === 'lms_quiz' && /^(?:[!./?]?(?:lms|jawab|answer)\s+)?[A-Da-d]$/.test(text)) {
       return true;
     }
     if (
       dmSession.gameType === 'cash_and_guns' &&
-      /^(?:!?aim|bidik|tembak)\s+/i.test(text)
+      /^(?:[!./?]?(?:aim|bidik|tembak))\s+/i.test(text)
     ) {
       return true;
     }
     if (
       dmSession.gameType === 'werewolf' &&
       dmSession.state?.status === 'night' &&
-      /^(?:(?:!?(?:ww|werewolf)\s+)?(?:kill|bunuh|mangsa|seer|terawang|cek|guard|lindungi|lindung|protect)\s+)?(?:#?\d{1,2}|skip|lewat)$/i.test(text)
+      /^(?:(?:[!./?]?(?:ww|werewolf)\s+)?(?:kill|bunuh|mangsa|seer|terawang|cek|guard|lindungi|lindung|protect)\s+)?(?:#?\d{1,2}|skip|lewat)$/i.test(text)
     ) {
       return true;
     }
@@ -1036,7 +1036,7 @@ export function createArcadePlugin(
       context.commands.register({
         name: 'arcade',
         aliases: ['arcadelb', 'arcadestats'],
-        description: 'Lihat leaderboard skor dan statistik 10 Minigames Arcade',
+        description: 'Lihat leaderboard skor dan statistik 7 Minigames Arcade',
         category: 'fun',
         menuOrder: 30,
         cooldownMs: 2000,

@@ -499,6 +499,40 @@ describe('Allybot Minigames Suite — Reworked & Casual Turn-Based Verification'
     });
   });
 
+    it('uses KEMENANGAN banner without SKAKMAT and dynamic prefix in createChallenge', async () => {
+      const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'allybot-mg-w3-'));
+      const svc = new MinigamesService({ dbPath: path.join(tmpDir, 'mg.db') });
+      svc.start();
+      const chatJid = '120363019@g.us';
+      const p1 = '628111111112@s.whatsapp.net';
+      const p2 = '628222222223@s.whatsapp.net';
+
+      const openChal = svc.createChallenge({
+        chatJid,
+        gameType: 'connect4',
+        challengerJid: p1,
+        challengerName: 'Ani',
+        opponentJid: null,
+        prefix: '.',
+      });
+      assert.equal(openChal.ok, true);
+      assert.match(openChal.message, /\.c4 acc/);
+      assert.doesNotMatch(openChal.message, /!c4 acc/);
+
+      const acc = await svc.acceptChallenge({
+        chatJid,
+        accepterJid: p2,
+        accepterName: 'Bima',
+      });
+      assert.equal(acc.ok, true);
+
+      const resignRes = await svc.resignMatch(chatJid, p2);
+      assert.equal(resignRes.ok, true);
+      assert.match(resignRes.message, /🏆 \*KEMENANGAN!\*/);
+      assert.doesNotMatch(resignRes.message, /SKAKMAT/);
+
+      await svc.stop();
+    });
   // ==========================================================================
   // 5. SATORI VISUAL RENDERING (WITH BASE64 AVATARS & CLEAN HUD)
   // ==========================================================================

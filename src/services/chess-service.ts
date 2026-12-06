@@ -2663,6 +2663,7 @@ export class ChessService implements Service {
     userName: string,
     moveInput: string,
     nowMs = Date.now(),
+    prefix?: string,
   ): {
     solved: boolean
     puzzle: TacticalPuzzleSpec
@@ -2672,7 +2673,8 @@ export class ChessService implements Service {
   } | { error: string } {
     const session = this.activePuzzles.get(`${chatJid}:${userJid}`)
     if (!session) {
-      return { error: 'Kamu belum memulai teka-teki taktis. Ketik *!catur puzzle* terlebih dahulu!' }
+      const cmdHint = prefix ? `*${prefix}catur puzzle*` : 'perintah *catur puzzle*'
+      return { error: `Kamu belum memulai teka-teki taktis. Jalankan ${cmdHint} terlebih dahulu.` }
     }
     const clean = moveInput.trim().replace(/[+#!?]/g, '').toLowerCase()
     const expectedSan = session.puzzle.solutionSan.replace(/[+#!?]/g, '').toLowerCase()

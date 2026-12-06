@@ -552,7 +552,7 @@ export function createChessPlugin(whatsapp: WhatsAppPort, options?: { botDelayMs
               return
             }
 
-            const res = chess.solvePuzzle(chatJid, senderJid, senderName, answerArg)
+            const res = chess.solvePuzzle(chatJid, senderJid, senderName, answerArg, Date.now(), ctx.prefix)
             if ('error' in res) {
               await ctx.reply(res.error)
               return

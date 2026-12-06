@@ -961,3 +961,44 @@ test('W2: !review semaphore (max 2 concurrent), temp file cleanup on error, and 
     rmSync(dir, { recursive: true, force: true })
   }
 })
+
+test('W3: solvePuzzle without active session uses neutral or dynamic prefix', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'allybot-chess-puzzle-prefix-'))
+  try {
+    const chess = new ChessService(join(dir, 'allybot-chess.sqlite'), logger)
+    chess.initialize({ logger, config: { commandPrefix: '.', defaultCooldownMs: 0 }, services: null })
+
+    const noPrefix = chess.solvePuzzle('120363000500@g.us', '628111111111@s.whatsapp.net', 'User', 'Re8#')
+    assert.ok('error' in noPrefix)
+    assert.ok(!noPrefix.error.includes('!catur'))
+    assert.ok(noPrefix.error.includes('catur puzzle'))
+
+    const replies = []
+    const mockWhatsapp = {
+      sendText: async (_j, txt) => replies.push(txt),
+      sendPresence: async () => {},
+    }
+    const plugin = createChessPlugin(mockWhatsapp, { botDelayMs: 0 })
+    const container = createTestContext(chess, mockWhatsapp)
+    await plugin.load(container)
+
+    const caturCmd = container.commands.get('catur')
+    assert.ok(caturCmd)
+    await caturCmd.handler({
+      args: ['puzzle', 'Re8#'],
+      prefix: '.',
+      whatsapp: mockWhatsapp,
+      logger,
+      message: { remoteJid: '120363000500@g.us', senderJid: '628111111111@s.whatsapp.net', pushName: 'User' },
+      reply: async (txt) => replies.push(txt),
+      react: async () => {},
+    })
+    assert.equal(replies.length, 1)
+    assert.ok(replies[0].includes('*.catur puzzle*'))
+    assert.ok(!replies[0].includes('!catur'))
+
+    chess.shutdown({ logger, config: { commandPrefix: '.', defaultCooldownMs: 0 }, services: null })
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})

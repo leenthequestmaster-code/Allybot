@@ -869,3 +869,17 @@ test('12. W2 Hardening: auth guards, Blackjack bet NaN/Infinity, LMS empty quest
   assert.equal(afterP3.success, true);
   assert.equal(afterP3.state.players[1].wounds, 3);
 });
+
+test('13. W3 Polish: KBBI 5-letter dictionary hygiene, LMS Skia renderer & dynamic DM prefixes', async () => {
+  const retiredBadWords = ['APELU', 'AWANI', 'DOKOK', 'DUREN', 'ENJIN', 'LANCI', 'LORIK', 'MISKI', 'PEDUL', 'PINDA', 'PUNCA', 'REMAJ', 'RINGA', 'SAMBU', 'SAMPA', 'SANGA', 'SENJU', 'SEPUP', 'TAMUR', 'TANGI', 'TEPIK', 'TERAN', 'TERNA', 'TINDA', 'TINGI', 'TRUKO', 'UKRAN'];
+  for (const bad of retiredBadWords) {
+    assert.equal(KBBI_5_LETTER_WORDS.includes(bad), false, `retired word still present: ${bad}`);
+  }
+  assert.equal(new Set(KBBI_5_LETTER_WORDS).size, KBBI_5_LETTER_WORDS.length, 'KBBI word list has duplicates');
+
+  const { renderArcadeGameStatePng } = await import('../src/services/arcade/arcade-renderer.js');
+  const lms = new LmsQuizEngine();
+  const s0 = lms.createInitialState({ gameId: 'LMS-R', groupJid: GROUP_JID, host: HOST });
+  const png = await renderArcadeGameStatePng('lms_quiz', s0);
+  assert.ok(png.byteLength > 1000);
+});

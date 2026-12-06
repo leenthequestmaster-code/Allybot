@@ -809,4 +809,35 @@ describe('LID x PN matrix across LMS Quiz and Cash & Guns DM routing', () => {
       rmSync(dir, { recursive: true, force: true });
     }
   });
+
+  test('LMS Quiz DM routing accepts dynamic prefixes like .lms A and /lms A', async () => {
+    for (const dmText of ['.lms A', '/jawab B']) {
+      const dir = mkdtempSync(join(tmpdir(), 'allybot-lms-prefix-'));
+      const svc = new ArcadeService({ dbPath: join(dir, 'arcade.sqlite'), enableAutoTimers: false });
+      try {
+        await svc.startGame({
+          groupJid: GROUP,
+          gameType: 'lms_quiz',
+          hostJid: PN.host,
+          hostName: 'Andi',
+          customConfig: {
+            questions: [{
+              id: 'Q1', category: 'Umum', prompt: 'Tes',
+              options: { A: 'Satu', B: 'Dua', C: 'Tiga', D: 'Empat' },
+              correctOption: 'A',
+            }],
+          },
+          renderPng: false,
+        });
+        await svc.dispatchAction({ groupJid: GROUP, renderPng: false, action: { type: 'JOIN', playerJid: PN.p2, payload: { playerName: 'Budi' } } });
+        await svc.dispatchAction({ groupJid: GROUP, renderPng: false, action: { type: 'START', playerJid: PN.host } });
+        const out = await svc.dispatchDirectMessageAction({ senderJid: PN.host, text: dmText, renderPng: false });
+        assert.equal(out.handled, true, dmText);
+        assert.equal(out.result?.success, true, out.result?.error);
+      } finally {
+        svc.shutdown();
+        rmSync(dir, { recursive: true, force: true });
+      }
+    }
+  });
 });
