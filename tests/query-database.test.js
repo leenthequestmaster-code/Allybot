@@ -8,6 +8,8 @@ import {
   AllybotMemoryService,
   formatWibMs,
   hashMemoryKey,
+  OPS_GROUP_JIDS,
+  PILLAR_GROUP_JIDS,
   wibDateStartMs,
 } from '../dist/services/allybot-memory-service.js'
 
@@ -318,4 +320,99 @@ test('queryDatabase: tanpa koneksi DB -> error, tanpa query', async () => {
   const res = await svc.queryDatabase({ table: 'group_members', agg: 'count' }, GROUP)
   assert.equal(res.ok, false)
   assert.match(res.error, /database tidak tersedia/)
+})
+
+// Routing tabel arsip server-side (insiden 2026-12-06: model meminta
+// tabel legacy/publik untuk grup staff -> 0 baris / throw sender_key).
+// Tabel arsip dipilih dari tier grup (archiveTableFor); pilihan model
+// diabaikan dan koreksi tercatat di amplop.
+const PILLAR_GROUP = [...PILLAR_GROUP_JIDS][0]
+const OPS_GROUP = [...OPS_GROUP_JIDS][0]
+
+function usedSqlTable(svc) {
+  for (const call of svc.sql.calls) {
+    for (const v of call.values) {
+      if (v && typeof v === 'object' && '__identifier' in v) return v.__identifier
+    }
+  }
+  return null
+}
+
+test('queryDatabase arsip: tabel legacy diminta untuk grup pillar -> di-route ke pillar', async () => {
+  const fromMs = Date.UTC(2026, 11, 4, 17)
+  const toMs = Date.UTC(2026, 11, 5, 17)
+  const svc = serviceWithSql([[{ total: 1478, from_ms: fromMs, to_ms: toMs }]])
+  const res = await svc.queryDatabase(
+    { table: 'group_chat_archive', agg: 'count', where: { dateFrom: '2026-12-05', dateTo: '2026-12-05' } },
+    PILLAR_GROUP,
+  )
+  assert.equal(res.ok, true)
+  assert.equal(res.totalCount, 1478)
+  assert.equal(res.table, 'pillar_group_chat_archive')
+  assert.equal(res.filtersApplied.tableRequested, 'group_chat_archive')
+  assert.equal(res.filtersApplied.tableCorrected, true)
+  assert.equal(usedSqlTable(svc), 'allybot_memory.pillar_group_chat_archive')
+})
+
+test('queryDatabase arsip: tabel publik diminta untuk grup pillar -> di-route ke pillar', async () => {
+  const svc = serviceWithSql([[{ total: 1478, from_ms: null, to_ms: null }]])
+  const res = await svc.queryDatabase(
+    { table: 'public_group_chat_archive', agg: 'count' },
+    PILLAR_GROUP,
+  )
+  assert.equal(res.ok, true)
+  assert.equal(res.table, 'pillar_group_chat_archive')
+  assert.equal(res.filtersApplied.tableRequested, 'public_group_chat_archive')
+  assert.equal(res.filtersApplied.tableCorrected, true)
+  assert.equal(usedSqlTable(svc), 'allybot_memory.pillar_group_chat_archive')
+})
+
+test('queryDatabase arsip: tabel pillar diminta untuk grup publik -> di-route ke public', async () => {
+  const svc = serviceWithSql([[{ total: 42, from_ms: null, to_ms: null }]])
+  const res = await svc.queryDatabase(
+    { table: 'pillar_group_chat_archive', agg: 'count' },
+    GROUP,
+  )
+  assert.equal(res.ok, true)
+  assert.equal(res.table, 'public_group_chat_archive')
+  assert.equal(res.filtersApplied.tableRequested, 'pillar_group_chat_archive')
+  assert.equal(res.filtersApplied.tableCorrected, true)
+  assert.equal(usedSqlTable(svc), 'allybot_memory.public_group_chat_archive')
+})
+
+test('queryDatabase arsip: tabel publik diminta untuk grup ops -> di-route ke ops', async () => {
+  const svc = serviceWithSql([[{ total: 7, from_ms: null, to_ms: null }]])
+  const res = await svc.queryDatabase(
+    { table: 'public_group_chat_archive', agg: 'count' },
+    OPS_GROUP,
+  )
+  assert.equal(res.ok, true)
+  assert.equal(res.table, 'ops_group_chat_archive')
+  assert.equal(res.filtersApplied.tableRequested, 'public_group_chat_archive')
+  assert.equal(res.filtersApplied.tableCorrected, true)
+  assert.equal(usedSqlTable(svc), 'allybot_memory.ops_group_chat_archive')
+})
+
+test('queryDatabase arsip: tabel sudah benar -> tanpa koreksi di amplop', async () => {
+  const svc = serviceWithSql([[{ total: 1478, from_ms: null, to_ms: null }]])
+  const res = await svc.queryDatabase(
+    { table: 'pillar_group_chat_archive', agg: 'count' },
+    PILLAR_GROUP,
+  )
+  assert.equal(res.ok, true)
+  assert.equal(res.table, 'pillar_group_chat_archive')
+  assert.equal(res.filtersApplied.tableCorrected, undefined)
+  assert.equal(res.filtersApplied.tableRequested, undefined)
+  assert.equal(usedSqlTable(svc), 'allybot_memory.pillar_group_chat_archive')
+})
+
+test('queryDatabase: tabel non-arsip tidak di-route ulang', async () => {
+  const svc = serviceWithSql([[{ total: 38, from_ms: null, to_ms: null }]])
+  const res = await svc.queryDatabase(
+    { table: 'group_members', agg: 'count', where: { isMember: true } },
+    PILLAR_GROUP,
+  )
+  assert.equal(res.ok, true)
+  assert.equal(res.table, 'group_members')
+  assert.equal(res.filtersApplied.tableCorrected, undefined)
 })
