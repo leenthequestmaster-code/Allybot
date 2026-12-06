@@ -106,6 +106,48 @@ export class TurnSemaphore {
   }
 }
 
+// Batas turn AI bersamaan per chat (grup/DM) — satu chat ramai tidak boleh
+// menghabiskan semua slot semaphore global. Default 3 dari 8 slot.
+export const MAX_CONCURRENT_TURNS_PER_CHAT = 3
+
+// Penolakan saat batas per-chat tercapai — pesan beda dari TURN_BUSY_MESSAGE
+// global ("Di chat ini ...") supaya member/owner bisa membedakan penyebabnya.
+// Dibuat lokal, tanpa angka internal.
+export const PER_CHAT_BUSY_MESSAGE = 'Di chat ini lagi banyak yang nanya barengan nih, coba lagi sebentar ya~ 🙏'
+export class PerChatTurnConcurrencyError extends TurnConcurrencyError {
+  constructor() {
+    super()
+    this.name = 'PerChatTurnConcurrencyError'
+    this.message = 'PerChatTurnConcurrency: no agent turn slot available for this chat'
+  }
+}
+
+// Counter turn per chat (kunci = remoteJid) — mirip TurnSemaphore, tapi
+// per chat. Cek+naik sinkron (atomik per tick, tanpa await di antaranya);
+// release menghapus kunci dari Map saat hitungan jadi 0 supaya Map tidak
+// tumbuh tanpa batas.
+export class PerChatTurnCounter {
+  private readonly counts = new Map<string, number>()
+  constructor(private readonly maxPerChat: number = MAX_CONCURRENT_TURNS_PER_CHAT) {}
+  get maxCount(): number {
+    return this.maxPerChat
+  }
+  activeCountForChat(chatJid: string): number {
+    return this.counts.get(chatJid) ?? 0
+  }
+  tryAcquire(chatJid: string): boolean {
+    const current = this.counts.get(chatJid) ?? 0
+    if (current >= this.maxPerChat) return false
+    this.counts.set(chatJid, current + 1)
+    return true
+  }
+  release(chatJid: string): void {
+    const current = this.counts.get(chatJid) ?? 0
+    if (current <= 1) this.counts.delete(chatJid)
+    else this.counts.set(chatJid, current - 1)
+  }
+}
+
 function turnDeadlineError(): Error {
   const err = new Error('Turn deadline exceeded')
   err.name = 'TimeoutError'
@@ -1203,6 +1245,9 @@ export interface AllysseaAgentServiceOptions {
   // tuning; produksi memakai default TURN_DEADLINE_MS / MAX_CONCURRENT_TURNS).
   readonly turnDeadlineMs?: number
   readonly maxConcurrentTurns?: number
+  // Batas turn bersamaan per chat (untuk test dan tuning; produksi memakai
+  // default MAX_CONCURRENT_TURNS_PER_CHAT).
+  readonly maxConcurrentTurnsPerChat?: number
 }
 
 // A2: cap history per turn (2.000 karakter) dan total (40.000 karakter).
@@ -1666,6 +1711,7 @@ export class AllysseaAgentService implements Service {
   // A-H4: deadline total turn + semaphore global (satu instance service).
   private readonly turnDeadlineMs: number
   private readonly turnSemaphore: TurnSemaphore
+  private readonly perChatTurnCounter: PerChatTurnCounter
   private usageDb: Database.Database | null = null
   private usageDbFailed = false
   private readonly usageMemory = new Map<string, { inputTokens: number; outputTokens: number; turns: number }>()
@@ -1698,6 +1744,7 @@ export class AllysseaAgentService implements Service {
     this.dailyUsageDbPath = options.dailyUsageDbPath
     this.turnDeadlineMs = options.turnDeadlineMs ?? TURN_DEADLINE_MS
     this.turnSemaphore = new TurnSemaphore(options.maxConcurrentTurns ?? MAX_CONCURRENT_TURNS)
+    this.perChatTurnCounter = new PerChatTurnCounter(options.maxConcurrentTurnsPerChat ?? MAX_CONCURRENT_TURNS_PER_CHAT)
     this.logger = options.logger
   }
 
@@ -1709,6 +1756,12 @@ export class AllysseaAgentService implements Service {
   // observasi; 0 setelah semua turn selesai / abort / ditolak).
   get activeTurnCount(): number {
     return this.turnSemaphore.activeCount
+  }
+
+  // Jumlah turn yang sedang berjalan dari satu chat (untuk test +
+  // observasi; 0 bila tidak ada turn dari chat itu).
+  activeTurnCountForChat(chatJid: string): number {
+    return this.perChatTurnCounter.activeCountForChat(chatJid)
   }
 
   getRecentTelemetry(): readonly AgentTelemetryRecord[] {
@@ -1938,15 +1991,59 @@ export class AllysseaAgentService implements Service {
       )
       throw new TurnConcurrencyError()
     }
+    // Batas per-chat: cek SETELAH global supaya bila global penuh duluan,
+    // pesan global yang keluar. Slot global yang sudah diambil dibebaskan
+    // lagi bila per-chat penuh; slot per-chat dibebaskan di finally yang
+    // sama dengan slot global.
+    const chatJid = input.message.remoteJid
+    if (!this.perChatTurnCounter.tryAcquire(chatJid)) {
+      this.turnSemaphore.release()
+      this.logger?.warn(
+        { chatJid, activeTurnsForChat: this.perChatTurnCounter.activeCountForChat(chatJid), maxTurnsPerChat: this.perChatTurnCounter.maxCount },
+        'Agent turn rejected: per-chat concurrency limit reached',
+      )
+      throw new PerChatTurnConcurrencyError()
+    }
     const deadlineController = new AbortController()
     const deadlineTimer = setTimeout(() => deadlineController.abort(), this.turnDeadlineMs)
     this.inFlightTurns += 1
+    this.reactToTrigger(input, '⏳')
     try {
-      return await this.runMemberAgentTurn(input, deadlineController.signal)
+      const result = await this.runMemberAgentTurn(input, deadlineController.signal)
+      this.reactToTrigger(input, '✅')
+      return result
+    } catch (error) {
+      this.reactToTrigger(input, '❌')
+      throw error
     } finally {
       clearTimeout(deadlineTimer)
+      this.perChatTurnCounter.release(chatJid)
       this.turnSemaphore.release()
       this.inFlightTurns -= 1
+    }
+  }
+
+  // Visibilitas per-request: reaksi pada pesan pemicu, fire-and-forget —
+  // reaksi tidak pernah menahan/menggagalkan turn; gagal kirim ditelan
+  // adapter (timeout 10 dtk + try/catch di whatsapp.ts). ⏳ saat turn
+  // diterima, ✅ sukses, ❌ gagal-setelah-diterima. Tidak ada reaksi saat
+  // ditolak — balasan teks penolakan sudah jadi sinyalnya. Bila
+  // input.whatsapp/sendReaction tidak ada (test, replay), dilewati diam-diam.
+  private reactToTrigger(input: AgentRunInput, emoji: string): void {
+    const whatsapp = input.whatsapp
+    if (!whatsapp?.sendReaction) return
+    const message = input.message
+    const isGroup = isGroupJid(message.remoteJid)
+    const key = message.rawKey ?? {
+      id: message.id,
+      remoteJid: message.remoteJid,
+      fromMe: message.fromMe,
+      ...(isGroup && message.senderJid ? { participant: message.senderJid } : {}),
+    }
+    try {
+      void Promise.resolve(whatsapp.sendReaction(message.remoteJid, key, emoji)).catch(() => {})
+    } catch {
+      // Reaksi tidak pernah menggagalkan turn.
     }
   }
 
