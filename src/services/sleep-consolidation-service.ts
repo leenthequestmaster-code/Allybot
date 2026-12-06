@@ -16,6 +16,7 @@ import {
   type AllybotMemoryService,
 } from './allybot-memory-service.js'
 import type { AiMemoryService } from './ai-memory-service.js'
+import { hindsightPilot } from './hindsight-pilot-service.js'
 
 export interface ConsolidationExtractedFact {
   readonly senderBareJid: string
@@ -359,7 +360,22 @@ export class SleepConsolidationService implements Service {
               importance: out.importance,
               confidence: 0.85,
             })
-            if (id) memoriesSaved += 1
+            if (id) {
+              memoriesSaved += 1
+              // Pilot Hindsight (§4.2, mode bayangan): retain ringkasan ke bank
+              // pilot — fire-and-forget, TIDAK PERNAH await di pass ini dan
+              // TIDAK PERNAH menggagalkan konsolidasi (fail-soft di service).
+              void hindsightPilot
+                .retainFromConsolidation(out.summary, {
+                  scopeJid: groupJid,
+                  scopeType: 'group',
+                  timestamp: new Date(maxTs),
+                  scopeKey,
+                })
+                .catch(() => {
+                  // Sudah dilog di dalam service; pass konsolidasi jalan terus.
+                })
+            }
           }
 
           // Anti-poisoning: only allow safe slot keys for genuine participants present in THIS transcript
@@ -423,7 +439,22 @@ export class SleepConsolidationService implements Service {
                 importance: out.importance,
                 confidence: 0.85,
               })
-              if (id) memoriesSaved += 1
+              if (id) {
+                memoriesSaved += 1
+                // Pilot Hindsight (§4.2, mode bayangan): retain ringkasan ke bank
+                // pilot — fire-and-forget (guard scope di service me-no-op-kan
+                // DM karena scopeJid DM tidak pernah sama dengan grup test).
+                void hindsightPilot
+                  .retainFromConsolidation(out.summary, {
+                    scopeJid: sess.remoteJid,
+                    scopeType: 'dm',
+                    timestamp: new Date(maxTs),
+                    scopeKey,
+                  })
+                  .catch(() => {
+                    // Sudah dilog di dalam service; pass konsolidasi jalan terus.
+                  })
+              }
             }
 
             for (const fact of out.userFacts) {
