@@ -3,6 +3,7 @@ import { test } from 'node:test'
 import pino from 'pino'
 import { ApplicationFramework } from '../dist/framework/application.js'
 import { utilityPlugin } from '../dist/framework/plugins/utility.js'
+import { TRUTH_PROMPTS, DARE_PROMPTS, EIGHT_BALL_ANSWERS } from '../dist/framework/plugins/utility-fun.js'
 
 const logger = pino({ level: 'silent' })
 const config = { commandPrefix: '!', defaultCooldownMs: 0 }
@@ -179,36 +180,24 @@ test('roll reports per-die values with a consistent total and rejects malformed 
 test('truth and dare always answer from the curated prompt pools, including aliases', async () => {
   const harness = await createHarness()
   try {
-    const truthPool = [
-      'Apa hal kecil yang paling membuatmu senang minggu ini?',
-      'Apa kebiasaan yang sedang ingin kamu perbaiki?',
-      'Siapa yang paling sering membuatmu tertawa di grup ini?',
-      'Apa keputusan sederhana yang ternyata paling membantu?',
-      'Apa satu hal yang ingin kamu pelajari?',
-    ]
+    assert.ok(TRUTH_PROMPTS.length >= 15, `expected >= 15 truth prompts, got ${TRUTH_PROMPTS.length}`)
+    assert.ok(DARE_PROMPTS.length >= 15, `expected >= 15 dare prompts, got ${DARE_PROMPTS.length}`)
     const seenTruth = new Set()
     for (let index = 0; index < 30; index += 1) {
       const [reply] = await harness.send(`truth-${index}`, nextSender(), '120363200000000116@g.us', '!truth')
       seenTruth.add(/🗣️ \*Truth:\* (.+)$/.exec(reply.text)[1])
     }
-    assert.deepEqual([...seenTruth].every((prompt) => truthPool.includes(prompt)), true)
+    assert.deepEqual([...seenTruth].every((prompt) => TRUTH_PROMPTS.includes(prompt)), true)
 
     const [aliasTruth] = await harness.send('truth-alias', nextSender(), '120363200000000117@g.us', '!jujur')
     assert.match(aliasTruth.text, /\*Truth:\*/)
 
-    const darePool = [
-      'Kirim satu pujian yang tulus kepada anggota grup.',
-      'Tulis satu kalimat hanya dengan tiga kata.',
-      'Gunakan emoji yang jarang kamu pakai untuk menggambarkan harimu.',
-      'Bagikan rekomendasi lagu tanpa menjelaskan alasannya.',
-      'Ucapkan terima kasih kepada seseorang di grup.',
-    ]
     const seenDare = new Set()
     for (let index = 0; index < 30; index += 1) {
       const [reply] = await harness.send(`dare-${index}`, nextSender(), '120363200000000118@g.us', '!dare')
       seenDare.add(/🎯 \*Dare:\* (.+)$/.exec(reply.text)[1])
     }
-    assert.deepEqual([...seenDare].every((prompt) => darePool.includes(prompt)), true)
+    assert.deepEqual([...seenDare].every((prompt) => DARE_PROMPTS.includes(prompt)), true)
 
     const [aliasDare] = await harness.send('dare-alias', nextSender(), '120363200000000119@g.us', '!tantangan')
     assert.match(aliasDare.text, /\*Dare:\*/)
@@ -220,16 +209,7 @@ test('truth and dare always answer from the curated prompt pools, including alia
 test('8ball echoes the question and answers from the curated pool; empty input shows usage', async () => {
   const harness = await createHarness()
   try {
-        const answers = [
-      'Bisa jadi.',
-      'Kemungkinannya cukup besar.',
-      'Belum tentu; coba lihat lagi situasinya.',
-      'Untuk sekarang, jawabannya belum jelas.',
-      'Tanda-tandanya mengarah ke iya.',
-      'Sepertinya belum.',
-      'Coba tanyakan lagi nanti.',
-      'Jawabannya: iya.',
-    ]
+    assert.ok(EIGHT_BALL_ANSWERS.length >= 15, `expected >= 15 8ball answers, got ${EIGHT_BALL_ANSWERS.length}`)
     const seen = new Set()
     for (let index = 0; index < 40; index += 1) {
       const [reply] = await harness.send(`ball-${index}`, nextSender(), '120363200000000120@g.us', '!8ball apakah hari ini cerah?')
@@ -237,7 +217,7 @@ test('8ball echoes the question and answers from the curated pool; empty input s
       assert.equal(Boolean(match), true, `unexpected 8ball reply: ${reply.text}`)
       seen.add(match[1])
     }
-    assert.deepEqual([...seen].every((answer) => answers.includes(answer)), true)
+    assert.deepEqual([...seen].every((answer) => EIGHT_BALL_ANSWERS.includes(answer)), true)
 
     const [empty] = await harness.send('ball-empty', nextSender(), '120363200000000121@g.us', '!8ball   ')
     assert.match(empty.text, /Format: !8ball <pertanyaan>/)
@@ -357,6 +337,7 @@ test('rps duel completes when both players pick in PM and announces the result e
       assert.match(entry.text, /Challenger\* : batu/)
       assert.match(entry.text, /Challenged\* : kertas/)
       assert.match(entry.text, /\*Challenged menang!\*/)
+      assert.match(entry.text, /🏆 Pemenang: @6281200000012/)
     }
     assert.equal(resolution[1].remoteJid, alice)
     assert.equal(resolution[2].remoteJid, bob)
@@ -388,7 +369,7 @@ test('rps status lists active challenges with both participants and pending choi
     assert.match(status.text, /@6281200000021 vs @6281200000022/)
     assert.match(status.text, /Challenger: belum pilih/)
     assert.match(status.text, /Challenged: belum pilih/)
-    assert.match(status.text, /Expired: <t:\d+:R>/)
+    assert.match(status.text, /Kedaluwarsa: Sisa \d+ menit \d+ detik/)
     assert.deepEqual([...status.options.mentions].sort(), [alice, bob].sort())
   } finally {
     await harness.app.stop()
@@ -414,5 +395,106 @@ test('rps cancel drops the caller\u0027s challenge and frees both players', asyn
     assert.match(afterCancel.text, /Tidak ada tantangan aktif untukmu/)
   } finally {
     await harness.app.stop()
+  }
+})
+
+
+test('rps matches @lid and @s.whatsapp.net, blocks bot challenges, prevents multi-duels, and locks choices', async () => {
+  const harness = await createHarness()
+  try {
+    const groupJid = '120363200000000131@g.us'
+    const aliceLid = '6281200000041:3@lid'
+    const alicePn = '6281200000041@s.whatsapp.net'
+    const bobPn = '6281200000042@s.whatsapp.net'
+    const bobLid = '6281200000042:2@lid'
+    const carol = '6281200000043@s.whatsapp.net'
+
+    const [botBlock] = await harness.send('rps-bot', alicePn, groupJid, '!rps challenge @bot', [harness.core.userJid])
+    assert.match(botBlock.text, /Tidak bisa menantang bot/)
+
+    await harness.send('rps-lid-chal', aliceLid, groupJid, '!rps challenge @bob', [bobPn])
+
+    await new Promise((resolve) => setTimeout(resolve, 1_600))
+    const [multiBlock] = await harness.send('rps-multi', alicePn, groupJid, '!rps challenge @carol', [carol])
+    assert.match(multiBlock.text, /masih memiliki tantangan Suit PvP aktif/)
+
+    await new Promise((resolve) => setTimeout(resolve, 1_600))
+    const [firstPick] = await harness.send('rps-a1', alicePn, alicePn, '!rps batu')
+    assert.match(firstPick.text, /Pilihan \*batu\* dicatat/)
+
+    await new Promise((resolve) => setTimeout(resolve, 1_600))
+    const [overwriteBlock] = await harness.send('rps-a2', aliceLid, aliceLid, '!rps gunting')
+    assert.match(overwriteBlock.text, /sudah memilih \*batu\*/)
+
+    const resolution = await harness.send('rps-b1', bobLid, bobLid, '!rps kertas')
+    assert.equal(resolution.length, 4)
+    assert.match(resolution[3].text, /Challenged menang!/)
+  } finally {
+    await harness.app.stop()
+  }
+})
+
+test('rps notifies group when DM delivery fails instead of swallowing errors silently', async () => {
+  const harness = await createHarness()
+  try {
+    const groupJid = '120363200000000132@g.us'
+    const alice = '6281200000051@s.whatsapp.net'
+    const bob = '6281200000052@s.whatsapp.net'
+
+    const origSendText = harness.core.sendText.bind(harness.core)
+    harness.core.sendText = async (remoteJid, text, options) => {
+      if (remoteJid === bob) {
+        throw new Error('403 DM blocked')
+      }
+      return origSendText(remoteJid, text, options)
+    }
+
+    const outputs = await harness.send('rps-dm-fail', alice, groupJid, '!rps challenge @bob', [bob])
+    const dmWarning = outputs.find((entry) => entry.remoteJid === groupJid && /Gagal mengirim DM/.test(entry.text))
+    assert.ok(dmWarning, `expected DM failure warning in group, got ${JSON.stringify(outputs)}`)
+    assert.deepEqual(dmWarning.options?.mentions, [bob])
+  } finally {
+    await harness.app.stop()
+  }
+})
+
+
+test('choose and 8ball sanitize markdown asterisks and newlines and support dynamic prefix', async () => {
+  const core = new FakeCore()
+  const app = new ApplicationFramework({ commandPrefix: '.', defaultCooldownMs: 0 }, logger, core)
+  app.registerPlugin(utilityPlugin)
+  await app.start()
+  try {
+    const sendDot = async (id, senderJid, remoteJid, text, mentionedJids = []) => {
+      const before = core.sent.length
+      await core.emitMessage(message(id, senderJid, remoteJid, text, mentionedJids))
+      return core.sent.slice(before)
+    }
+
+    const [chooseBad] = await sendDot('dot-choose-bad', nextSender(), '120363200000000140@g.us', '.choose satu')
+    assert.match(chooseBad.text, /Format: \.choose <opsi 1> \| <opsi 2>/)
+    assert.match(chooseBad.text, /Contoh: `\.choose teh \| kopi`/)
+
+    const [chooseSanitized] = await sendDot(
+      'dot-choose-clean',
+      nextSender(),
+      '120363200000000140@g.us',
+      '.choose *opsi\nA* | *opsi\nA*',
+    )
+    assert.equal(chooseSanitized.text, '🎯 Pilihanku: *opsi A*')
+
+    const [ballSanitized] = await sendDot(
+      'dot-8ball-clean',
+      nextSender(),
+      '120363200000000140@g.us',
+      '.8ball apakah *aman*\nsekarang?',
+    )
+    assert.match(ballSanitized.text, /^🎱 \*apakah aman sekarang\?\*\n/)
+
+    const [rpsHelp] = await sendDot('dot-rps-help', nextSender(), '120363200000000140@g.us', '.rps')
+    assert.match(rpsHelp.text, /\.rps challenge @pemain/)
+    assert.doesNotMatch(rpsHelp.text, /\*\*Private Chat/)
+  } finally {
+    await app.stop()
   }
 })

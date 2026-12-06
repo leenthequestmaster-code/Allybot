@@ -21,7 +21,7 @@ Skenario: **full** — permukaan terluas yang bisa dihidupkan produksi (semua fl
 | `MENFESS_ENABLED` | `true` |
 | `REMOVEBG_API_KEY` terset | `tidak (maka !removebg hidden)` |
 
-Total: **225 command** (157 terlihat di `!menu`, 68 hidden).
+Total: **226 command** (158 terlihat di `!menu`, 68 hidden).
 
 ## Cara baca
 
@@ -29,7 +29,7 @@ Total: **225 command** (157 terlihat di `!menu`, 68 hidden).
 - Penanda `[hidden]` = command tersembunyi dari menu utama tapi tetap bisa dipakai.
 - Kolom **Akses** diturunkan dari `permission` registry: Member = tanpa permission, Admin grup = `group.admin`, Owner = `bot.owner`, Developer = `developer.mode.*`.
 - Kolom **Kondisi** = kondisi `src/index.ts` yang menghidupkan plugin pemilik command. `Selalu` = diregistrasi tanpa kondisi.
-- Kolom **Contoh** diambil dari `COMMAND_HELP_MAP` bila ada; 169 dari 225 command belum punya entri bantuan di sana dan ditandai '—' — contoh TIDAK dikarang.
+- Kolom **Contoh** diambil dari `COMMAND_HELP_MAP` bila ada; 147 dari 226 command belum punya entri bantuan di sana dan ditandai '—' — contoh TIDAK dikarang.
 
 ## Catatan penting
 
@@ -82,32 +82,33 @@ Nama-nama ini diklaim katalog lama (terakhir diubah 2026-10-10) tetapi tidak ter
 | `!syncmembers` [hidden] | Owner | Selalu | Sinkronisasi daftar member resmi dari WhatsApp socket ke memory & DB (Owner only) | — |
 | `!vps` (hostinfo, sysinfo) [hidden] | Owner | Selalu | Snapshot performa dan resource server VPS (Owner only) | — |
 
-## fun (22)
+## fun (23)
 
 | Command | Akses | Kondisi | Fungsi | Contoh |
 |---|---|---|---|---|
-| `!catur` (chess) | Member | BOT_PROFILE=general | Main catur FIDE P2P & PvE Stockfish dengan Chess Clock, Multi-ELO Base 400 & Game Review MP4 | — |
-| `!review` (analisiscatur, chessreview) | Member | BOT_PROFILE=general | Analisis pertandingan catur selesai menjadi video MP4 lengkap evaluasi Stockfish 16 & 80 ECO Book | — |
-| `!leaderboardchess` (lbchess, rankcatur, topchess) | Member | BOT_PROFILE=general | Tampilkan klasemen Top 10 pemain catur per kategori (Blitz / Rapid / Bullet) | — |
-| `!elochess` (chesselo, chessprofile, statscatur) | Member | BOT_PROFILE=general | Cek kartu visual Multi-ELO (Bullet, Blitz, Rapid, Puzzle), #Ranking, dan trofi Bot Slayer | — |
-| `!connect4` (c4, fourinrow) | Member | BOT_PROFILE=general | Mainkan Connect 4 (7x6) PvP atau lawan AI Bot | — |
-| `!random` | Member | Selalu | Pilih angka acak dalam rentang tertentu | — |
-| `!choose` | Member | Selalu | Memilih satu opsi secara acak | — |
-| `!tictactoe` (ttt, xo) | Member | BOT_PROFILE=general | Mainkan Tic-Tac-Toe (3x3) PvP atau lawan AI Bot | — |
-| `!dam` (checkers, draughts) | Member | BOT_PROFILE=general | Mainkan Dam / Checkers 8x8 (Wajib Makan & Multi-Jump) | — |
-| `!flip` | Member | Selalu | Lempar koin | — |
-| `!roll` (dice) | Member | Selalu | Lempar dadu, misalnya 2d6 | — |
-| `!truth` (jujur) [hidden] | Member | Selalu | Dapatkan pertanyaan truth ringan | — |
-| `!dare` (tantangan) [hidden] | Member | Selalu | Dapatkan tantangan ringan yang aman | — |
-| `!rps` (suit) | Member | Selalu | Main batu gunting kertas PvP (Private Chat) | — |
-| `!8ball` | Member | Selalu | Jawab pertanyaan dengan permainan delapan bola | — |
-| `!wordle` (katla) | Member | BOT_PROFILE=general | Tebak kata 5 huruf KBBI dalam 6 kesempatan (hijau/kuning/abu) | — |
-| `!lms` (kuislms, lastman) | Member | BOT_PROFILE=general | Kuis eliminasi massal: jawab rahasia via DM, yang salah gugur | — |
-| `!blackjack` (21, bj) | Member | BOT_PROFILE=general | Mainkan Blackjack 21 kasino vs Dealer AI (hit, stand, double) | — |
-| `!uno` (kartuuno) | Member | BOT_PROFILE=general | Mainkan Uno 108 kartu resmi (Draw 2, Skip, Reverse, Wild) | — |
-| `!cashguns` (cng) | Member | BOT_PROFILE=general | Cash & Guns: bidik rahasia via DM, gertak bertahan/menyerah, bagi jarahan | — |
-| `!ludo` (ludoking) | Member | BOT_PROFILE=general | Ludo 4 warna (keluar base angka 6, makan pion lawan, jalur finish) | — |
-| `!arcade` (arcadelb, arcadestats) | Member | BOT_PROFILE=general | Lihat leaderboard skor dan statistik 10 Minigames Arcade | — |
+| `!catur` (chess) | Member | BOT_PROFILE=general | Main catur FIDE P2P & PvE Stockfish dengan Chess Clock, Multi-ELO Base 400 & Game Review MP4 | Format: !catur @lawan [blitz\|rapid\|bullet\|casual] atau !catur bot [1-4] |
+| `!review` (analisiscatur, chessreview) | Member | BOT_PROFILE=general | Analisis pertandingan catur selesai menjadi video MP4 lengkap evaluasi Stockfish 16 & 80 ECO Book | Ketik !review di grup tempat pertandingan selesai atau kirim ID match. |
+| `!leaderboardchess` (lbchess, rankcatur, topchess) | Member | BOT_PROFILE=general | Tampilkan klasemen Top 10 pemain catur per kategori (Blitz / Rapid / Bullet) | Format: !leaderboardchess [blitz\|rapid\|bullet] |
+| `!elochess` (chesselo, chessprofile, statscatur) | Member | BOT_PROFILE=general | Cek kartu visual Multi-ELO (Bullet, Blitz, Rapid, Puzzle), #Ranking, dan trofi Bot Slayer | Format: !elochess [@pemain] |
+| `!connect4` (c4, fourinrow) | Member | BOT_PROFILE=general | Mainkan Connect 4 (7x6) PvP atau lawan AI Bot | Format: !connect4 @lawan \| !connect4 bot [1-3] \| !connect4 <1-7> |
+| `!random` | Member | Selalu | Pilih angka acak dalam rentang tertentu | Format: !random <min> <max> |
+| `!choose` | Member | Selalu | Memilih satu opsi secara acak | Format: !choose <opsi 1> \| <opsi 2> [\| opsi lainnya] |
+| `!tictactoe` (ttt, xo) | Member | BOT_PROFILE=general | Mainkan Tic-Tac-Toe (3x3) PvP atau lawan AI Bot | Format: !tictactoe @lawan \| !tictactoe bot [1-3] \| !ttt <1-9\|a1-c3> |
+| `!dam` (checkers, draughts) | Member | BOT_PROFILE=general | Mainkan Dam / Checkers 8x8 (Wajib Makan & Multi-Jump) | Format: !dam @lawan \| !dam bot [1-3] \| !dam <asal tujuan> |
+| `!flip` | Member | Selalu | Lempar koin | Cukup ketik !flip. |
+| `!roll` (dice) | Member | Selalu | Lempar dadu, misalnya 2d6 | Format: !roll <jumlah>d<sisi> |
+| `!truth` (jujur) [hidden] | Member | Selalu | Dapatkan pertanyaan truth ringan | Cukup ketik !truth. |
+| `!dare` (tantangan) [hidden] | Member | Selalu | Dapatkan tantangan ringan yang aman | Cukup ketik !dare. |
+| `!rps` (suit) | Member | Selalu | Main batu gunting kertas PvP (Private Chat) | Format: !rps challenge @pemain (di grup) lalu !rps <batu\|gunting\|kertas> (di PM) |
+| `!8ball` | Member | Selalu | Jawab pertanyaan dengan permainan delapan bola | Format: !8ball <pertanyaan> |
+| `!wordle` (katla) | Member | BOT_PROFILE=general | Tebak kata 5 huruf KBBI dalam 6 kesempatan (hijau/kuning/abu) | Format: !wordle start \| !wordle <kata 5 huruf> |
+| `!lms` (kuislms, lastman) | Member | BOT_PROFILE=general | Kuis eliminasi massal: jawab rahasia via DM, yang salah gugur | Format: !lms start \| !lms join \| !lms mulai |
+| `!blackjack` (21, bj) | Member | BOT_PROFILE=general | Mainkan Blackjack 21 kasino vs Dealer AI (hit, stand, double) | Format: !blackjack start \| !bj join \| !bj deal \| !bj <hit\|stand\|double> |
+| `!uno` (kartuuno) | Member | BOT_PROFILE=general | Mainkan Uno 108 kartu resmi (Draw 2, Skip, Reverse, Wild) | Format: !uno start \| !uno join \| !uno mulai \| !uno play <id> [warna] |
+| `!cashguns` (cng) | Member | BOT_PROFILE=general | Cash & Guns: bidik rahasia via DM, gertak bertahan/menyerah, bagi jarahan | Format: !cashguns start \| !cng join \| !cng mulai \| !cng <stand\|duck> |
+| `!ludo` (ludoking) | Member | BOT_PROFILE=general | Ludo 4 warna (keluar base angka 6, makan pion lawan, jalur finish) | Format: !ludo start \| !ludo join \| !ludo mulai \| !ludo roll \| !ludo pion <1-4> |
+| `!werewolf` (ww) | Member | BOT_PROFILE=general | Werewolf klasik: role rahasia via DM (Werewolf, Seer, Guardian, Villager) & sidang voting | Format: !werewolf start \| !ww join \| !ww mulai \| !ww vote @pemain |
+| `!arcade` (arcadelb, arcadestats) | Member | BOT_PROFILE=general | Lihat leaderboard skor dan statistik 7 Minigames Arcade | Cukup ketik !arcade. |
 
 ## group (15)
 
@@ -311,4 +312,4 @@ Nama-nama ini diklaim katalog lama (terakhir diubah 2026-10-10) tetapi tidak ter
 | `!setmenfess` (menfessquota, setkuotamenfess, setmenfes) [hidden] | Owner | MENFESS_ENABLED=true, BOT_PROFILE=general | Atur kuota harian Menfess untuk pengguna tertentu (Owner only). | — |
 | `!sholat` | Member | BOT_PROFILE=general | Cek jadwal sholat hari ini atau kelola reminder grup | Format: !sholat <nama kota> |
 
-Total: 225 command terdaftar (skenario full, profil general). Regenerasi: `node scripts/generate-command-catalog.mjs`.
+Total: 226 command terdaftar (skenario full, profil general). Regenerasi: `node scripts/generate-command-catalog.mjs`.

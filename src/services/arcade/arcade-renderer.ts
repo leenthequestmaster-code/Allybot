@@ -1,6 +1,6 @@
 // ============================================================================
-// ALLYBOT 10-MINIGAME ARCADE VISUAL RENDERER (SATORI + RESVG + SHARP)
-// Renders clean, high-contrast 1:1 / 4:3 PNG boards & HUD cards for all 10 games
+// ALLYBOT 7-MINIGAME ARCADE VISUAL RENDERER (SATORI + RESVG + SHARP)
+// Renders clean, high-contrast 1:1 / 4:3 PNG boards & HUD cards for the Arcade suite
 // ============================================================================
 
 import fs from 'node:fs';
@@ -11,23 +11,14 @@ import sharp from 'sharp';
 import { Canvas, loadImage, type Image } from 'skia-canvas';
 import type { WhatsAppPort } from '../../framework/contracts.js';
 import type {
-  HotPotatoState,
+  BlackjackState,
+  CashGunsState,
   LmsQuizState,
-  TarotState,
+  LudoState,
+  UnoState,
   WordleState,
 } from './arcade-engines.js';
-import {
-  type BlackjackState,
-  type CashGunsState,
-  type UnoState,
-  evaluateBlackjackHand,
-} from './arcade-engines.js';
-import {
-  type LudoState,
-  type SnakesAndLaddersState,
-  type SpeedMonopolyState,
-  SPEED_MONOPOLY_BOARD_16,
-} from './arcade-engines.js';
+import { evaluateBlackjackHand } from './arcade-engines.js';
 
 let cachedRegularFont: Buffer | null = null;
 let cachedBoldFont: Buffer | null = null;
@@ -241,549 +232,27 @@ export async function renderWordlePng(state: WordleState): Promise<Buffer> {
 }
 
 // ============================================================================
-// 2. TAROT ARCANA SPREAD RENDERER (1 OR 3 CARDS)
-// ============================================================================
-
-export async function renderTarotPng(state: TarotState): Promise<Buffer> {
-  const cardBoxes = state.drawnCards.map((item) => {
-    const isUpright = item.orientation === 'tegak';
-    return {
-      type: 'div',
-      props: {
-        style: {
-          width: state.drawnCards.length === 1 ? '440px' : '240px',
-          height: '380px',
-          backgroundColor: '#1b162a',
-          border: `2px solid ${isUpright ? '#eab308' : '#a855f7'}`,
-          borderRadius: '12px',
-          padding: '16px',
-          display: 'flex',
-          flexDirection: 'column',
-          justifyContent: 'space-between',
-        },
-        children: [
-          {
-            type: 'div',
-            props: {
-              style: { display: 'flex', flexDirection: 'column', gap: '6px' },
-              children: [
-                {
-                  type: 'span',
-                  props: {
-                    style: { fontSize: '13px', fontWeight: 700, color: '#facc15' },
-                    children: item.positionLabel.toUpperCase(),
-                  },
-                },
-                {
-                  type: 'span',
-                  props: {
-                    style: { fontSize: '18px', fontWeight: 700, color: '#ffffff' },
-                    children: item.card.nameId.slice(0, 28),
-                  },
-                },
-                {
-                  type: 'span',
-                  props: {
-                    style: {
-                      fontSize: '12px',
-                      fontWeight: 700,
-                      color: isUpright ? '#4ade80' : '#f472b6',
-                    },
-                    children: isUpright ? 'POSISI TEGAK (UPRIGHT)' : 'POSISI TERBALIK (REVERSED)',
-                  },
-                },
-              ],
-            },
-          },
-          {
-            type: 'div',
-            props: {
-              style: {
-                padding: '12px',
-                backgroundColor: '#110d1d',
-                borderRadius: '8px',
-                display: 'flex',
-                flexDirection: 'column',
-                gap: '6px',
-              },
-              children: [
-                {
-                  type: 'span',
-                  props: {
-                    style: { fontSize: '12px', fontWeight: 700, color: '#c084fc' },
-                    children: item.card.keywords.join(' • '),
-                  },
-                },
-                {
-                  type: 'span',
-                  props: {
-                    style: { fontSize: '13px', color: '#e2e8f0' },
-                    children: item.activeMeaning.slice(0, 120),
-                  },
-                },
-              ],
-            },
-          },
-          {
-            type: 'span',
-            props: {
-              style: { fontSize: '12px', fontWeight: 700, color: '#94a3b8' },
-              children: `${item.card.code} • ${item.card.suit.toUpperCase()}`,
-            },
-          },
-        ],
-      },
-    };
-  });
-
-  const tree = {
-    type: 'div',
-    props: {
-      style: {
-        width: '800px',
-        height: '520px',
-        backgroundColor: '#0f0b1a',
-        padding: '24px',
-        display: 'flex',
-        flexDirection: 'column',
-        justifyContent: 'space-between',
-        alignItems: 'center',
-        fontFamily: 'Inter',
-        color: '#ffffff',
-      },
-      children: [
-        {
-          type: 'div',
-          props: {
-            style: {
-              width: '752px',
-              height: '58px',
-              backgroundColor: '#1b162a',
-              borderRadius: '10px',
-              padding: '0 20px',
-              display: 'flex',
-              alignItems: 'center',
-              justifyContent: 'space-between',
-              border: '1px solid #4c1d95',
-            },
-            children: [
-              {
-                type: 'span',
-                props: {
-                  style: { fontSize: '20px', fontWeight: 700, color: '#facc15' },
-                  children: 'TAROT ARCANA — ALLYBOT',
-                },
-              },
-              {
-                type: 'span',
-                props: {
-                  style: { fontSize: '14px', fontWeight: 700, color: '#cbd5e1' },
-                  children: `Penanya: ${state.host.name.slice(0, 20)}`,
-                },
-              },
-            ],
-          },
-        },
-        {
-          type: 'div',
-          props: {
-            style: {
-              display: 'flex',
-              flexDirection: 'row',
-              gap: '16px',
-              justifyContent: 'center',
-              alignItems: 'center',
-            },
-            children: cardBoxes,
-          },
-        },
-      ],
-    },
-  };
-
-  return await renderTreeToPng(tree, 800, 520);
-}
-
-// ============================================================================
-// 8. ULAR TANGGA 100-SQUARE BOARD RENDERER
-// ============================================================================
-
-export async function renderSnakesAndLaddersPng(state: SnakesAndLaddersState): Promise<Buffer> {
-  const tokenPalette = ['#ef4444', '#3b82f6', '#10b981', '#f59e0b', '#a855f7', '#ec4899'];
-  const squareCells: any[] = [];
-
-  for (let row = 0; row < 10; row++) {
-    const rankFromBottom = 9 - row; // 9 down to 0
-    for (let col = 0; col < 10; col++) {
-      const isLeftToRight = rankFromBottom % 2 === 0;
-      const sqNum = rankFromBottom * 10 + (isLeftToRight ? col + 1 : 10 - col);
-      const isLadderStart = state.ladders[sqNum] !== undefined;
-      const isSnakeStart = state.snakes[sqNum] !== undefined;
-
-      const bg =
-        sqNum === 100
-          ? '#eab308'
-          : isLadderStart
-            ? '#14532d'
-            : isSnakeStart
-              ? '#7f1d1d'
-              : (row + col) % 2 === 0
-                ? '#262421'
-                : '#1f1e1b';
-
-      const occupants = state.players
-        .map((p, idx) => ({ p, idx }))
-        .filter(({ p }) => state.positions[p.jid] === sqNum);
-
-      const children: any[] = [
-        {
-          type: 'span',
-          props: {
-            style: {
-              position: 'absolute',
-              top: '4px',
-              left: '5px',
-              fontSize: '12px',
-              fontWeight: 700,
-              color: sqNum === 100 ? '#111827' : '#9ca3af',
-            },
-            children: String(sqNum),
-          },
-        },
-      ];
-
-      if (isLadderStart) {
-        children.push({
-          type: 'span',
-          props: {
-            style: {
-              position: 'absolute',
-              bottom: '4px',
-              right: '4px',
-              fontSize: '11px',
-              fontWeight: 700,
-              color: '#4ade80',
-            },
-            children: `+${state.ladders[sqNum]}`,
-          },
-        });
-      } else if (isSnakeStart) {
-        children.push({
-          type: 'span',
-          props: {
-            style: {
-              position: 'absolute',
-              bottom: '4px',
-              right: '4px',
-              fontSize: '11px',
-              fontWeight: 700,
-              color: '#f87171',
-            },
-            children: `->${state.snakes[sqNum]}`,
-          },
-        });
-      }
-
-      if (occupants.length > 0) {
-        children.push({
-          type: 'div',
-          props: {
-            style: { display: 'flex', flexDirection: 'row', gap: '3px' },
-            children: occupants.slice(0, 3).map(({ p, idx }) => ({
-              type: 'div',
-              props: {
-                style: {
-                  width: '22px',
-                  height: '22px',
-                  borderRadius: '11px',
-                  backgroundColor: tokenPalette[idx % tokenPalette.length],
-                  border: '2px solid #ffffff',
-                  display: 'flex',
-                  alignItems: 'center',
-                  justifyContent: 'center',
-                  fontSize: '11px',
-                  fontWeight: 700,
-                  color: '#ffffff',
-                },
-                children: (p.name[0] || 'P').toUpperCase(),
-              },
-            })),
-          },
-        });
-      }
-
-      squareCells.push({
-        type: 'div',
-        props: {
-          style: {
-            width: '64px',
-            height: '64px',
-            backgroundColor: bg,
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'center',
-            position: 'relative',
-          },
-          children,
-        },
-      });
-    }
-  }
-
-  const activePlayer = state.players[state.currentTurnIndex];
-
-  const tree = {
-    type: 'div',
-    props: {
-      style: {
-        width: '688px',
-        height: '760px',
-        backgroundColor: '#18181b',
-        padding: '20px 24px',
-        display: 'flex',
-        flexDirection: 'column',
-        alignItems: 'center',
-        justifyContent: 'space-between',
-        fontFamily: 'Inter',
-        color: '#ffffff',
-      },
-      children: [
-        {
-          type: 'div',
-          props: {
-            style: {
-              width: '640px',
-              height: '56px',
-              backgroundColor: '#27272a',
-              borderRadius: '8px',
-              padding: '0 16px',
-              display: 'flex',
-              alignItems: 'center',
-              justifyContent: 'space-between',
-            },
-            children: [
-              {
-                type: 'span',
-                props: {
-                  style: { fontSize: '18px', fontWeight: 700, color: '#facc15' },
-                  children: 'ULAR TANGGA 100 PETAK',
-                },
-              },
-              {
-                type: 'span',
-                props: {
-                  style: { fontSize: '14px', fontWeight: 700, color: '#4ade80' },
-                  children: state.winnerJid
-                    ? `Pemenang: ${state.players.find((p) => p.jid === state.winnerJid)?.name ?? ''}`
-                    : `Giliran: ${activePlayer?.name ?? '-'} (Petak ${state.positions[activePlayer?.jid ?? ''] ?? 0})`,
-                },
-              },
-            ],
-          },
-        },
-        {
-          type: 'div',
-          props: {
-            style: {
-              width: '640px',
-              height: '640px',
-              display: 'flex',
-              flexDirection: 'row',
-              flexWrap: 'wrap',
-              borderRadius: '8px',
-              overflow: 'hidden',
-            },
-            children: squareCells,
-          },
-        },
-      ],
-    },
-  };
-
-  return await renderTreeToPng(tree, 688, 760);
-}
-
-// ============================================================================
-// 10. SPEED MONOPOLY 16-TILE BOARD RENDERER
-// ============================================================================
-
-export async function renderSpeedMonopolyPng(state: SpeedMonopolyState): Promise<Buffer> {
-  const groupColors: Record<string, string> = {
-    BROWN: '#92400e',
-    CYAN: '#0284c7',
-    AMBER: '#d97706',
-    EMERALD: '#059669',
-  };
-
-  const tileCards = SPEED_MONOPOLY_BOARD_16.map((tile) => {
-    const owner = state.properties[tile.index];
-    const ownerObj = owner ? state.players.find((p) => p.jid === owner.ownerJid) : undefined;
-    const occupants = state.players.filter((p) => !p.isEliminated && state.positions[p.jid] === tile.index);
-    const barColor = tile.group ? groupColors[tile.group] : '#475569';
-
-    return {
-      type: 'div',
-      props: {
-        style: {
-          width: '150px',
-          height: '115px',
-          backgroundColor: '#1e293b',
-          border: '2px solid #334155',
-          borderRadius: '8px',
-          padding: '8px',
-          display: 'flex',
-          flexDirection: 'column',
-          justifyContent: 'space-between',
-        },
-        children: [
-          {
-            type: 'div',
-            props: {
-              style: {
-                width: '130px',
-                height: '20px',
-                backgroundColor: barColor,
-                borderRadius: '4px',
-                padding: '0 6px',
-                display: 'flex',
-                alignItems: 'center',
-                justifyContent: 'space-between',
-              },
-              children: [
-                {
-                  type: 'span',
-                  props: {
-                    style: { fontSize: '11px', fontWeight: 700, color: '#ffffff' },
-                    children: `#${tile.index}`,
-                  },
-                },
-                {
-                  type: 'span',
-                  props: {
-                    style: { fontSize: '11px', fontWeight: 700, color: '#ffffff' },
-                    children: tile.price ? `$${tile.price}` : tile.kind,
-                  },
-                },
-              ],
-            },
-          },
-          {
-            type: 'span',
-            props: {
-              style: { fontSize: '13px', fontWeight: 700, color: '#f8fafc' },
-              children: tile.name.slice(0, 18),
-            },
-          },
-          {
-            type: 'div',
-            props: {
-              style: { display: 'flex', alignItems: 'center', justifyContent: 'space-between' },
-              children: [
-                {
-                  type: 'span',
-                  props: {
-                    style: { fontSize: '11px', fontWeight: 700, color: ownerObj ? '#4ade80' : '#94a3b8' },
-                    children: ownerObj
-                      ? `${ownerObj.name.slice(0, 8)} (${owner.houses}H)`
-                      : 'Kosong',
-                  },
-                },
-                {
-                  type: 'span',
-                  props: {
-                    style: { fontSize: '11px', fontWeight: 700, color: '#facc15' },
-                    children: occupants.map((o) => `[${(o.name[0] || 'P').toUpperCase()}]`).join(''),
-                  },
-                },
-              ],
-            },
-          },
-        ],
-      },
-    };
-  });
-
-  const activePlayer = state.players[state.currentTurnIndex];
-
-  const tree = {
-    type: 'div',
-    props: {
-      style: {
-        width: '688px',
-        height: '640px',
-        backgroundColor: '#0f172a',
-        padding: '20px 24px',
-        display: 'flex',
-        flexDirection: 'column',
-        justifyContent: 'space-between',
-        alignItems: 'center',
-        fontFamily: 'Inter',
-        color: '#ffffff',
-      },
-      children: [
-        {
-          type: 'div',
-          props: {
-            style: {
-              width: '640px',
-              height: '54px',
-              backgroundColor: '#1e293b',
-              borderRadius: '8px',
-              padding: '0 16px',
-              display: 'flex',
-              alignItems: 'center',
-              justifyContent: 'space-between',
-            },
-            children: [
-              {
-                type: 'span',
-                props: {
-                  style: { fontSize: '18px', fontWeight: 700, color: '#38bdf8' },
-                  children: `SPEED MONOPOLY (PUTARAN ${state.round}/${state.maxRounds})`,
-                },
-              },
-              {
-                type: 'span',
-                props: {
-                  style: { fontSize: '14px', fontWeight: 700, color: '#4ade80' },
-                  children: `Giliran: ${activePlayer?.name ?? '-'} ($${state.cash[activePlayer?.jid ?? ''] ?? 0})`,
-                },
-              },
-            ],
-          },
-        },
-        {
-          type: 'div',
-          props: {
-            style: {
-              width: '640px',
-              height: '510px',
-              display: 'flex',
-              flexDirection: 'row',
-              flexWrap: 'wrap',
-              gap: '12px',
-              justifyContent: 'center',
-            },
-            children: tileCards,
-          },
-        },
-      ],
-    },
-  };
-
-  return await renderTreeToPng(tree, 688, 640);
-}
-
-// ============================================================================
-// GENERIC HIGH-CONTRAST STATUS CARD FOR PARTY / CARD / LUDO GAMES
-// ============================================================================
-
-export 
-// ============================================================================
 // CASH & GUNS IMMERSIVE SKIA-CANVAS RENDERER (NATIVE ASSETS + AVATAR PP WA)
 // ============================================================================
 
 const avatarCache = new Map<string, { img: Image | null; expiresAt: number }>();
+const AVATAR_CACHE_MAX_SIZE = 250;
+
+function setCachedAvatar(jid: string, entry: { img: Image | null; expiresAt: number }, now: number): void {
+  if (avatarCache.size >= AVATAR_CACHE_MAX_SIZE) {
+    for (const [key, val] of avatarCache) {
+      if (val.expiresAt <= now) {
+        avatarCache.delete(key);
+      }
+    }
+    while (avatarCache.size >= AVATAR_CACHE_MAX_SIZE) {
+      const oldestKey = avatarCache.keys().next().value;
+      if (oldestKey === undefined) break;
+      avatarCache.delete(oldestKey);
+    }
+  }
+  avatarCache.set(jid, entry);
+}
 
 export async function getPlayerAvatarImage(
   whatsapp: WhatsAppPort | undefined,
@@ -792,32 +261,35 @@ export async function getPlayerAvatarImage(
   if (!jid || jid.startsWith('bot:')) return null;
   const now = Date.now();
   const cached = avatarCache.get(jid);
-  if (cached && cached.expiresAt > now) {
-    return cached.img;
+  if (cached) {
+    if (cached.expiresAt > now) {
+      return cached.img;
+    }
+    avatarCache.delete(jid);
   }
 
   if (!whatsapp?.getProfilePictureUrl) {
-    avatarCache.set(jid, { img: null, expiresAt: now + 15 * 60 * 1000 });
+    setCachedAvatar(jid, { img: null, expiresAt: now + 15 * 60 * 1000 }, now);
     return null;
   }
 
   try {
     const url = await whatsapp.getProfilePictureUrl(jid, 'preview', 3000);
     if (!url) {
-      avatarCache.set(jid, { img: null, expiresAt: now + 15 * 60 * 1000 });
+      setCachedAvatar(jid, { img: null, expiresAt: now + 15 * 60 * 1000 }, now);
       return null;
     }
     const res = await fetch(url, { signal: AbortSignal.timeout(3000) });
     if (!res.ok) {
-      avatarCache.set(jid, { img: null, expiresAt: now + 15 * 60 * 1000 });
+      setCachedAvatar(jid, { img: null, expiresAt: now + 15 * 60 * 1000 }, now);
       return null;
     }
     const buf = Buffer.from(await res.arrayBuffer());
     const img = await loadImage(buf);
-    avatarCache.set(jid, { img, expiresAt: now + 30 * 60 * 1000 });
+    setCachedAvatar(jid, { img, expiresAt: now + 30 * 60 * 1000 }, now);
     return img;
   } catch {
-    avatarCache.set(jid, { img: null, expiresAt: now + 15 * 60 * 1000 });
+    setCachedAvatar(jid, { img: null, expiresAt: now + 15 * 60 * 1000 }, now);
     return null;
   }
 }
@@ -2105,7 +1577,7 @@ async function renderArcadeSummaryCardPng(params: {
 }
 
 /**
- * Unified visual dispatcher that renders any of the 10 Arcade game states into a PNG Buffer.
+ * Unified visual dispatcher that renders any of the Arcade game states into a PNG Buffer.
  */
 export async function renderArcadeGameStatePng(
   gameType: string,
@@ -2115,52 +1587,6 @@ export async function renderArcadeGameStatePng(
   switch (gameType) {
     case 'wordle':
       return await renderWordlePng(state as WordleState);
-    case 'tarot':
-      return await renderTarotPng(state as TarotState);
-    case 'ular_tangga':
-      return await renderSnakesAndLaddersPng(state as SnakesAndLaddersState);
-    case 'speed_monopoly':
-      return await renderSpeedMonopolyPng(state as SpeedMonopolyState);
-    case 'hot_potato': {
-      const s = state as HotPotatoState;
-      return await renderArcadeSummaryCardPng({
-        title: 'HOT POTATO BOM',
-        subtitle: `Ronde ${s.round} • ${s.status.toUpperCase()}`,
-        rows: s.players.map((p) => ({
-          left: p.name,
-          right: p.isEliminated
-            ? 'MELEDAK (Gugur)'
-            : s.currentHolderJid === p.jid
-              ? 'MEMEGANG BOM!'
-              : 'Aman',
-          highlight: s.currentHolderJid === p.jid,
-        })),
-        footer: s.winnerJid
-          ? `Pemenang: ${s.players.find((p) => p.jid === s.winnerJid)?.name ?? ''}`
-          : 'Ketik .pass @target untuk mengoper bom!',
-      });
-    }
-    case 'lms_quiz': {
-      const s = state as LmsQuizState;
-      const q = s.currentQuestion;
-      return await renderArcadeSummaryCardPng({
-        title: 'LAST MAN STANDING QUIZ',
-        subtitle: `Ronde ${s.round} • ${q?.category ?? 'Lobby'}`,
-        rows: q
-          ? [
-              { left: `A. ${q.options.A}`, right: 'Via DM' },
-              { left: `B. ${q.options.B}`, right: 'Via DM' },
-              { left: `C. ${q.options.C}`, right: 'Via DM' },
-              { left: `D. ${q.options.D}`, right: 'Via DM' },
-            ]
-          : s.players.map((p) => ({
-              left: p.name,
-              right: p.isEliminated ? 'Gugur' : `${p.score ?? 0} Poin`,
-              highlight: !p.isEliminated,
-            })),
-        footer: q ? q.prompt.slice(0, 64) : 'Jawab rahasia via DM ke bot!',
-      });
-    }
     case 'blackjack': {
       const s = state as BlackjackState;
       return await renderBlackjackSkiaPng(s, whatsapp);

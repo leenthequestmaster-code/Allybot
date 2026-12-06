@@ -27,6 +27,7 @@ import {
   renderConnect4BoardPng,
   renderTicTacToeBoardPng,
   renderCheckersBoardPng,
+  BOT_JID,
   MinigamesService,
 } from '../dist/services/minigames/index.js';
 import { createMinigamesPlugin } from '../dist/framework/plugins/minigames.js';
@@ -222,6 +223,17 @@ describe('Allybot Minigames Suite — Reworked & Casual Turn-Based Verification'
       assert.equal(promoRes.promoted, true);
       assert.equal(state.board[0][7], 3, 'Red Man must promote to Red King (3) at row 0');
     });
+
+    it('enforces iterative deepening time budget on Dam Level-3 AI without blocking', () => {
+      const state = createCheckersState();
+      state.turn = 2; // Bot turn with full opening branching
+      const started = Date.now();
+      const move = getCheckersBotMove(state, 3, 50);
+      const elapsedMs = Date.now() - started;
+
+      assert.ok(Array.isArray(move) && move.length >= 2, 'Bot must return a valid move sequence');
+      assert.ok(elapsedMs < 300, `Expected Checkers AI to respect tight budget, took ${elapsedMs}ms`);
+    });
   });
 
   // ==========================================================================
@@ -296,8 +308,231 @@ describe('Allybot Minigames Suite — Reworked & Casual Turn-Based Verification'
 
       await svc.stop();
     });
+
+    it('supports single-square Dam multi-jump continuation (e.g. g7) in isMinigameMoveOrReply and submitMove', async () => {
+      const svc = new MinigamesService({ dbPath });
+      const chatJid = '120363004@g.us';
+      const p1 = '628111111111@s.whatsapp.net';
+      const p2 = '628222222222@s.whatsapp.net';
+      const bystander = '628999999999@s.whatsapp.net';
+
+      svc.createChallenge({
+        chatJid,
+        gameType: 'checkers',
+        challengerJid: p1,
+        challengerName: 'Budi',
+        opponentJid: p2,
+      });
+      await svc.acceptChallenge({
+        chatJid,
+        accepterJid: p2,
+        accepterName: 'Andi',
+      });
+
+      const session = svc.getActiveSession(chatJid);
+      assert.ok(session);
+      assert.equal(session.state.kind, 'checkers');
+
+      // Setup multi-jump board: P1 c3 -> e5 -> g7, plus extra P2 piece at a7 so match stays active
+      for (let r = 0; r < 8; r++) {
+        for (let c = 0; c < 8; c++) session.state.board[r][c] = 0;
+      }
+      session.state.board[5][2] = 1; // c3
+      session.state.board[4][3] = 2; // d4
+      session.state.board[2][5] = 2; // f6
+      session.state.board[1][0] = 2; // a7
+      session.state.turn = 1;
+      session.state.mustContinueJumpFrom = null;
+
+      const step1 = await svc.submitMove({ chatJid, senderJid: p1, rawMove: 'c3 e5' });
+      assert.equal(step1.ok, true);
+      assert.equal(step1.code, 'MULTI_JUMP_CHAIN');
+      assert.deepEqual(session.state.mustContinueJumpFrom, { row: 3, col: 4 });
+
+      assert.equal(svc.isMinigameMoveOrReply({ chatJid, senderJid: p1, text: 'g7' }), true);
+      assert.equal(svc.isMinigameMoveOrReply({ chatJid, senderJid: bystander, text: 'g7' }), false);
+
+      const step2 = await svc.submitMove({ chatJid, senderJid: p1, rawMove: 'g7' });
+      assert.equal(step2.ok, true);
+      assert.equal(session.state.board[1][6], 1);
+      assert.equal(session.state.board[4][3], 0);
+      assert.equal(session.state.board[2][5], 0);
+      assert.equal(session.state.mustContinueJumpFrom, null);
+      assert.equal(session.state.turn, 2);
+
+      await svc.stop();
+    });
+
+    it('ignores non-participant bystanders in isMinigameMoveOrReply while allowing match participants', async () => {
+      const svc = new MinigamesService({ dbPath });
+      const pvpChatJid = '120363005@g.us';
+      const botChatJid = '120363006@g.us';
+      const p1 = '628111111111@s.whatsapp.net';
+      const p2 = '628222222222@s.whatsapp.net';
+      const bystander = '628999999999@s.whatsapp.net';
+
+      svc.createChallenge({
+        chatJid: pvpChatJid,
+        gameType: 'tictactoe',
+        challengerJid: p1,
+        challengerName: 'Budi',
+        opponentJid: p2,
+      });
+      await svc.acceptChallenge({
+        chatJid: pvpChatJid,
+        accepterJid: p2,
+        accepterName: 'Andi',
+      });
+
+      assert.equal(svc.isMinigameMoveOrReply({ chatJid: pvpChatJid, senderJid: p1, text: '5' }), true);
+      assert.equal(svc.isMinigameMoveOrReply({ chatJid: pvpChatJid, senderJid: p2, text: '5' }), true);
+      assert.equal(
+        svc.isMinigameMoveOrReply({ chatJid: pvpChatJid, senderJid: '628111111111:12@lid', text: '5' }),
+        true,
+      );
+      assert.equal(svc.isMinigameMoveOrReply({ chatJid: pvpChatJid, senderJid: bystander, text: '5' }), false);
+      assert.equal(svc.isMinigameMoveOrReply({ chatJid: pvpChatJid, text: '5' }), false);
+
+      await svc.startBotMatch({
+        chatJid: botChatJid,
+        gameType: 'connect4',
+        playerJid: p1,
+        playerName: 'Budi',
+        difficulty: 1,
+      });
+
+      assert.equal(svc.isMinigameMoveOrReply({ chatJid: botChatJid, senderJid: p1, text: '4' }), true);
+      assert.equal(svc.isMinigameMoveOrReply({ chatJid: botChatJid, senderJid: bystander, text: '4' }), false);
+
+      await svc.stop();
+    });
+
+    it('expires idle sessions via TTL sweep, clears locks, and notifies group without BOT_JID mention', async () => {
+      const sentTexts = [];
+      const fakeWhatsapp = {
+        userJid: BOT_JID,
+        sendText: async (remoteJid, text, options) => {
+          sentTexts.push({ remoteJid, text, options });
+        },
+      };
+      const svc = new MinigamesService({
+        dbPath,
+        sessionTtlMs: 1000,
+        sweepIntervalMs: 60_000,
+        whatsapp: fakeWhatsapp,
+      });
+      const chatJid = '120363007@g.us';
+      const p1 = '628111111111@s.whatsapp.net';
+
+      await svc.startBotMatch({
+        chatJid,
+        gameType: 'connect4',
+        playerJid: p1,
+        playerName: 'Budi',
+        difficulty: 1,
+        whatsapp: fakeWhatsapp,
+      });
+      assert.ok(svc.getActiveSession(chatJid));
+      const lock = await svc.acquireGameLock(chatJid);
+      assert.ok(lock, 'Expected lock acquisition to succeed before TTL sweep');
+      assert.equal(await svc.acquireGameLock(chatJid), null, 'Expected second lock acquisition to be blocked');
+
+      const expired = await svc.sweepExpiredSessions(Date.now() + 2000);
+      assert.deepEqual(expired, [chatJid]);
+      assert.equal(svc.getActiveSession(chatJid), null);
+      const relock = await svc.acquireGameLock(chatJid);
+      assert.ok(relock, 'Expected lock to be released by TTL sweep');
+      await relock();
+      assert.equal(sentTexts.length, 1);
+      assert.equal(sentTexts[0].remoteJid, chatJid);
+      assert.match(sentTexts[0].text, /AFK/);
+      assert.deepEqual(sentTexts[0].options?.mentions, [p1]);
+
+      await svc.stop();
+    });
+
+    it('matches @lid and PN JIDs in resignMatch & offerOrAcceptDraw and filters BOT_JID from mentions', async () => {
+      const svc = new MinigamesService({ dbPath });
+      const chatJid = '120363008@g.us';
+      const p1 = '628111111111@s.whatsapp.net';
+      const p2 = '628222222222@s.whatsapp.net';
+
+      svc.createChallenge({
+        chatJid,
+        gameType: 'connect4',
+        challengerJid: p1,
+        challengerName: 'Budi',
+        opponentJid: p2,
+      });
+      await svc.acceptChallenge({
+        chatJid,
+        accepterJid: p2,
+        accepterName: 'Andi',
+      });
+
+      const drawRes = await svc.offerOrAcceptDraw(chatJid, '628111111111:5@lid');
+      assert.equal(drawRes.ok, true);
+      assert.equal(drawRes.code, 'DRAW_OFFERED');
+
+      const resignRes = await svc.resignMatch(chatJid, '628222222222:9@lid');
+      assert.equal(resignRes.ok, true);
+      assert.equal(resignRes.gameOver, true);
+      assert.equal(resignRes.winner, 1);
+
+      const botChatJid = '120363009@g.us';
+      const botStart = await svc.startBotMatch({
+        chatJid: botChatJid,
+        gameType: 'tictactoe',
+        playerJid: p1,
+        playerName: 'Budi',
+        difficulty: 1,
+      });
+      assert.equal(botStart.ok, true);
+      assert.equal((botStart.mentions ?? []).includes(BOT_JID), false);
+
+      const botMove = await svc.submitMove({ chatJid: botChatJid, senderJid: p1, rawMove: '5' });
+      assert.equal(botMove.ok, true);
+      assert.equal((botMove.mentions ?? []).includes(BOT_JID), false);
+      assert.equal((botMove.message ?? '').includes('@allybot'), false);
+
+      await svc.stop();
+    });
   });
 
+    it('uses KEMENANGAN banner without SKAKMAT and dynamic prefix in createChallenge', async () => {
+      const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'allybot-mg-w3-'));
+      const svc = new MinigamesService({ dbPath: path.join(tmpDir, 'mg.db') });
+      svc.start();
+      const chatJid = '120363019@g.us';
+      const p1 = '628111111112@s.whatsapp.net';
+      const p2 = '628222222223@s.whatsapp.net';
+
+      const openChal = svc.createChallenge({
+        chatJid,
+        gameType: 'connect4',
+        challengerJid: p1,
+        challengerName: 'Ani',
+        opponentJid: null,
+        prefix: '.',
+      });
+      assert.equal(openChal.ok, true);
+      assert.match(openChal.message, /\.c4 acc/);
+      assert.doesNotMatch(openChal.message, /!c4 acc/);
+
+      const acc = await svc.acceptChallenge({
+        chatJid,
+        accepterJid: p2,
+        accepterName: 'Bima',
+      });
+      assert.equal(acc.ok, true);
+
+      const resignRes = await svc.resignMatch(chatJid, p2);
+      assert.equal(resignRes.ok, true);
+      assert.match(resignRes.message, /🏆 \*KEMENANGAN!\*/);
+      assert.doesNotMatch(resignRes.message, /SKAKMAT/);
+
+      await svc.stop();
+    });
   // ==========================================================================
   // 5. SATORI VISUAL RENDERING (WITH BASE64 AVATARS & CLEAN HUD)
   // ==========================================================================

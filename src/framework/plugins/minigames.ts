@@ -18,6 +18,8 @@ import type {
   WhatsAppPort,
 } from '../contracts.js';
 import {
+  BOT_JID,
+  BOT_PROFILES,
   MinigamesService,
   type MinigameType,
   type BotDifficulty,
@@ -50,6 +52,12 @@ function parseBotDifficultyArg(tokens: readonly string[]): BotDifficulty {
   return 2;
 }
 
+function filterHumanMentions(mentions?: readonly string[]): string[] {
+  return (mentions ?? []).filter(
+    (j): j is string => Boolean(j) && !j.startsWith('bot:') && !isSameUser(j, BOT_JID),
+  );
+}
+
 export function createMinigamesPlugin(
   whatsapp: WhatsAppPort,
   options: MinigamesPluginOptions = {},
@@ -64,7 +72,7 @@ export function createMinigamesPlugin(
     activeWhatsapp: WhatsAppPort,
   ): Promise<void> => {
     const chatJid = ctx.message.remoteJid;
-    const mentions = (res.mentions ?? []).filter((j) => j && !j.startsWith('bot:'));
+    const mentions = filterHumanMentions(res.mentions);
 
     if (res.boardPng && activeWhatsapp.sendMedia) {
       await activeWhatsapp.sendMedia(chatJid, {
@@ -106,13 +114,16 @@ export function createMinigamesPlugin(
         await ctx.react('🎮');
         const boardPng = await svc.renderSessionBoardPng(active, activeWhatsapp);
         const nextJid = active.state.turn === 1 ? active.p1Jid : active.p2Jid;
+        const isBotTurn = nextJid.startsWith('bot:') || isSameUser(nextJid, BOT_JID);
         await dispatchAction(
           ctx,
           {
             ok: true,
             boardPng,
-            mentions: [nextJid],
-            message: `👉 Giliran @${nextJid.split('@')[0]}.`,
+            mentions: isBotTurn ? [] : [nextJid],
+            message: isBotTurn
+              ? `🤖 Giliran *${BOT_PROFILES[active.botDifficulty ?? 2].name}*.`
+              : `👉 Giliran @${nextJid.split('@')[0]}.`,
           },
           activeWhatsapp,
         );
@@ -152,6 +163,7 @@ export function createMinigamesPlugin(
         challengerJid: senderJid,
         challengerName: senderName,
         opponentJid: null,
+        prefix: ctx.prefix,
       });
       await dispatchAction(ctx, res, activeWhatsapp);
       return;
@@ -195,14 +207,14 @@ export function createMinigamesPlugin(
 
     // 5. Subcommand: resign / menyerah / nyerah
     if (sub === 'resign' || sub === 'menyerah' || sub === 'nyerah') {
-      const res = await svc.resignMatch(chatJid, senderJid);
+      const res = await svc.resignMatch(chatJid, senderJid, activeWhatsapp);
       await dispatchAction(ctx, res, activeWhatsapp);
       return;
     }
 
     // 6. Subcommand: draw / remis / seri
     if (sub === 'draw' || sub === 'remis' || sub === 'seri') {
-      const res = await svc.offerOrAcceptDraw(chatJid, senderJid);
+      const res = await svc.offerOrAcceptDraw(chatJid, senderJid, activeWhatsapp);
       await dispatchAction(ctx, res, activeWhatsapp);
       return;
     }
@@ -223,13 +235,16 @@ export function createMinigamesPlugin(
       }
       const boardPng = await svc.renderSessionBoardPng(active, activeWhatsapp);
       const nextJid = active.state.turn === 1 ? active.p1Jid : active.p2Jid;
+      const isBotTurn = nextJid.startsWith('bot:') || isSameUser(nextJid, BOT_JID);
       await dispatchAction(
         ctx,
         {
           ok: true,
           boardPng,
-          mentions: [nextJid],
-          message: `👉 Giliran @${nextJid.split('@')[0]}.`,
+          mentions: isBotTurn ? [] : [nextJid],
+          message: isBotTurn
+            ? `🤖 Giliran *${BOT_PROFILES[active.botDifficulty ?? 2].name}*.`
+            : `👉 Giliran @${nextJid.split('@')[0]}.`,
         },
         activeWhatsapp,
       );
@@ -241,7 +256,6 @@ export function createMinigamesPlugin(
     if (
       sub.startsWith('@') ||
       targetRaw ||
-      (!sub && targetRaw) ||
       (targetRaw && !['board', 'papan', 'bot', 'open', 'join', 'acc', 'decline', 'cancel', 'remis', 'draw', 'menyerah', 'resign'].includes(sub))
     ) {
       if (!targetRaw) {
@@ -259,6 +273,7 @@ export function createMinigamesPlugin(
         challengerJid: senderJid,
         challengerName: senderName,
         opponentJid,
+        prefix: ctx.prefix,
       });
       await dispatchAction(ctx, res, activeWhatsapp);
       return;
@@ -294,6 +309,7 @@ export function createMinigamesPlugin(
         } catch {}
       }
       const svc = getSharedService(options);
+      svc.setWhatsapp(activeWhatsapp);
       svc.start();
 
       context.commands.register({
@@ -366,7 +382,7 @@ export function createMinigamesPlugin(
           whatsapp: activeWhatsapp,
         });
 
-        const mentions = (res.mentions ?? []).filter((j) => j && !j.startsWith('bot:'));
+        const mentions = filterHumanMentions(res.mentions);
         if (res.boardPng && activeWhatsapp.sendMedia) {
           await activeWhatsapp.sendMedia(chatJid, {
             kind: 'image',

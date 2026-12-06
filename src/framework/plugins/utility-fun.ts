@@ -1,30 +1,52 @@
-import { randomInt } from 'node:crypto'
-import { createHash } from 'node:crypto'
+import { randomInt, createHash } from 'node:crypto'
 import type { CommandContext, PluginContext } from '../contracts.js'
 
 const FUN_COOLDOWN_MS = 1_500
 const MAX_QUERY_LENGTH = 80
 const RPS_CHALLENGE_TTL_MS = 5 * 60 * 1000 // 5 minutes
+const MAX_RPS_CHALLENGES = 100
 
-const TRUTH_PROMPTS = [
+export const TRUTH_PROMPTS = [
   'Apa hal kecil yang paling membuatmu senang minggu ini?',
-  'Apa kebiasaan yang sedang ingin kamu perbaiki?',
-  'Siapa yang paling sering membuatmu tertawa di grup ini?',
-  'Apa keputusan sederhana yang ternyata paling membantu?',
-  'Apa satu hal yang ingin kamu pelajari?',
+  'Apa kebiasaan yang sedang ingin kamu perbaiki bulan ini?',
+  'Siapa di grup ini yang paling sering bikin suasana jadi cair?',
+  'Apa keputusan sederhana yang ternyata paling membantumu belakangan ini?',
+  'Apa satu keterampilan baru yang ingin kamu pelajari tahun ini?',
+  'Makanan sederhana apa yang selalu berhasil memperbaiki suasana hatimu?',
+  'Apa lagu yang diam-diam paling sering kamu putar ulang akhir-akhir ini?',
+  'Kapan terakhir kali kamu tertawa sampai lupa waktu, dan karena apa?',
+  'Jika punya satu hari libur tanpa gangguan sama sekali, kamu mau melakukan apa?',
+  'Apa benda di kamarmu yang paling lama kamu simpan dan masih kamu sukai?',
+  'Apa hal paling random yang pernah kamu cari di internet tengah malam?',
+  'Siapa teman yang biasanya paling cepat kamu hubungi saat ada kabar seru?',
+  'Apa film atau serial yang menurutmu pantas ditonton ulang berkali-kali?',
+  'Hal apa yang dulu terasa sulit buatmu, tapi sekarang sudah jadi biasa?',
+  'Jika bisa mengulang satu momen santai bersama teman, momen mana yang kamu pilih?',
+  'Apa nasihat terbaik yang pernah kamu dengar dan masih kamu pegang sampai sekarang?',
 ] as const
 
-const DARE_PROMPTS = [
-  'Kirim satu pujian yang tulus kepada anggota grup.',
-  'Tulis satu kalimat hanya dengan tiga kata.',
-  'Gunakan emoji yang jarang kamu pakai untuk menggambarkan harimu.',
-  'Bagikan rekomendasi lagu tanpa menjelaskan alasannya.',
-  'Ucapkan terima kasih kepada seseorang di grup.',
+export const DARE_PROMPTS = [
+  'Kirim satu pujian yang tulus kepada salah satu anggota grup.',
+  'Tulis satu kalimat penyemangat hanya dengan tepat tiga kata.',
+  'Kirim tiga emoji yang paling menggambarkan harimu hari ini tanpa teks tambahan.',
+  'Bagikan satu rekomendasi lagu favoritmu tanpa menjelaskan alasannya.',
+  'Ucapkan terima kasih kepada seseorang di grup atas hal kecil yang pernah ia lakukan.',
+  'Perkenalkan dirimu lagi dalam satu kalimat seolah kamu pembawa acara berita.',
+  'Kirim kata pertama yang muncul di pikiranmu saat mendengar kata "akhir pekan".',
+  'Ganti gaya bicaramu di pesan berikutnya menjadi bahasa Indonesia yang super baku.',
+  'Berikan rating 1 sampai 10 untuk cuaca di tempatmu hari ini beserta satu alasannya.',
+  'Tantang satu anggota grup lain untuk ikut membalas pesanmu dalam waktu satu menit.',
+  'Tulis satu pantun dua baris spontan tentang grup ini.',
+  'Sebutkan tiga benda terdekat di sebelah kananmu sekarang juga.',
+  'Kirim satu fakta unik singkat yang kamu tahu kepada isi grup.',
+  'Balas pesan terakhir sebelum kamu dengan kalimat paling ramah yang bisa kamu buat.',
+  'Pilih satu warna yang menggambarkan suasana hatimu sekarang dan tulis alasannya.',
+  'Tulis daftar tiga makanan favoritmu dari yang paling wajib sampai cadangan.',
 ] as const
 
 const RPS_CHOICES = ['batu', 'gunting', 'kertas'] as const
 
-const EIGHT_BALL_ANSWERS = [
+export const EIGHT_BALL_ANSWERS = [
   'Bisa jadi.',
   'Kemungkinannya cukup besar.',
   'Belum tentu; coba lihat lagi situasinya.',
@@ -33,6 +55,14 @@ const EIGHT_BALL_ANSWERS = [
   'Sepertinya belum.',
   'Coba tanyakan lagi nanti.',
   'Jawabannya: iya.',
+  'Peluangnya terbuka lebar, tinggal eksekusinya.',
+  'Lebih aman siapkan rencana cadangan dulu.',
+  'Fokus pada langkah kecilnya dulu, hasilnya bakal ikut.',
+  'Kelihatannya masih butuh waktu sedikit lagi.',
+  'Sangat mungkin terjadi kalau kamu mulai hari ini.',
+  'Jangan terburu-buru; tunggu momen yang lebih pas.',
+  'Anginnya lagi mendukungmu.',
+  'Ragu-ragu? Tandanya perlu dicek ulang.',
 ] as const
 
 interface RpsChallenge {
@@ -54,6 +84,17 @@ function boundText(value: string, max = MAX_QUERY_LENGTH): string | undefined {
   return trimmed && trimmed.length <= max ? trimmed : undefined
 }
 
+function sanitizeMarkdownInline(value: string): string {
+  return value.replace(/[\r\n*]+/g, ' ').replace(/\s+/g, ' ').trim()
+}
+
+function formatRemainingTime(expiresAt: number, now = Date.now()): string {
+  const remainingSec = Math.max(0, Math.ceil((expiresAt - now) / 1000))
+  const mins = Math.floor(remainingSec / 60)
+  const secs = remainingSec % 60
+  return `Sisa ${mins} menit ${secs} detik`
+}
+
 function parseRoll(input: string): { count: number; sides: number } | undefined {
   const match = /^(\d{1,2})d(\d{1,3})$/i.exec(input)
   if (!match) return undefined
@@ -68,31 +109,65 @@ function randomChoice<T>(values: readonly T[]): T {
 }
 
 function normalizeJid(jid: string): string {
-  const at = jid.lastIndexOf('@')
-  if (at <= 0) return jid
-  const local = jid.slice(0, at).split(':', 1)[0]
-  return `${local}@${jid.slice(at + 1)}`
+  const trimmed = jid.trim()
+  const at = trimmed.lastIndexOf('@')
+  if (at <= 0) return trimmed
+  const local = trimmed.slice(0, at).split(':', 1)[0]
+  return `${local}@${trimmed.slice(at + 1)}`
+}
+
+function jidUserPart(jid: string): string {
+  const normalized = normalizeJid(jid)
+  const at = normalized.lastIndexOf('@')
+  return at > 0 ? normalized.slice(0, at) : normalized
+}
+
+function isSameJid(a?: string | null, b?: string | null): boolean {
+  if (!a || !b) return false
+  const normA = normalizeJid(a)
+  const normB = normalizeJid(b)
+  if (normA === normB) return true
+  const userA = jidUserPart(normA)
+  const userB = jidUserPart(normB)
+  return Boolean(userA && userB && userA === userB)
 }
 
 function challengeKey(challengerJid: string, challengedJid: string): string {
-  return createHash('sha256').update(`${normalizeJid(challengerJid)}:${normalizeJid(challengedJid)}`).digest('hex').slice(0, 32)
+  return createHash('sha256')
+    .update(`${jidUserPart(challengerJid)}:${jidUserPart(challengedJid)}`)
+    .digest('hex')
+    .slice(0, 32)
 }
 
 export function registerUtilityFunCommands(context: PluginContext): void {
   const rpsChallenges = new Map<string, RpsChallenge>()
 
-  const pruneChallenges = (): void => {
-    const now = Date.now()
+  const pruneChallenges = (now = Date.now()): void => {
     for (const [key, challenge] of rpsChallenges) {
-      if (now >= challenge.expiresAt) rpsChallenges.delete(key)
+      if (challenge.expiresAt < now) {
+        rpsChallenges.delete(key)
+      }
     }
   }
 
-  const getChallenge = (challengerJid: string, challengedJid: string): RpsChallenge | undefined => {
-    return rpsChallenges.get(challengeKey(challengerJid, challengedJid))
+  setInterval(() => pruneChallenges(), 60_000).unref()
+
+  const findUserChallenge = (userJid: string): RpsChallenge | undefined => {
+    for (const challenge of rpsChallenges.values()) {
+      if (isSameJid(challenge.challengerJid, userJid) || isSameJid(challenge.challengedJid, userJid)) {
+        return challenge
+      }
+    }
+    return undefined
   }
 
   const createChallenge = (challengerJid: string, challengedJid: string, groupJid?: string): RpsChallenge => {
+    pruneChallenges()
+    while (rpsChallenges.size >= MAX_RPS_CHALLENGES) {
+      const oldestKey = rpsChallenges.keys().next().value
+      if (oldestKey === undefined) break
+      rpsChallenges.delete(oldestKey)
+    }
     const now = Date.now()
     const challenge: RpsChallenge = {
       challengerJid: normalizeJid(challengerJid),
@@ -105,41 +180,59 @@ export function registerUtilityFunCommands(context: PluginContext): void {
     return challenge
   }
 
-  const setChoice = (challengerJid: string, challengedJid: string, playerJid: string, choice: string): boolean => {
+  const setChoice = (
+    challengerJid: string,
+    challengedJid: string,
+    playerJid: string,
+    choice: string,
+  ): { ok: boolean; existingChoice?: string } => {
     const key = challengeKey(challengerJid, challengedJid)
     const challenge = rpsChallenges.get(key)
-    if (!challenge) return false
-    const normalizedPlayer = normalizeJid(playerJid)
-    if (normalizedPlayer === challenge.challengerJid) {
+    if (!challenge) return { ok: false }
+    if (isSameJid(playerJid, challenge.challengerJid)) {
+      if (challenge.challengerChoice) {
+        return { ok: false, existingChoice: challenge.challengerChoice }
+      }
       challenge.challengerChoice = choice
-    } else if (normalizedPlayer === challenge.challengedJid) {
-      challenge.challengedChoice = choice
-    } else {
-      return false
+      return { ok: true }
     }
-    return true
+    if (isSameJid(playerJid, challenge.challengedJid)) {
+      if (challenge.challengedChoice) {
+        return { ok: false, existingChoice: challenge.challengedChoice }
+      }
+      challenge.challengedChoice = choice
+      return { ok: true }
+    }
+    return { ok: false }
   }
 
-  const resolveChallenge = (challengerJid: string, challengedJid: string): { result: string; challengerChoice: string; challengedChoice: string } | undefined => {
+  const resolveChallenge = (
+    challengerJid: string,
+    challengedJid: string,
+  ): { result: string; winner: 'challenger' | 'challenged' | 'draw'; challengerChoice: string; challengedChoice: string } | undefined => {
     const key = challengeKey(challengerJid, challengedJid)
     const challenge = rpsChallenges.get(key)
     if (!challenge || !challenge.challengerChoice || !challenge.challengedChoice) return undefined
     const player = challenge.challengerChoice
     const opponent = challenge.challengedChoice
     let result: string
+    let winner: 'challenger' | 'challenged' | 'draw'
     if (player === opponent) {
       result = 'Seri!'
+      winner = 'draw'
     } else if (
       (player === 'batu' && opponent === 'gunting') ||
       (player === 'gunting' && opponent === 'kertas') ||
       (player === 'kertas' && opponent === 'batu')
     ) {
       result = 'Challenger menang!'
+      winner = 'challenger'
     } else {
       result = 'Challenged menang!'
+      winner = 'challenged'
     }
     rpsChallenges.delete(key)
-    return { result, challengerChoice: player, challengedChoice: opponent }
+    return { result, winner, challengerChoice: player, challengedChoice: opponent }
   }
 
   context.commands.register({
@@ -149,11 +242,12 @@ export function registerUtilityFunCommands(context: PluginContext): void {
     menuOrder: 10,
     cooldownMs: FUN_COOLDOWN_MS,
     handler: async (commandContext) => {
+      const prefix = commandContext.prefix
       const [minText, maxText] = commandContext.args
       const min = minText ? Number(minText) : undefined
       const max = maxText ? Number(maxText) : undefined
       if (min === undefined || max === undefined || !Number.isSafeInteger(min) || !Number.isSafeInteger(max) || min < -1_000_000 || max > 1_000_000 || min > max) {
-        await commandContext.reply(usage(commandContext, 'random', '<min> <max>') + '\nContoh: `!random 1 100`')
+        await commandContext.reply(usage(commandContext, 'random', '<min> <max>') + `\nContoh: \`${prefix}random 1 100\``)
         return
       }
       await commandContext.reply(`🎲 Angka acaknya: *${randomInt(min as number, (max as number) + 1)}*`)
@@ -167,9 +261,16 @@ export function registerUtilityFunCommands(context: PluginContext): void {
     menuOrder: 11,
     cooldownMs: FUN_COOLDOWN_MS,
     handler: async (commandContext) => {
-      const options = commandContext.args.join(' ').split('|').map((value) => value.trim()).filter(Boolean)
-      if (options.length < 2 || options.length > 20 || options.some((value) => value.length > 80)) {
-        await commandContext.reply(usage(commandContext, 'choose', '<opsi 1> | <opsi 2>') + '\nContoh: `!choose teh | kopi`')
+      const prefix = commandContext.prefix
+      const rawOptions = commandContext.args.join(' ').split('|').map((value) => value.trim()).filter(Boolean)
+      const options = rawOptions.map(sanitizeMarkdownInline).filter(Boolean)
+      if (
+        rawOptions.length !== options.length ||
+        options.length < 2 ||
+        options.length > 20 ||
+        rawOptions.some((value) => value.length > 80)
+      ) {
+        await commandContext.reply(usage(commandContext, 'choose', '<opsi 1> | <opsi 2>') + `\nContoh: \`${prefix}choose teh | kopi\``)
         return
       }
       await commandContext.reply(`🎯 Pilihanku: *${randomChoice(options)}*`)
@@ -193,9 +294,10 @@ export function registerUtilityFunCommands(context: PluginContext): void {
     menuOrder: 13,
     cooldownMs: FUN_COOLDOWN_MS,
     handler: async (commandContext) => {
+      const prefix = commandContext.prefix
       const dice = parseRoll(commandContext.args[0] ?? '')
       if (!dice) {
-        await commandContext.reply(usage(commandContext, 'roll', '<jumlah>d<sisi>') + '\nContoh: `!roll 2d6`')
+        await commandContext.reply(usage(commandContext, 'roll', '<jumlah>d<sisi>') + `\nContoh: \`${prefix}roll 2d6\``)
         return
       }
       const results = Array.from({ length: dice.count }, () => randomInt(1, dice.sides + 1))
@@ -236,6 +338,7 @@ export function registerUtilityFunCommands(context: PluginContext): void {
     scope: 'both',
     handler: async (commandContext) => {
       pruneChallenges()
+      const prefix = commandContext.prefix
       const args = commandContext.args
       const subcommand = args[0]?.toLowerCase()
       const senderJid = commandContext.message.senderJid
@@ -244,27 +347,22 @@ export function registerUtilityFunCommands(context: PluginContext): void {
       const isGroup = commandContext.message.remoteJid.endsWith('@g.us')
       const isPrivate = !isGroup
 
-      // Usage: !rps challenge @user - tantang pemain lain
-      //        !rps accept - terima tantangan
-      //        !rps <batu|gunting|kertas> - pilih pilihan (di PM)
-      //        !rps cancel - batalkan tantangan
-
       if (!subcommand || subcommand === 'help') {
         await commandContext.reply([
           '✊ *Suit PvP (Player vs Player)*',
           '',
           'Cara main:',
-          '1. Di grup: `!rps challenge @pemain` untuk menantang',
-          '2. Kedua pemain akan diminta pilih di **Private Chat (PM)**',
-          '3. Di PM: `!rps batu|gunting|kertas` untuk memilih',
+          `1. Di grup: \`${prefix}rps challenge @pemain\` untuk menantang`,
+          '2. Kedua pemain akan diminta pilih di *Private Chat (PM)*',
+          `3. Di PM: \`${prefix}rps batu|gunting|kertas\` untuk memilih`,
           '4. Hasil akan diumumkan setelah keduanya memilih',
           '',
           'Command:',
-          '• `!rps challenge @user` - Tantang pemain',
-          '• `!rps accept` - Terima tantangan (di PM)',
-          '• `!rps <batu|gunting|kertas>` - Pilih (di PM)',
-          '• `!rps cancel` - Batalkan tantangan',
-          '• `!rps status` - Lihat status tantangan aktif',
+          `• \`${prefix}rps challenge @user\` - Tantang pemain`,
+          `• \`${prefix}rps accept\` - Terima tantangan (di PM)`,
+          `• \`${prefix}rps <batu|gunting|kertas>\` - Pilih (di PM)`,
+          `• \`${prefix}rps cancel\` - Batalkan tantangan`,
+          `• \`${prefix}rps status\` - Lihat status tantangan aktif`,
         ].join('\n'))
         return
       }
@@ -276,25 +374,41 @@ export function registerUtilityFunCommands(context: PluginContext): void {
         }
         const target = commandContext.message.mentionedJids?.[0] ?? commandContext.message.quotedSenderJid
         if (!target) {
-          await commandContext.reply('Mention atau reply pemain yang ingin ditantang. Contoh: `!rps challenge @user`')
+          await commandContext.reply(`Mention atau reply pemain yang ingin ditantang. Contoh: \`${prefix}rps challenge @user\``)
           return
         }
-        if (normalizeJid(target) === normalizeJid(senderJid)) {
+        if (isSameJid(target, senderJid)) {
           await commandContext.reply('Tidak bisa menantang diri sendiri.')
           return
         }
 
-        const challenge = createChallenge(senderJid, target, commandContext.message.remoteJid)
+        const botJid = commandContext.whatsapp?.userJid
+        if (botJid && isSameJid(target, botJid)) {
+          await commandContext.reply('Tidak bisa menantang bot untuk Suit PvP.')
+          return
+        }
+
+        if (findUserChallenge(senderJid)) {
+          await commandContext.reply(`Kamu masih memiliki tantangan Suit PvP aktif. Selesaikan atau ketik \`${prefix}rps cancel\` terlebih dahulu.`)
+          return
+        }
+
+        if (findUserChallenge(target)) {
+          await commandContext.reply('Lawan tersebut sedang memiliki tantangan Suit PvP aktif dengan pemain lain.')
+          return
+        }
+
+        createChallenge(senderJid, target, commandContext.message.remoteJid)
 
         // Send challenge notification to both players via PM
         const challengeMsg = [
           '✊ *Tantangan Suit PvP*',
           '',
-          `🎯 *Challenger* : @${normalizeJid(senderJid).split('@')[0]}`,
-          `🎯 *Challenged* : @${normalizeJid(target).split('@')[0]}`,
+          `🎯 *Challenger* : @${jidUserPart(senderJid)}`,
+          `🎯 *Challenged* : @${jidUserPart(target)}`,
           '',
           'Kedua pemain: silakan buka Private Chat dengan Allybot dan ketik:',
-          '`!rps batu` atau `!rps gunting` atau `!rps kertas`',
+          `\`${prefix}rps batu\` atau \`${prefix}rps gunting\` atau \`${prefix}rps kertas\``,
           '',
           `⏰ Tantangan berlaku ${RPS_CHALLENGE_TTL_MS / 60000} menit.`,
         ].join('\n')
@@ -304,14 +418,36 @@ export function registerUtilityFunCommands(context: PluginContext): void {
         // Also send PM to both players
         const whatsapp = commandContext.whatsapp
         if (whatsapp) {
+          const failedDmJids: string[] = []
           try {
-            await whatsapp.sendText(normalizeJid(senderJid), `✊ Kamu menantang @${normalizeJid(target).split('@')[0]} untuk Suit PvP!\n\nKetik pilihanmu di sini: \`!rps batu\`, \`!rps gunting\`, atau \`!rps kertas\`\n\n⏰ Berlaku ${RPS_CHALLENGE_TTL_MS / 60000} menit.`, {
-              mentions: [normalizeJid(target)],
-            })
-            await whatsapp.sendText(normalizeJid(target), `✊ @${normalizeJid(senderJid).split('@')[0]} menantangmu untuk Suit PvP!\n\nKetik pilihanmu di sini: \`!rps batu\`, \`!rps gunting\`, atau \`!rps kertas\`\n\nAtau ketik \`!rps accept\` untuk menerima.\n\n⏰ Berlaku ${RPS_CHALLENGE_TTL_MS / 60000} menit.`, {
-              mentions: [normalizeJid(senderJid)],
-            })
-          } catch {}
+            await whatsapp.sendText(
+              normalizeJid(senderJid),
+              `✊ Kamu menantang @${jidUserPart(target)} untuk Suit PvP!\n\nKetik pilihanmu di sini: \`${prefix}rps batu\`, \`${prefix}rps gunting\`, atau \`${prefix}rps kertas\`\n\n⏰ Berlaku ${RPS_CHALLENGE_TTL_MS / 60000} menit.`,
+              { mentions: [normalizeJid(target)] },
+            )
+          } catch (err) {
+            failedDmJids.push(normalizeJid(senderJid))
+            context.logger?.warn?.({ err }, 'Gagal mengirim DM tantangan RPS ke challenger')
+          }
+
+          try {
+            await whatsapp.sendText(
+              normalizeJid(target),
+              `✊ @${jidUserPart(senderJid)} menantangmu untuk Suit PvP!\n\nKetik pilihanmu di sini: \`${prefix}rps batu\`, \`${prefix}rps gunting\`, atau \`${prefix}rps kertas\`\n\nAtau ketik \`${prefix}rps accept\` untuk menerima.\n\n⏰ Berlaku ${RPS_CHALLENGE_TTL_MS / 60000} menit.`,
+              { mentions: [normalizeJid(senderJid)] },
+            )
+          } catch (err) {
+            failedDmJids.push(normalizeJid(target))
+            context.logger?.warn?.({ err }, 'Gagal mengirim DM tantangan RPS ke challenged')
+          }
+
+          if (failedDmJids.length > 0) {
+            const tags = failedDmJids.map((j) => `@${jidUserPart(j)}`).join(', ')
+            await commandContext.reply(
+              `⚠️ Gagal mengirim DM ke ${tags}. Pastikan sudah mengirim pesan ke Private Chat bot terlebih dahulu untuk memilih.`,
+              { mentions: failedDmJids },
+            )
+          }
         }
         return
       }
@@ -324,7 +460,7 @@ export function registerUtilityFunCommands(context: PluginContext): void {
         // Find challenge where this user is challenged
         let foundChallenge: RpsChallenge | undefined
         for (const challenge of rpsChallenges.values()) {
-          if (challenge.challengedJid === normalizeJid(senderJid) && !challenge.challengedChoice) {
+          if (isSameJid(challenge.challengedJid, senderJid) && !challenge.challengedChoice) {
             foundChallenge = challenge
             break
           }
@@ -333,14 +469,14 @@ export function registerUtilityFunCommands(context: PluginContext): void {
           await commandContext.reply('Tidak ada tantangan yang menunggu konfirmasimu.')
           return
         }
-        await commandContext.reply('✅ Tantangan diterima! Sekarang pilih: `!rps batu`, `!rps gunting`, atau `!rps kertas`')
+        await commandContext.reply(`✅ Tantangan diterima! Sekarang pilih: \`${prefix}rps batu\`, \`${prefix}rps gunting\`, atau \`${prefix}rps kertas\``)
         return
       }
 
       if (subcommand === 'cancel') {
         let cancelled = false
         for (const [key, challenge] of rpsChallenges) {
-          if (challenge.challengerJid === normalizeJid(senderJid) || challenge.challengedJid === normalizeJid(senderJid)) {
+          if (isSameJid(challenge.challengerJid, senderJid) || isSameJid(challenge.challengedJid, senderJid)) {
             rpsChallenges.delete(key)
             cancelled = true
           }
@@ -350,52 +486,50 @@ export function registerUtilityFunCommands(context: PluginContext): void {
       }
 
       if (subcommand === 'status') {
+        const now = Date.now()
         const challenges = Array.from(rpsChallenges.values()).filter(
-          c => c.challengerJid === normalizeJid(senderJid) || c.challengedJid === normalizeJid(senderJid)
+          c => isSameJid(c.challengerJid, senderJid) || isSameJid(c.challengedJid, senderJid)
         )
         if (challenges.length === 0) {
           await commandContext.reply('Tidak ada tantangan aktif.')
           return
         }
         await commandContext.reply(challenges.map(c =>
-          `✊ @${c.challengerJid.split('@')[0]} vs @${c.challengedJid.split('@')[0]}\n` +
+          `✊ @${jidUserPart(c.challengerJid)} vs @${jidUserPart(c.challengedJid)}\n` +
           `   Challenger: ${c.challengerChoice ?? 'belum pilih'}\n` +
           `   Challenged: ${c.challengedChoice ?? 'belum pilih'}\n` +
-          `   Expired: <t:${Math.floor(c.expiresAt / 1000)}:R>`
+          `   Kedaluwarsa: ${formatRemainingTime(c.expiresAt, now)}`
         ).join('\n\n'), { mentions: challenges.flatMap(c => [c.challengerJid, c.challengedJid]) })
         return
       }
 
       // Handle choice input: batu, gunting, kertas
       if (!RPS_CHOICES.includes(subcommand as typeof RPS_CHOICES[number])) {
-        await commandContext.reply(usage(commandContext, 'rps', '<batu|gunting|kertas>') + '\nAtau gunakan `!rps help` untuk bantuan.')
+        await commandContext.reply(usage(commandContext, 'rps', '<batu|gunting|kertas>') + `\nAtau gunakan \`${prefix}rps help\` untuk bantuan.`)
         return
       }
 
       if (isGroup) {
-        await commandContext.reply('Pilih pilihan di **Private Chat** dengan Allybot, bukan di grup.')
+        await commandContext.reply('Pilih pilihan di *Private Chat* dengan Allybot, bukan di grup.')
         return
       }
 
-      // Find challenge where this user is a participant
-      let foundChallenge: RpsChallenge | undefined
-      for (const challenge of rpsChallenges.values()) {
-        if ((challenge.challengerJid === normalizeJid(senderJid) || challenge.challengedJid === normalizeJid(senderJid)) &&
-            (!challenge.challengerChoice || !challenge.challengedChoice)) {
-          foundChallenge = challenge
-          break
-        }
-      }
-
+      const foundChallenge = findUserChallenge(senderJid)
       if (!foundChallenge) {
-        await commandContext.reply('Tidak ada tantangan aktif untukmu. Minta seseorang menantangmu dengan `!rps challenge @kamu` di grup.')
+        await commandContext.reply(`Tidak ada tantangan aktif untukmu. Minta seseorang menantangmu dengan \`${prefix}rps challenge @kamu\` di grup.`)
         return
       }
 
       const choice = subcommand
-      const success = setChoice(foundChallenge.challengerJid, foundChallenge.challengedJid, senderJid, choice)
-      if (!success) {
-        await commandContext.reply('Gagal mencatat pilihan. Coba lagi.')
+      const choiceRes = setChoice(foundChallenge.challengerJid, foundChallenge.challengedJid, senderJid, choice)
+      if (!choiceRes.ok) {
+        if (choiceRes.existingChoice) {
+          await commandContext.reply(
+            `⚠️ Kamu sudah memilih *${choiceRes.existingChoice}* dan tidak dapat mengubah pilihan. Menunggu lawan...`,
+          )
+        } else {
+          await commandContext.reply('Gagal mencatat pilihan. Coba lagi.')
+        }
         return
       }
 
@@ -405,30 +539,61 @@ export function registerUtilityFunCommands(context: PluginContext): void {
       const resolved = resolveChallenge(foundChallenge.challengerJid, foundChallenge.challengedJid)
       if (resolved) {
         const whatsapp = commandContext.whatsapp
+        const challengerTag = `@${jidUserPart(foundChallenge.challengerJid)}`
+        const challengedTag = `@${jidUserPart(foundChallenge.challengedJid)}`
+        const winnerLine =
+          resolved.winner === 'challenger'
+            ? `🏆 Pemenang: ${challengerTag}`
+            : resolved.winner === 'challenged'
+              ? `🏆 Pemenang: ${challengedTag}`
+              : `🤝 Seri antara ${challengerTag} dan ${challengedTag}`
+        const resultMentions = [foundChallenge.challengerJid, foundChallenge.challengedJid]
         const resultMsg = [
           '✊ *Suit PvP Selesai!*',
           '',
-          `🎯 *Challenger* : ${resolved.challengerChoice}`,
-          `🎯 *Challenged* : ${resolved.challengedChoice}`,
+          `🎯 *Challenger* : ${resolved.challengerChoice} (${challengerTag})`,
+          `🎯 *Challenged* : ${resolved.challengedChoice} (${challengedTag})`,
           '',
           `*${resolved.result}*`,
+          winnerLine,
         ].join('\n')
 
         // Send result to both players via PM
         if (whatsapp) {
-          try {
-            await whatsapp.sendText(normalizeJid(foundChallenge.challengerJid), resultMsg)
-            await whatsapp.sendText(normalizeJid(foundChallenge.challengedJid), resultMsg)
-          } catch {}
-        }
+          const failedDmJids: string[] = []
+          for (const playerJid of resultMentions) {
+            try {
+              await whatsapp.sendText(normalizeJid(playerJid), resultMsg, { mentions: resultMentions })
+            } catch (err) {
+              failedDmJids.push(normalizeJid(playerJid))
+              context.logger?.warn?.({ err }, 'Gagal mengirim DM hasil RPS ke pemain')
+            }
+          }
 
-        // Also announce in group if challenge was from group
-        if (foundChallenge.groupJid && whatsapp) {
-          try {
-            await whatsapp.sendText(foundChallenge.groupJid, resultMsg, {
-              mentions: [foundChallenge.challengerJid, foundChallenge.challengedJid]
-            })
-          } catch {}
+          // Also announce in group if challenge was from group
+          if (foundChallenge.groupJid) {
+            try {
+              await whatsapp.sendText(foundChallenge.groupJid, resultMsg, {
+                mentions: resultMentions,
+              })
+            } catch (err) {
+              context.logger?.warn?.({ err }, 'Gagal mengumumkan hasil RPS ke grup')
+            }
+          }
+
+          if (failedDmJids.length > 0) {
+            const tags = failedDmJids.map((j) => `@${jidUserPart(j)}`).join(', ')
+            const notifyTarget = foundChallenge.groupJid ?? commandContext.message.remoteJid
+            try {
+              await whatsapp.sendText(
+                notifyTarget,
+                `⚠️ Gagal mengirim hasil Suit PvP via DM ke ${tags}.`,
+                { mentions: failedDmJids },
+              )
+            } catch (err) {
+              context.logger?.warn?.({ err }, 'Gagal mengirim notifikasi kegagalan DM hasil RPS')
+            }
+          }
         }
       }
     },
@@ -441,9 +606,11 @@ export function registerUtilityFunCommands(context: PluginContext): void {
     menuOrder: 17,
     cooldownMs: FUN_COOLDOWN_MS,
     handler: async (commandContext) => {
-      const question = boundText(commandContext.args.join(' '), 120)
+      const prefix = commandContext.prefix
+      const rawQuestion = boundText(commandContext.args.join(' '), 120)
+      const question = rawQuestion ? sanitizeMarkdownInline(rawQuestion) : undefined
       if (!question) {
-        await commandContext.reply(usage(commandContext, '8ball', '<pertanyaan>') + '\nContoh: `!8ball apakah hari ini cerah?`')
+        await commandContext.reply(usage(commandContext, '8ball', '<pertanyaan>') + `\nContoh: \`${prefix}8ball apakah hari ini cerah?\``)
         return
       }
       await commandContext.reply(`🎱 *${question}*\n${randomChoice(EIGHT_BALL_ANSWERS)}`)

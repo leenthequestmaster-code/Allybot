@@ -1,22 +1,21 @@
 /**
  * @file arcade.ts
- * @description Official Allybot Plugin for the 10-Minigame Arcade Suite.
+ * @description Official Allybot Plugin for the 7-Minigame Arcade Suite.
  * Commands registered:
  *   - !wordle (aliases: !katla)
- *   - !tarot (aliases: !arcana)
- *   - !bom (aliases: !hotpotato)
  *   - !lms (aliases: !kuislms)
  *   - !blackjack (aliases: !bj, !21)
  *   - !uno (aliases: !kartuuno)
  *   - !cashguns (aliases: !cng)
- *   - !ulartangga (aliases: !ut, !snakes)
  *   - !ludo (aliases: !ludoking)
- *   - !monopoli (aliases: !monopoly)
+ *   - !werewolf (aliases: !ww)
  *   - !arcade (aliases: !arcadelb, !arcadestats)
  *
  * Hooks `message.received` for ambient gameplay moves and secret DM answers/aiming.
  */
 
+import fs from 'node:fs';
+import path from 'node:path';
 import type {
   CommandContext,
   CoreMessage,
@@ -24,12 +23,24 @@ import type {
   PluginContext,
   WhatsAppPort,
 } from '../contracts.js';
+import type { GatekeeperService } from '../../services/gatekeeper-service.js';
 import {
   ArcadeService,
   type ArcadeDispatchOutput,
   normalizeWhatsAppUserJid,
 } from '../../services/arcade/arcade-service.js';
-import type { ArcadeGameType } from '../../services/arcade/arcade-engines.js';
+import type {
+  ArcadeGameType,
+  BaseGameAction,
+  BlackjackAction,
+  CashGunsAction,
+  LmsQuizAction,
+  LudoAction,
+  UnoAction,
+  UnoColor,
+  WerewolfAction,
+  WordleAction,
+} from '../../services/arcade/arcade-engines.js';
 import { renderArcadeGameStatePng } from '../../services/arcade/arcade-renderer.js';
 
 export interface ArcadePluginOptions {
@@ -39,6 +50,26 @@ export interface ArcadePluginOptions {
 }
 
 let sharedService: ArcadeService | null = null;
+const bannerAssetCache = new Map<string, Buffer | null>();
+
+function loadStaticBannerAsset(relAssetPath?: string): Buffer | undefined {
+  if (!relAssetPath) return undefined;
+  const cached = bannerAssetCache.get(relAssetPath);
+  if (cached !== undefined) return cached ?? undefined;
+  const candidates = [
+    path.join(process.cwd(), 'dist', 'assets', relAssetPath),
+    path.join(process.cwd(), 'assets', relAssetPath),
+  ];
+  for (const fullPath of candidates) {
+    if (fs.existsSync(fullPath)) {
+      const buf = fs.readFileSync(fullPath);
+      bannerAssetCache.set(relAssetPath, buf);
+      return buf;
+    }
+  }
+  bannerAssetCache.set(relAssetPath, null);
+  return undefined;
+}
 
 function getSharedService(options: ArcadePluginOptions = {}): ArcadeService {
   if (!sharedService) {
@@ -58,12 +89,19 @@ export function isArcadeMoveOrDm(
   if (isDm && msg.senderJid) {
     const dmSession = service.getActiveSessionForPlayerDm(msg.senderJid);
     if (!dmSession) return false;
-    if (dmSession.gameType === 'lms_quiz' && /^(?:!?(?:lms|jawab|answer)\s+)?[A-Da-d]$/.test(text)) {
+    if (dmSession.gameType === 'lms_quiz' && /^(?:[!./?]?(?:lms|jawab|answer)\s+)?[A-Da-d]$/.test(text)) {
       return true;
     }
     if (
       dmSession.gameType === 'cash_and_guns' &&
-      /^(?:!?aim|bidik|tembak)\s+/i.test(text)
+      /^(?:[!./?]?(?:aim|bidik|tembak))\s+/i.test(text)
+    ) {
+      return true;
+    }
+    if (
+      dmSession.gameType === 'werewolf' &&
+      dmSession.state?.status === 'night' &&
+      /^(?:(?:[!./?]?(?:ww|werewolf)\s+)?(?:kill|bunuh|mangsa|seer|terawang|cek|guard|lindungi|lindung|protect)\s+)?(?:#?\d{1,2}|skip|lewat)$/i.test(text)
     ) {
       return true;
     }
@@ -82,9 +120,233 @@ export function isArcadeMoveOrDm(
   if (session.gameType === 'ludo' && /^(roll|kocok|lempar)$/i.test(text)) {
     return true;
   }
+  if (session.gameType === 'werewolf') {
+    if (session.state?.status === 'lobby' && /^(join|ikut)$/i.test(text)) {
+      return true;
+    }
+    if (
+      (session.state?.status === 'day_vote' || session.state?.status === 'day_discussion') &&
+      /^vote(?:\s+(?:#?\d{1,2}|skip|@\d+))?$/i.test(text)
+    ) {
+      return true;
+    }
+  }
 
   return false;
 }
+
+// ----------------------------------------------------------------------------
+// Typed subcommand -> engine ActionType routing (replaces raw `sub.toUpperCase()`)
+// ----------------------------------------------------------------------------
+
+export interface ArcadeActor {
+  readonly playerJid: string;
+  readonly playerName: string;
+}
+
+export type ArcadeActionResolution =
+  | { readonly kind: 'action'; readonly action: BaseGameAction }
+  | { readonly kind: 'invalid'; readonly error: string }
+  | { readonly kind: 'unknown' };
+
+const UNO_SUB_ACTIONS: ReadonlyMap<string, UnoAction['type']> = new Map([
+  ['play', 'PLAY_CARD'],
+  ['draw', 'DRAW_CARD'],
+  ['pass', 'PASS_TURN'],
+  ['uno', 'CALL_UNO'],
+]);
+
+const UNO_COLOR_ALIASES: ReadonlyMap<string, UnoColor> = new Map<string, UnoColor>([
+  ['red', 'red'],
+  ['merah', 'red'],
+  ['yellow', 'yellow'],
+  ['kuning', 'yellow'],
+  ['green', 'green'],
+  ['hijau', 'green'],
+  ['blue', 'blue'],
+  ['biru', 'blue'],
+]);
+
+const LUDO_SUB_ACTIONS: ReadonlyMap<string, LudoAction['type']> = new Map([
+  ['roll', 'ROLL'],
+  ['kocok', 'ROLL'],
+  ['lempar', 'ROLL'],
+  ['pion', 'MOVE_TOKEN'],
+  ['move', 'MOVE_TOKEN'],
+]);
+
+const CASH_GUNS_SUB_DECISIONS: ReadonlyMap<string, 'STAND' | 'DUCK'> = new Map([
+  ['stand', 'STAND'],
+  ['bertahan', 'STAND'],
+  ['duck', 'DUCK'],
+  ['tiarap', 'DUCK'],
+  ['menyerah', 'DUCK'],
+]);
+
+const WORDLE_GUESS_SUBS: ReadonlySet<string> = new Set(['tebak', 'guess']);
+const WORDLE_GIVE_UP_SUBS: ReadonlySet<string> = new Set(['giveup', 'menyerah']);
+const WORDLE_WORD_PATTERN = /^[a-z]{5}$/i;
+
+const BLACKJACK_SUB_ACTIONS: ReadonlyMap<string, BlackjackAction['type']> = new Map([
+  ['hit', 'HIT'],
+  ['stand', 'STAND'],
+  ['double', 'DOUBLE'],
+]);
+
+const LMS_SUB_ACTIONS: ReadonlyMap<string, LmsQuizAction['type']> = new Map([
+  ['answer', 'ANSWER'],
+  ['jawab', 'ANSWER'],
+  ['evaluate', 'EVALUATE'],
+  ['evaluasi', 'EVALUATE'],
+]);
+
+const WEREWOLF_SUB_ACTIONS: ReadonlyMap<string, WerewolfAction['type']> = new Map([
+  ['open_vote', 'OPEN_VOTE'],
+  ['openvote', 'OPEN_VOTE'],
+  ['sidang', 'OPEN_VOTE'],
+]);
+
+function actionOf(action: BaseGameAction): ArcadeActionResolution {
+  return { kind: 'action', action };
+}
+
+function invalid(error: string): ArcadeActionResolution {
+  return { kind: 'invalid', error };
+}
+
+function resolveUnoAction(args: readonly string[], actor: ArcadeActor): ArcadeActionResolution {
+  const sub = (args[0] ?? '').toLowerCase();
+  const type = UNO_SUB_ACTIONS.get(sub);
+  if (!type) return { kind: 'unknown' };
+  const base = { playerJid: actor.playerJid };
+  if (type !== 'PLAY_CARD') {
+    const action: UnoAction = { ...base, type, payload: { playerName: actor.playerName } };
+    return actionOf(action);
+  }
+  const cardId = args[1];
+  if (!cardId) return invalid('Format: `!uno play <id-kartu> [warna]` (contoh: `!uno play UNO-5`).');
+  const rawColor = args[2]?.toLowerCase();
+  const chosenColor = rawColor ? UNO_COLOR_ALIASES.get(rawColor) : undefined;
+  if (rawColor && !chosenColor) {
+    return invalid('Warna harus salah satu dari: red, yellow, green, blue.');
+  }
+  const action: UnoAction = {
+    ...base,
+    type,
+    payload: { playerName: actor.playerName, cardId, chosenColor },
+  };
+  return actionOf(action);
+}
+
+function resolveLudoAction(args: readonly string[], actor: ArcadeActor): ArcadeActionResolution {
+  const type = LUDO_SUB_ACTIONS.get((args[0] ?? '').toLowerCase());
+  if (!type) return { kind: 'unknown' };
+  if (type !== 'MOVE_TOKEN') {
+    const action: LudoAction = { type, playerJid: actor.playerJid, payload: { playerName: actor.playerName } };
+    return actionOf(action);
+  }
+  const tokenNumber = Number(args[1]);
+  if (!Number.isInteger(tokenNumber) || tokenNumber < 1 || tokenNumber > 4) {
+    return invalid('Pilih pion dengan angka 1-4, contoh: `!ludo pion 2`.');
+  }
+  const action: LudoAction = {
+    type,
+    playerJid: actor.playerJid,
+    payload: { playerName: actor.playerName, tokenIndex: tokenNumber - 1 },
+  };
+  return actionOf(action);
+}
+
+function resolveCashGunsAction(args: readonly string[], actor: ArcadeActor): ArcadeActionResolution {
+  const decision = CASH_GUNS_SUB_DECISIONS.get((args[0] ?? '').toLowerCase());
+  if (!decision) return { kind: 'unknown' };
+  const action: CashGunsAction = {
+    type: 'COURAGE',
+    playerJid: actor.playerJid,
+    payload: { playerName: actor.playerName, decision },
+  };
+  return actionOf(action);
+}
+
+function resolveWordleAction(args: readonly string[], actor: ArcadeActor): ArcadeActionResolution {
+  const sub = (args[0] ?? '').toLowerCase();
+  if (WORDLE_GIVE_UP_SUBS.has(sub)) {
+    const action: WordleAction = { type: 'GIVE_UP', playerJid: actor.playerJid, payload: { playerName: actor.playerName } };
+    return actionOf(action);
+  }
+  let word: string | undefined;
+  if (WORDLE_GUESS_SUBS.has(sub)) {
+    word = args[1];
+    if (!word || !WORDLE_WORD_PATTERN.test(word)) {
+      return invalid('Tebakan harus tepat 5 huruf, contoh: `!wordle tebak sapi`.');
+    }
+  } else if (WORDLE_WORD_PATTERN.test(sub)) {
+    word = sub;
+  }
+  if (!word) return { kind: 'unknown' };
+  const action: WordleAction = {
+    type: 'GUESS',
+    playerJid: actor.playerJid,
+    payload: { word: word.toUpperCase(), playerName: actor.playerName },
+  };
+  return actionOf(action);
+}
+
+function resolveSimpleAction<T extends string>(
+  table: ReadonlyMap<string, T>,
+  args: readonly string[],
+  actor: ArcadeActor,
+  withChoice = false,
+): ArcadeActionResolution {
+  const type = table.get((args[0] ?? '').toLowerCase());
+  if (!type) return { kind: 'unknown' };
+  const choice = withChoice ? args[1] : undefined;
+  return actionOf({
+    type,
+    playerJid: actor.playerJid,
+    payload: { playerName: actor.playerName, ...(choice ? { choice } : {}) },
+  });
+}
+
+/**
+ * Maps a `!<game> <sub> [args]` command onto an explicit engine ActionType.
+ * Returns `unknown` for subcommands that no engine understands (never guesses by uppercasing).
+ */
+export function resolveArcadeAction(
+  gameType: ArcadeGameType,
+  args: readonly string[],
+  actor: ArcadeActor,
+): ArcadeActionResolution {
+  switch (gameType) {
+    case 'uno':
+      return resolveUnoAction(args, actor);
+    case 'ludo':
+      return resolveLudoAction(args, actor);
+    case 'cash_and_guns':
+      return resolveCashGunsAction(args, actor);
+    case 'wordle':
+      return resolveWordleAction(args, actor);
+    case 'blackjack':
+      return resolveSimpleAction(BLACKJACK_SUB_ACTIONS, args, actor);
+    case 'lms_quiz':
+      return resolveSimpleAction(LMS_SUB_ACTIONS, args, actor, true);
+    case 'werewolf':
+      return resolveSimpleAction(WEREWOLF_SUB_ACTIONS, args, actor);
+  }
+}
+
+/** Per-game customConfig applied when the plugin opens a session from a chat command. */
+function buildStartConfig(
+  gameType: ArcadeGameType,
+): Record<string, unknown> | undefined {
+  // Blackjack opens a lobby; hands are only dealt on `!bj deal` (START).
+  if (gameType === 'blackjack') {
+    return { autoStart: false };
+  }
+  return undefined;
+}
+
+const START_SUBCOMMANDS: ReadonlySet<string> = new Set(['start', 'mulai', 'deal']);
 
 export const ARCADE_GAME_GUIDES: Partial<Record<ArcadeGameType, (prefix: string) => string>> = {
   wordle: (p) => [
@@ -172,6 +434,23 @@ export const ARCADE_GAME_GUIDES: Partial<Record<ArcadeGameType, (prefix: string)
     `• \`${p}ludo roll\` (atau ketik \`kocok\` / \`roll\`) — Lempar dadu`,
     `• \`${p}ludo pion <1-4>\` — Gerakkan pion`,
   ].join('\n'),
+
+  werewolf: (p) => [
+    '🐺 *WEREWOLF (CLASSIC SOCIAL DEDUCTION)*',
+    '',
+    'Temukan Werewolf yang menyamar di antara warga desa sebelum malam menghabisi semua orang!',
+    'Role klasik: *Werewolf*, *Seer*, *Guardian*, dan *Villager* (minimal 4 pemain).',
+    '',
+    '*Cara Main:*',
+    `1. Buka lobi: \`${p}ww start\``,
+    `2. Gabung lobi: \`${p}ww join\` (atau ketik \`join\`)`,
+    `3. Host mulai: \`${p}ww start\` (role & aksi malam dikirim rahasia lewat DM)`,
+    `4. Diskusi & voting siang: \`${p}ww vote <angka>\` (atau ketik \`vote <angka>\` / \`vote skip\`)`,
+    '',
+    '*Perintah Lain:*',
+    `• \`${p}ww status\` — Lihat fase & daftar pemain hidup`,
+    `• \`${p}ww stop\` — Batalkan sesi aktif`,
+  ].join('\n'),
 };
 
 export function createArcadePlugin(
@@ -181,6 +460,37 @@ export function createArcadePlugin(
   if (options.service) {
     sharedService = options.service;
   }
+
+  let gatekeeperRef: GatekeeperService | undefined;
+  const rawJidByNormalized = new Map<string, string>();
+
+  const rememberAndResolvePlayerJid = (rawJid?: string): string => {
+    if (!rawJid) return '';
+    const norm = normalizeWhatsAppUserJid(rawJid);
+    if (gatekeeperRef) {
+      const aliases = gatekeeperRef.getIdentityAliases(rawJid);
+      const phoneAlias = aliases.find((a) => a.endsWith('@s.whatsapp.net'));
+      if (phoneAlias) {
+        rawJidByNormalized.set(normalizeWhatsAppUserJid(phoneAlias), phoneAlias);
+        return normalizeWhatsAppUserJid(phoneAlias);
+      }
+    }
+    if (rawJid.endsWith('@lid')) {
+      rawJidByNormalized.set(norm, rawJid);
+    } else {
+      rawJidByNormalized.set(norm, norm);
+    }
+    return norm;
+  };
+
+  const resolveDmRecipientJid = (jid: string): string => {
+    if (gatekeeperRef) {
+      const aliases = gatekeeperRef.getIdentityAliases(jid);
+      const phoneAlias = aliases.find((a) => a.endsWith('@s.whatsapp.net'));
+      if (phoneAlias) return phoneAlias;
+    }
+    return rawJidByNormalized.get(normalizeWhatsAppUserJid(jid)) ?? jid;
+  };
 
   const dispatchOutput = async (
     ctx: CommandContext | null,
@@ -192,25 +502,85 @@ export function createArcadePlugin(
     const targetJid = out.groupJid ?? fallbackChatJid;
     const mentions = (out.result.mentions ?? []).filter((j) => j && !j.startsWith('bot:'));
 
-    // 1. Deliver any private Direct Messages (e.g., Uno hands, LMS confirmations)
-    if (Array.isArray(out.result.directMessages) && activeWhatsapp.sendText) {
+    // 1. Deliver any private Direct Messages (e.g., Werewolf roles/night prompts, Uno hands, LMS)
+    const failedDmRecipients: string[] = [];
+    if (Array.isArray(out.result.directMessages)) {
       for (const dm of out.result.directMessages) {
-        await activeWhatsapp.sendText(dm.recipientJid, dm.text).catch(() => undefined);
+        const dmTarget = resolveDmRecipientJid(dm.recipientJid);
+        const dmBanner = loadStaticBannerAsset(dm.imageAsset);
+        let delivered = false;
+        if (dmBanner && activeWhatsapp.sendMedia) {
+          delivered = await activeWhatsapp
+            .sendMedia(dmTarget, {
+              kind: 'image',
+              data: new Uint8Array(dmBanner),
+              mimeType: 'image/jpeg',
+              caption: dm.text,
+            })
+            .then(() => true)
+            .catch(async () => {
+              if (!activeWhatsapp.sendText) return false;
+              return await activeWhatsapp
+                .sendText(dmTarget, dm.text)
+                .then(() => true)
+                .catch(() => false);
+            });
+        } else if (activeWhatsapp.sendText) {
+          delivered = await activeWhatsapp
+            .sendText(dmTarget, dm.text)
+            .then(() => true)
+            .catch(() => false);
+        }
+        if (!delivered && dm.recipientJid && !dm.recipientJid.startsWith('bot:')) {
+          failedDmRecipients.push(dmTarget);
+        }
       }
     }
+
+    const notifyDmFailures = async (): Promise<void> => {
+      if (failedDmRecipients.length === 0) return;
+      const uniqueTargets = [...new Set(failedDmRecipients)];
+      const tags = uniqueTargets.map((j) => `@${j.split('@')[0]}`).join(', ');
+      const warnText = `⚠️ Gagal mengirim DM rahasia ke ${tags}. Pastikan kamu sudah pernah chat pribadi (DM) bot terlebih dahulu agar bot dapat mengirim pesan!`;
+      if (ctx) {
+        await ctx.reply(warnText, { mentions: uniqueTargets }).catch(() => undefined);
+      } else if (activeWhatsapp.sendText && targetJid.endsWith('@g.us')) {
+        await activeWhatsapp.sendText(targetJid, warnText, { mentions: uniqueTargets }).catch(() => undefined);
+      }
+    };
 
     // 2. Deliver group broadcast or error
     if (!out.result.success && out.result.error) {
       const errMsg = `❌ ${out.result.error}`;
+      const errTarget = fallbackChatJid;
       if (ctx) {
         await ctx.reply(errMsg);
       } else if (activeWhatsapp.sendText) {
-        await activeWhatsapp.sendText(targetJid, errMsg);
+        await activeWhatsapp.sendText(errTarget, errMsg);
       }
       return;
     }
 
+    // Explicit empty broadcastMessage (e.g. secret DM confirmation) -> do not post to group
+    if (out.result.broadcastMessage === '') {
+      await notifyDmFailures();
+      return;
+    }
+
     const caption = out.result.broadcastMessage || '🎮 Giliran diperbarui!';
+    const staticBanner = loadStaticBannerAsset(out.result.bannerAsset);
+
+    if (staticBanner && activeWhatsapp.sendMedia) {
+      await activeWhatsapp.sendMedia(targetJid, {
+        kind: 'image',
+        data: new Uint8Array(staticBanner),
+        mimeType: 'image/jpeg',
+        caption,
+        mentions: mentions.length > 0 ? mentions : undefined,
+      });
+      await notifyDmFailures();
+      return;
+    }
 
     if (out.boardPng && activeWhatsapp.sendMedia) {
       await activeWhatsapp.sendMedia(targetJid, {
@@ -220,6 +590,7 @@ export function createArcadePlugin(
         caption,
         mentions: mentions.length > 0 ? mentions : undefined,
       });
+      await notifyDmFailures();
       return;
     }
 
@@ -230,6 +601,7 @@ export function createArcadePlugin(
         await activeWhatsapp.sendText(targetJid, caption, mentions.length > 0 ? { mentions } : undefined);
       }
     }
+    await notifyDmFailures();
   };
 
 
@@ -240,7 +612,11 @@ export function createArcadePlugin(
   ): Promise<void> => {
     const svc = getSharedService(options);
     const chatJid = ctx.message.remoteJid;
-    const senderJid = ctx.message.senderJid ? normalizeWhatsAppUserJid(ctx.message.senderJid) : chatJid;
+    const senderJid = ctx.message.senderJid
+      ? (gameType === 'werewolf'
+          ? rememberAndResolvePlayerJid(ctx.message.senderJid)
+          : normalizeWhatsAppUserJid(ctx.message.senderJid))
+      : chatJid;
     const senderName = ctx.message.pushName || 'Player';
     const sub = ctx.args[0]?.toLowerCase() ?? '';
 
@@ -275,11 +651,35 @@ export function createArcadePlugin(
       return;
     }
 
+    // Werewolf group & policy guard
+    if (gameType === 'werewolf') {
+      if (!chatJid.endsWith('@g.us') && sub !== 'help' && sub !== 'bantuan' && sub !== 'panduan' && sub !== 'leaderboard' && sub !== 'top' && sub !== 'lb') {
+        await ctx.reply('🐺 Game *Werewolf* dimainkan bersama di grup OOC / Bot Room. Jika kamu sedang dalam fase malam, cukup balas angka target langsung di DM ini.');
+        return;
+      }
+      if (chatJid.endsWith('@g.us') && gatekeeperRef) {
+        const policy = gatekeeperRef.getContextPolicy(chatJid);
+        if (policy === 'silent' || policy === 'moderator_only') {
+          await ctx.reply('⚠️ Game *Werewolf* hanya dapat dimainkan di grup *OOC* atau *Bot Room* (bukan di ruang RP/IC).');
+          return;
+        }
+      }
+    }
+
     // 3. Bare command (No args) OR Help command
     if (!sub || sub === 'help' || sub === 'bantuan' || sub === 'panduan') {
       // If there is an active session for this game, show board/status
       if (session && session.gameType === gameType) {
         await ctx.react('🎮');
+        if (gameType === 'werewolf') {
+          const out = await svc.dispatchAction({
+            groupJid: chatJid,
+            renderPng: false,
+            action: { type: 'STATUS', playerJid: senderJid },
+          });
+          await dispatchOutput(ctx, out, activeWhatsapp, chatJid);
+          return;
+        }
         const boardPng = await renderArcadeGameStatePng(session.gameType, session.state);
         await dispatchOutput(
           ctx,
@@ -315,6 +715,15 @@ export function createArcadePlugin(
         return;
       }
       await ctx.react('🎮');
+      if (gameType === 'werewolf') {
+        const out = await svc.dispatchAction({
+          groupJid: chatJid,
+          renderPng: false,
+          action: { type: 'STATUS', playerJid: senderJid },
+        });
+        await dispatchOutput(ctx, out, activeWhatsapp, chatJid);
+        return;
+      }
       const boardPng = await renderArcadeGameStatePng(session.gameType, session.state);
       await dispatchOutput(
         ctx,
@@ -344,7 +753,6 @@ export function createArcadePlugin(
       sub === 'deal' ||
       sub === 'main' ||
       sub === 'create' ||
-      (gameType === 'tarot' && (sub === '1' || sub === '3' || sub === 'single' || sub === 'three' || sub === 'tarik' || sub === 'draw')) ||
       (gameType === 'wordle' && /^[a-z]{5}$/i.test(sub));
 
     if (!session) {
@@ -359,13 +767,8 @@ export function createArcadePlugin(
       // Pure arcade: zero wager
       const wagerAmount = 0;
 
-      // Custom config for Tarot
-      let customConfig: Record<string, unknown> | undefined;
-      if (gameType === 'tarot') {
-        const count = sub === '3' || sub === 'three' ? 3 : 1;
-        const qWords = ctx.args.slice(1).join(' ').trim();
-        customConfig = { count, question: qWords || undefined };
-      }
+      // Per-game start config (Blackjack lobby-first)
+      const customConfig = buildStartConfig(gameType);
 
       await ctx.react('🎮');
       const out = await svc.startGame({
@@ -397,6 +800,12 @@ export function createArcadePlugin(
     }
 
     // 6. Game active: Join or Action
+    if (session.gameType !== gameType) {
+      await ctx.reply(
+        `⚠️ Masih ada sesi *${session.gameType}* yang aktif di grup ini. Selesaikan atau batalkan dulu sesi tersebut (\`cancel\` pada perintah game-nya).`,
+      );
+      return;
+    }
     if (sub === 'join' || sub === 'ikut') {
       const out = await svc.dispatchAction({
         groupJid: chatJid,
@@ -410,7 +819,7 @@ export function createArcadePlugin(
       return;
     }
 
-    if (sub === 'start' || sub === 'mulai') {
+    if (START_SUBCOMMANDS.has(sub)) {
       const out = await svc.dispatchAction({
         groupJid: chatJid,
         action: {
@@ -422,20 +831,51 @@ export function createArcadePlugin(
       return;
     }
 
-    // Pass custom actions (e.g. `!uno play <card>`, `!bj hit`, `!ut roll`)
-    const actionType = sub.toUpperCase();
+    // Werewolf vote subcommand: !ww vote [num|@mention|skip]
+    if (gameType === 'werewolf' && (sub === 'vote' || sub === 'pilih' || sub === 'voting')) {
+      const arg = (ctx.args[1] ?? '').trim();
+      const typedMention = arg.match(/^@(\d+)$/)?.[1];
+      const mentioned = ctx.message.mentionedJids?.[0] ?? (typedMention ? `${typedMention}@s.whatsapp.net` : undefined);
+      const numMatch = arg.match(/^#?(\d{1,2})$/);
+      const isSkip = /^(skip|lewat|abstain)$/i.test(arg);
+      const out = await svc.dispatchAction({
+        groupJid: chatJid,
+        renderPng: false,
+        action: {
+          type: 'VOTE',
+          playerJid: senderJid,
+          payload: {
+            playerName: senderName,
+            skip: isSkip || undefined,
+            targetNumber: numMatch ? Number.parseInt(numMatch[1], 10) : undefined,
+            targetJid: mentioned ? rememberAndResolvePlayerJid(mentioned) : undefined,
+            choice: arg || undefined,
+          },
+        },
+      });
+      await dispatchOutput(ctx, out, activeWhatsapp, chatJid);
+      return;
+    }
+
+    // Game-specific actions (e.g. `!uno play <card>`, `!bj hit`, `!ludo pion 2`, `!cng stand`)
+    const resolution = resolveArcadeAction(gameType, ctx.args, {
+      playerJid: senderJid,
+      playerName: senderName,
+    });
+    if (resolution.kind === 'invalid') {
+      await ctx.reply(`⚠️ ${resolution.error}`);
+      return;
+    }
+    if (resolution.kind === 'unknown') {
+      const guideFn = ARCADE_GAME_GUIDES[gameType];
+      await ctx.reply(
+        `⚠️ Perintah \`${ctx.prefix}${ctx.commandName} ${sub}\` tidak dikenali untuk game *${gameType}*.${guideFn ? `\n\n${guideFn(ctx.prefix)}` : ''}`,
+      );
+      return;
+    }
     const out = await svc.dispatchAction({
       groupJid: chatJid,
-      action: {
-        type: actionType,
-        playerJid: senderJid,
-        payload: {
-          playerName: senderName,
-          choice: ctx.args[1],
-          cardId: ctx.args[1],
-          word: ctx.args[0],
-        },
-      },
+      action: resolution.action,
     });
     await dispatchOutput(ctx, out, activeWhatsapp, chatJid);
   };
@@ -444,6 +884,16 @@ export function createArcadePlugin(
     name: 'arcade',
     async load(context: PluginContext) {
       const activeWhatsapp = whatsapp;
+      const svcForWiring = getSharedService(options);
+      gatekeeperRef = context.services?.has?.('gatekeeper')
+        ? (context.services.get('gatekeeper') as GatekeeperService)
+        : undefined;
+      if (gatekeeperRef) {
+        svcForWiring.setIdentityAliasResolver((jid) => gatekeeperRef!.getIdentityAliases(jid));
+      }
+      svcForWiring.setTimeoutBroadcastHandler(async (groupJid, out) => {
+        await dispatchOutput(null, out, activeWhatsapp, groupJid);
+      });
 
       // 1. Wordle
       // 1. Wordle
@@ -524,10 +974,23 @@ export function createArcadePlugin(
         },
       });
 
+      // 7. Werewolf
+      context.commands.register({
+        name: 'werewolf',
+        aliases: ['ww'],
+        description: 'Werewolf klasik: role rahasia via DM (Werewolf, Seer, Guardian, Villager) & sidang voting',
+        category: 'fun',
+        menuOrder: 26,
+        cooldownMs: 1500,
+        handler: async (ctx: CommandContext) => {
+          await handleGameCommand(ctx, 'werewolf', activeWhatsapp);
+        },
+      });
+
       context.commands.register({
         name: 'arcade',
         aliases: ['arcadelb', 'arcadestats'],
-        description: 'Lihat leaderboard skor dan statistik 10 Minigames Arcade',
+        description: 'Lihat leaderboard skor dan statistik 7 Minigames Arcade',
         category: 'fun',
         menuOrder: 30,
         cooldownMs: 2000,
@@ -553,8 +1016,9 @@ export function createArcadePlugin(
         const isDm = !message.remoteJid.endsWith('@g.us');
         const rawText = message.text.trim();
 
-        // 1. Direct Message (DM) Secret Actions (LMS Quiz or Cash & Guns)
+        // 1. Direct Message (DM) Secret Actions (Werewolf, LMS Quiz, Cash & Guns)
         if (isDm && message.senderJid) {
+          rememberAndResolvePlayerJid(message.senderJid);
           const out = await svc.dispatchDirectMessageAction({
             senderJid: message.senderJid,
             text: rawText,
@@ -580,22 +1044,6 @@ export function createArcadePlugin(
 
         const senderJid = message.senderJid ? normalizeWhatsAppUserJid(message.senderJid) : message.remoteJid;
         const senderName = message.pushName || 'Player';
-
-        // Hot Potato `.pass @target`
-        if (session.gameType === 'hot_potato' && /^\.pass\b/i.test(rawText)) {
-          const targetRaw = message.mentionedJids?.[0];
-          if (!targetRaw) return;
-          const out = await svc.dispatchAction({
-            groupJid: message.remoteJid,
-            action: {
-              type: 'PASS',
-              playerJid: senderJid,
-              payload: { targetJid: targetRaw, playerName: senderName },
-            },
-          });
-          await dispatchOutput(null, out, activeWhatsapp, message.remoteJid);
-          return;
-        }
 
         // Wordle 5-letter guess
         if (session.gameType === 'wordle' && /^[A-Za-z]{5}$/.test(rawText)) {
@@ -625,21 +1073,56 @@ export function createArcadePlugin(
           return;
         }
 
-        // Board games roll / buy / skip
-        if (
-          (session.gameType === 'ular_tangga' ||
-            session.gameType === 'ludo' ||
-            session.gameType === 'speed_monopoly') &&
-          /^(roll|kocok|lempar|buy|beli|skip|lewat)$/i.test(rawText)
-        ) {
-          let actionType = 'ROLL';
-          if (/^(buy|beli)$/i.test(rawText)) actionType = 'BUY';
-          if (/^(skip|lewat)$/i.test(rawText)) actionType = 'SKIP_BUY';
+        // Werewolf ambient lobby join & day vote
+        if (session.gameType === 'werewolf') {
+          const wwPlayerJid = message.senderJid
+            ? rememberAndResolvePlayerJid(message.senderJid)
+            : message.remoteJid;
+          if (session.state?.status === 'lobby' && /^(join|ikut)$/i.test(rawText)) {
+            const out = await svc.dispatchAction({
+              groupJid: message.remoteJid,
+              renderPng: false,
+              action: {
+                type: 'JOIN',
+                playerJid: wwPlayerJid,
+                payload: { playerName: senderName },
+              },
+            });
+            await dispatchOutput(null, out, activeWhatsapp, message.remoteJid);
+            return;
+          }
+          const voteMatch = rawText.match(/^vote(?:\s+(?:#?(\d{1,2})|(skip)|@(\d+)))?$/i);
+          if (voteMatch && (session.state?.status === 'day_vote' || session.state?.status === 'day_discussion')) {
+            // `vote @628xxx`: prefer the structured mention; fall back to the typed digits.
+            const mentionedRaw = message.mentionedJids?.[0] ?? (voteMatch[3] ? `${voteMatch[3]}@s.whatsapp.net` : undefined);
+            const out = await svc.dispatchAction({
+              groupJid: message.remoteJid,
+              renderPng: false,
+              action: {
+                type: 'VOTE',
+                playerJid: wwPlayerJid,
+                payload: {
+                  playerName: senderName,
+                  skip: Boolean(voteMatch[2]) || undefined,
+                  targetNumber: voteMatch[1] ? Number.parseInt(voteMatch[1], 10) : undefined,
+                  targetJid: mentionedRaw ? rememberAndResolvePlayerJid(mentionedRaw) : undefined,
+                },
+              },
+            });
+            await dispatchOutput(null, out, activeWhatsapp, message.remoteJid);
+            return;
+          }
+        }
 
+        // Ludo ambient roll
+        if (
+          session.gameType === 'ludo' &&
+          /^(roll|kocok|lempar)$/i.test(rawText)
+        ) {
           const out = await svc.dispatchAction({
             groupJid: message.remoteJid,
             action: {
-              type: actionType,
+              type: 'ROLL',
               playerJid: senderJid,
               payload: { playerName: senderName },
             },

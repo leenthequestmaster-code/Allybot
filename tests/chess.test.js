@@ -1,10 +1,12 @@
 import assert from 'node:assert/strict'
-import { mkdtempSync, rmSync } from 'node:fs'
+import { mkdtempSync, readdirSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
+import Database from 'better-sqlite3'
 import pino from 'pino'
 import {
+  AsyncSemaphore,
   BASE_STARTING_ELO,
   BOT_PROFILES,
   ChessService,
@@ -18,7 +20,9 @@ import {
   formatClockMs,
   getEloTier,
    getKFactor,
+  globalReviewSemaphore,
   isChessNotationOrBoardReply,
+  isSameChessJid,
   lookupOpeningBook,
   makePlayerBar,
   parseFen,
@@ -30,9 +34,17 @@ import {
   formatMoveCaption,
   formatPlayerProfileCaption,
   isChessMoveOrReply,
+  resolveLeaderboardCategory,
 } from '../dist/framework/plugins/chess.js'
 
 const logger = pino({ level: 'silent' })
+
+function playFourOpeningPlies(chess, chatJid) {
+  for (const mv of ['e4', 'e5', 'Nf3', 'Nc6']) {
+    const res = chess.executeMove(chatJid, mv)
+    assert.ok(!('error' in res), `Expected opening move ${mv} to succeed: ${res?.error}`)
+  }
+}
 
 function createTestContext(chess, whatsapp) {
   const commands = new Map()
@@ -231,6 +243,7 @@ test('Feature B: Multi-ELO Base 400 Ladder, Turbo Calibration (K=64 -> K=24) & C
       blackName: 'PlayerTwo',
       timeControl: 'rapid',
     })
+    playFourOpeningPlies(chess, rapidChat)
     const resignRes = chess.resignGame(rapidChat, 'b')
     assert.ok(resignRes)
     assert.equal(resignRes.eloResult.category, 'rapid')
@@ -450,6 +463,7 @@ test('Feature E: Visual !elochess Profile Card (1000x667 PNG), #Ranking, Weekly 
       blackName: 'RivalPlayer',
       timeControl: 'bullet',
     })
+    playFourOpeningPlies(chess, bulletChat)
     const bulletRes = chess.resignGame(bulletChat, 'b')
     assert.ok(bulletRes)
     assert.equal(bulletRes.eloResult.whiteDelta, 32)
@@ -464,6 +478,7 @@ test('Feature E: Visual !elochess Profile Card (1000x667 PNG), #Ranking, Weekly 
       blackName: 'RivalPlayer',
       timeControl: 'blitz',
     })
+    playFourOpeningPlies(chess, blitzChat)
     const blitzRes = chess.resignGame(blitzChat, 'b')
     assert.ok(blitzRes)
     assert.equal(blitzRes.eloResult.whiteDelta, 32)
@@ -477,6 +492,7 @@ test('Feature E: Visual !elochess Profile Card (1000x667 PNG), #Ranking, Weekly 
       blackName: 'RivalPlayer',
       timeControl: 'rapid',
     })
+    playFourOpeningPlies(chess, rapidChat)
     // p1 resigns in Rapid -> negative weekly delta in Rapid (-32 this week ↓)
     const rapidRes = chess.resignGame(rapidChat, 'w')
     assert.ok(rapidRes)
@@ -546,3 +562,530 @@ test('Feature E: Visual !elochess Profile Card (1000x667 PNG), #Ranking, Weekly 
   }
 })
 
+test('Leaderboard arg parsing: !catur rank <category> & !leaderboardchess <category>', async () => {
+  assert.equal(resolveLeaderboardCategory([]), 'blitz')
+  assert.equal(resolveLeaderboardCategory(['rank']), 'blitz')
+  assert.equal(resolveLeaderboardCategory(['rank', 'rapid']), 'rapid')
+  assert.equal(resolveLeaderboardCategory(['rank', 'bullet']), 'bullet')
+  assert.equal(resolveLeaderboardCategory(['RANK', 'Rapid']), 'rapid')
+  assert.equal(resolveLeaderboardCategory(['top', '3m']), 'bullet')
+  assert.equal(resolveLeaderboardCategory(['lb', '15m']), 'rapid')
+  assert.equal(resolveLeaderboardCategory(['klasemen', 'bullet']), 'bullet')
+  assert.equal(resolveLeaderboardCategory(['rapid']), 'rapid')
+  assert.equal(resolveLeaderboardCategory(['bullet']), 'bullet')
+  assert.equal(resolveLeaderboardCategory(['rank', 'ngawur']), 'blitz')
+
+  const dir = mkdtempSync(join(tmpdir(), 'allybot-chess-lb-'))
+  try {
+    const chess = new ChessService(join(dir, 'allybot-chess.sqlite'), logger)
+    chess.initialize({ logger, config: { commandPrefix: '!', defaultCooldownMs: 0 }, services: null })
+
+    const captions = []
+    const mockWhatsapp = {
+      sendText: async (_jid, text) => {
+        captions.push(text)
+      },
+      sendMedia: async (_jid, media) => {
+        captions.push(media.caption ?? '')
+      },
+      sendPresence: async () => {},
+    }
+    const plugin = createChessPlugin(mockWhatsapp, { botDelayMs: 0 })
+    const container = createTestContext(chess, mockWhatsapp)
+    await plugin.load(container)
+
+    const run = async (commandName, args) => {
+      const cmd = container.commands.get(commandName)
+      assert.ok(cmd, `${commandName} not registered`)
+      await cmd.handler({
+        args,
+        prefix: '!',
+        whatsapp: mockWhatsapp,
+        logger,
+        message: { remoteJid: '120363000077@g.us', senderJid: '6283333333@s.whatsapp.net', pushName: 'Tester' },
+        reply: async (t) => captions.push(t),
+        react: async () => {},
+      })
+      return captions[captions.length - 1]
+    }
+
+    assert.ok((await run('catur', ['rank', 'rapid'])).includes(`Top 10 ${TIME_CONTROLS.rapid.label} Catur`))
+    assert.ok((await run('catur', ['rank', 'bullet'])).includes(`Top 10 ${TIME_CONTROLS.bullet.label} Catur`))
+    assert.ok((await run('leaderboardchess', ['rapid'])).includes(`Top 10 ${TIME_CONTROLS.rapid.label} Catur`))
+    assert.ok((await run('catur', ['rank'])).includes(`Top 10 ${TIME_CONTROLS.blitz.label} Catur`))
+
+    chess.shutdown({ logger, config: { commandPrefix: '!', defaultCooldownMs: 0 }, services: null })
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('W2: Resign < 4 plies is unrated, >= 4 plies is rated', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'allybot-chess-resign-'))
+  try {
+    const chess = new ChessService(join(dir, 'allybot-chess.sqlite'), logger)
+    chess.initialize({ logger, config: { commandPrefix: '!', defaultCooldownMs: 0 }, services: null })
+
+    const p1 = '628111111111@s.whatsapp.net'
+    const p2 = '628222222222@s.whatsapp.net'
+
+    // 0-ply resign -> unrated
+    const c0 = '120363000201@g.us'
+    chess.createGame({ chatJid: c0, whiteJid: p1, whiteName: 'P1', blackJid: p2, blackName: 'P2', timeControl: 'blitz' })
+    const r0 = chess.resignGame(c0, 'b')
+    assert.ok(r0)
+    assert.equal(r0.eloResult.applied, false)
+    assert.equal(r0.eloResult.whiteAfter, 400)
+    assert.equal(r0.eloResult.blackAfter, 400)
+
+    // 3-ply resign -> still unrated (< 4 plies)
+    const c3 = '120363000202@g.us'
+    chess.createGame({ chatJid: c3, whiteJid: p1, whiteName: 'P1', blackJid: p2, blackName: 'P2', timeControl: 'blitz' })
+    for (const mv of ['e4', 'e5', 'Nf3']) {
+      const m = chess.executeMove(c3, mv)
+      assert.ok(!('error' in m))
+    }
+    const r3 = chess.resignGame(c3, 'b')
+    assert.ok(r3)
+    assert.equal(r3.eloResult.applied, false)
+    assert.equal(chess.getPlayerElo(p1, 'P1', 'blitz').elo, 400)
+
+    // 4-ply resign -> rated
+    const c4 = '120363000203@g.us'
+    chess.createGame({ chatJid: c4, whiteJid: p1, whiteName: 'P1', blackJid: p2, blackName: 'P2', timeControl: 'blitz' })
+    playFourOpeningPlies(chess, c4)
+    const r4 = chess.resignGame(c4, 'b')
+    assert.ok(r4)
+    assert.equal(r4.eloResult.applied, true)
+    assert.equal(r4.eloResult.whiteAfter, 432)
+    assert.equal(r4.eloResult.blackAfter, 368)
+
+    chess.shutdown({ logger, config: { commandPrefix: '!', defaultCooldownMs: 0 }, services: null })
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('W2: @lid vs PN JID normalization in active game, direct move, resign/draw, and self-play check', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'allybot-chess-jid-'))
+  try {
+    const chess = new ChessService(join(dir, 'allybot-chess.sqlite'), logger)
+    const mockGatekeeper = {
+      getIdentityAliases(jid) {
+        if (jid === '268848477552831@lid' || jid === '628111111111@s.whatsapp.net') {
+          return ['268848477552831@lid', '628111111111@s.whatsapp.net']
+        }
+        return [jid]
+      },
+    }
+    chess.initialize({
+      logger,
+      config: { commandPrefix: '!', defaultCooldownMs: 0 },
+      services: {
+        has: (n) => n === 'gatekeeper',
+        get: (n) => (n === 'gatekeeper' ? mockGatekeeper : undefined),
+      },
+    })
+
+    // Helper checks: PN vs @lid user-part & gatekeeper mapped @lid vs PN
+    assert.equal(isSameChessJid('628111111111@s.whatsapp.net', '628111111111:12@lid'), true)
+    assert.equal(
+      isSameChessJid('268848477552831@lid', '628111111111@s.whatsapp.net', mockGatekeeper.getIdentityAliases),
+      true,
+    )
+    assert.equal(isSameChessJid('628111111111@s.whatsapp.net', '628999999999@s.whatsapp.net'), false)
+
+    // Self-play detection in createGame across PN and @lid
+    const soloGame = chess.createGame({
+      chatJid: '120363000301@g.us',
+      whiteJid: '628111111111@s.whatsapp.net',
+      whiteName: 'SameUser',
+      blackJid: '628111111111:4@lid',
+      blackName: 'SameUserLid',
+      timeControl: 'blitz',
+    })
+    assert.ok(!('error' in soloGame))
+    assert.equal(soloGame.rated, false)
+
+    const outputs = []
+    const mockWhatsapp = {
+      sendText: async (_jid, text) => outputs.push(text),
+      sendMedia: async (_jid, media) => outputs.push(media.caption ?? ''),
+      sendPresence: async () => {},
+    }
+    const plugin = createChessPlugin(mockWhatsapp, { botDelayMs: 0 })
+    const container = createTestContext(chess, mockWhatsapp)
+    const baseServices = container.services
+    container.services = {
+      has: (n) => n === 'gatekeeper' || baseServices.has(n),
+      get: (n) => (n === 'gatekeeper' ? mockGatekeeper : baseServices.get(n)),
+    }
+    await plugin.load(container)
+
+    const caturCmd = container.commands.get('catur')
+    assert.ok(caturCmd)
+
+    const chatJid = '120363000302@g.us'
+    const p1Pn = '628111111111@s.whatsapp.net'
+    const p1MappedLid = '268848477552831@lid'
+    const p2Pn = '628222222222@s.whatsapp.net'
+    const p2Lid = '628222222222:12@lid'
+
+    const activeGame = chess.createGame({
+      chatJid,
+      whiteJid: p1Pn,
+      whiteName: 'Putih',
+      blackJid: p2Pn,
+      blackName: 'Hitam',
+      timeControl: 'blitz',
+    })
+    assert.ok(!('error' in activeGame))
+
+    // White moves using mapped @lid via !catur e4
+    await caturCmd.handler({
+      args: ['e4'],
+      prefix: '!',
+      whatsapp: mockWhatsapp,
+      logger,
+      message: { remoteJid: chatJid, senderJid: p1MappedLid, pushName: 'Putih' },
+      reply: async (txt) => outputs.push(txt),
+      react: async () => {},
+    })
+    assert.equal(activeGame.moveHistory.length, 1)
+    assert.equal(activeGame.turn, 'b')
+
+    // Black replies via direct message event using device-suffixed @lid
+    await container.events.emit('message.received', {
+      remoteJid: chatJid,
+      senderJid: p2Lid,
+      text: 'e5',
+      fromMe: false,
+      pushName: 'Hitam',
+    })
+    assert.equal(activeGame.moveHistory.length, 2)
+    assert.equal(activeGame.turn, 'w')
+
+    // White offers draw from @lid, Black accepts from @lid
+    await caturCmd.handler({
+      args: ['remis'],
+      prefix: '!',
+      whatsapp: mockWhatsapp,
+      logger,
+      message: { remoteJid: chatJid, senderJid: p1MappedLid, pushName: 'Putih' },
+      reply: async (txt) => outputs.push(txt),
+      react: async () => {},
+    })
+    assert.equal(activeGame.drawOfferedBy, 'w')
+
+    await caturCmd.handler({
+      args: ['remis'],
+      prefix: '!',
+      whatsapp: mockWhatsapp,
+      logger,
+      message: { remoteJid: chatJid, senderJid: p2Lid, pushName: 'Hitam' },
+      reply: async (txt) => outputs.push(txt),
+      react: async () => {},
+    })
+    assert.equal(activeGame.gameOver, true)
+    assert.equal(activeGame.winner, 'draw')
+
+    // Verify resign from @lid also works on another active game
+    const chatResign = '120363000303@g.us'
+    const g2 = chess.createGame({
+      chatJid: chatResign,
+      whiteJid: p1Pn,
+      whiteName: 'Putih',
+      blackJid: p2Pn,
+      blackName: 'Hitam',
+      timeControl: 'blitz',
+    })
+    assert.ok(!('error' in g2))
+    await caturCmd.handler({
+      args: ['resign'],
+      prefix: '!',
+      whatsapp: mockWhatsapp,
+      logger,
+      message: { remoteJid: chatResign, senderJid: p2Lid, pushName: 'Hitam' },
+      reply: async (txt) => outputs.push(txt),
+      react: async () => {},
+    })
+    assert.equal(g2.gameOver, true)
+    assert.equal(g2.winner, 'w')
+
+    chess.shutdown({ logger, config: { commandPrefix: '!', defaultCooldownMs: 0 }, services: null })
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('W2: !review semaphore (max 2 concurrent), temp file cleanup on error, and whatsapp forwarding', async () => {
+  // 1. Verify AsyncSemaphore enforces maxConcurrency = 2 and releases slot on errors
+  assert.equal(globalReviewSemaphore.maxConcurrency, 2)
+  const sem = new AsyncSemaphore(2)
+  let current = 0
+  let maxObserved = 0
+
+  await Promise.all(
+    [1, 2, 3, 4, 5].map((id) =>
+      sem
+        .run(async () => {
+          current += 1
+          maxObserved = Math.max(maxObserved, current)
+          await new Promise((r) => setTimeout(r, 25))
+          if (id === 2) throw new Error('simulated failure')
+          current -= 1
+          return id
+        })
+        .catch(() => {
+          current -= 1
+        }),
+    ),
+  )
+  assert.equal(maxObserved, 2)
+  assert.equal(sem.activeCount, 0)
+  assert.equal(sem.pendingCount, 0)
+
+  // 2. Verify renderReviewVideoMp4 cleans up temp files, releases semaphore on failure,
+  //    runs >=3 concurrent jobs without leaking, and forwards whatsapp from !review
+  const dir = mkdtempSync(join(tmpdir(), 'allybot-chess-rev-'))
+  const tmpFilesBefore = new Set(
+    readdirSync(tmpdir()).filter((f) => f.startsWith('allybot_chess_review_')),
+  )
+  try {
+    const chess = new ChessService(join(dir, 'allybot-chess.sqlite'), logger)
+    chess.initialize({ logger, config: { commandPrefix: '!', defaultCooldownMs: 0 }, services: null })
+
+    const chatJid = '120363000401@g.us'
+    const game = chess.createGame({
+      chatJid,
+      whiteJid: '628111111111@s.whatsapp.net',
+      whiteName: 'Putih',
+      blackJid: '628222222222@s.whatsapp.net',
+      blackName: 'Hitam',
+      timeControl: 'blitz',
+    })
+    assert.ok(!('error' in game))
+    const m1 = chess.executeMove(chatJid, 'e4')
+    assert.ok(!('error' in m1))
+
+    // Error path: missing ffmpeg binary rejects cleanly & releases semaphore slot
+    await assert.rejects(
+      () => chess.renderReviewVideoMp4(m1.state, undefined, { ffmpegPath: '/nonexistent/ffmpeg-bin' }),
+    )
+    assert.equal(globalReviewSemaphore.activeCount, 0)
+
+    // Fresh service instance (clean avatar cache) to verify 3 concurrent jobs & whatsapp forwarding
+    const chess2 = new ChessService(join(dir, 'allybot-chess-2.sqlite'), logger)
+    chess2.initialize({ logger, config: { commandPrefix: '!', defaultCooldownMs: 0 }, services: null })
+    const chatJid2 = '120363000402@g.us'
+    const g2 = chess2.createGame({
+      chatJid: chatJid2,
+      whiteJid: '628333333333@s.whatsapp.net',
+      whiteName: 'Putih2',
+      blackJid: '628444444444@s.whatsapp.net',
+      blackName: 'Hitam2',
+      timeControl: 'blitz',
+    })
+    assert.ok(!('error' in g2))
+    const m2 = chess2.executeMove(chatJid2, 'e4')
+    assert.ok(!('error' in m2))
+
+    const avatarLookups = []
+    const sentMedia = []
+    const mockWhatsapp = {
+      sendText: async () => {},
+      sendMedia: async (_jid, media) => sentMedia.push(media),
+      sendPresence: async () => {},
+      getProfilePictureUrl: async (jid) => {
+        avatarLookups.push(jid)
+        return undefined
+      },
+    }
+
+    const concurrentResults = await Promise.all([
+      chess2.renderReviewVideoMp4(m2.state, mockWhatsapp),
+      chess2.renderReviewVideoMp4(m2.state, mockWhatsapp),
+      chess2.renderReviewVideoMp4(m2.state, mockWhatsapp),
+    ])
+    for (const res of concurrentResults) {
+      assert.ok(Buffer.isBuffer(res.mp4Buffer) && res.mp4Buffer.length > 200)
+    }
+    assert.equal(globalReviewSemaphore.activeCount, 0)
+    assert.equal(globalReviewSemaphore.pendingCount, 0)
+    assert.ok(avatarLookups.includes('628333333333@s.whatsapp.net'))
+    assert.ok(avatarLookups.includes('628444444444@s.whatsapp.net'))
+
+    // !review plugin command forwards whatsapp to renderReviewVideoMp4
+    const chess3 = new ChessService(join(dir, 'allybot-chess-3.sqlite'), logger)
+    chess3.initialize({ logger, config: { commandPrefix: '!', defaultCooldownMs: 0 }, services: null })
+    const chatJid3 = '120363000403@g.us'
+    chess3.createGame({
+      chatJid: chatJid3,
+      whiteJid: '628555555555@s.whatsapp.net',
+      whiteName: 'Putih3',
+      blackJid: '628666666666@s.whatsapp.net',
+      blackName: 'Hitam3',
+      timeControl: 'blitz',
+    })
+    chess3.executeMove(chatJid3, 'e4')
+
+    avatarLookups.length = 0
+    const plugin = createChessPlugin(mockWhatsapp, { botDelayMs: 0 })
+    const container = createTestContext(chess3, mockWhatsapp)
+    await plugin.load(container)
+
+    const reviewCmd = container.commands.get('review')
+    assert.ok(reviewCmd)
+    await reviewCmd.handler({
+      args: ['--now'],
+      prefix: '!',
+      whatsapp: mockWhatsapp,
+      logger,
+      message: { remoteJid: chatJid3, senderJid: '628555555555@s.whatsapp.net', pushName: 'Putih3' },
+      reply: async () => {},
+      react: async () => {},
+    })
+    assert.equal(sentMedia.length, 1)
+    assert.equal(sentMedia[0].kind, 'video')
+    assert.ok(avatarLookups.includes('628555555555@s.whatsapp.net'))
+    assert.ok(avatarLookups.includes('628666666666@s.whatsapp.net'))
+    chess2.shutdown({ logger, config: { commandPrefix: '!', defaultCooldownMs: 0 }, services: null })
+    chess3.shutdown({ logger, config: { commandPrefix: '!', defaultCooldownMs: 0 }, services: null })
+
+    const tmpFilesAfter = readdirSync(tmpdir()).filter(
+      (f) => f.startsWith('allybot_chess_review_') && !tmpFilesBefore.has(f),
+    )
+    assert.deepEqual(tmpFilesAfter, [])
+
+    chess.shutdown({ logger, config: { commandPrefix: '!', defaultCooldownMs: 0 }, services: null })
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('W3: solvePuzzle without active session uses neutral or dynamic prefix', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'allybot-chess-puzzle-prefix-'))
+  try {
+    const chess = new ChessService(join(dir, 'allybot-chess.sqlite'), logger)
+    chess.initialize({ logger, config: { commandPrefix: '.', defaultCooldownMs: 0 }, services: null })
+
+    const noPrefix = chess.solvePuzzle('120363000500@g.us', '628111111111@s.whatsapp.net', 'User', 'Re8#')
+    assert.ok('error' in noPrefix)
+    assert.ok(!noPrefix.error.includes('!catur'))
+    assert.ok(noPrefix.error.includes('catur puzzle'))
+
+    const replies = []
+    const mockWhatsapp = {
+      sendText: async (_j, txt) => replies.push(txt),
+      sendPresence: async () => {},
+    }
+    const plugin = createChessPlugin(mockWhatsapp, { botDelayMs: 0 })
+    const container = createTestContext(chess, mockWhatsapp)
+    await plugin.load(container)
+
+    const caturCmd = container.commands.get('catur')
+    assert.ok(caturCmd)
+    await caturCmd.handler({
+      args: ['puzzle', 'Re8#'],
+      prefix: '.',
+      whatsapp: mockWhatsapp,
+      logger,
+      message: { remoteJid: '120363000500@g.us', senderJid: '628111111111@s.whatsapp.net', pushName: 'User' },
+      reply: async (txt) => replies.push(txt),
+      react: async () => {},
+    })
+    assert.equal(replies.length, 1)
+    assert.ok(replies[0].includes('*.catur puzzle*'))
+    assert.ok(!replies[0].includes('!catur'))
+
+    chess.shutdown({ logger, config: { commandPrefix: '.', defaultCooldownMs: 0 }, services: null })
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('W4: getPlayerRank excludes puzzle_elo from PvP global ranking & SQLite secondary indexes exist', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'allybot-chess-w4-'))
+  try {
+    const dbPath = join(dir, 'allybot-chess.sqlite')
+    const chess = new ChessService(dbPath, logger)
+    chess.initialize({ logger, config: { commandPrefix: '!', defaultCooldownMs: 0 }, services: null })
+
+    const pPuzzleOnly = '628111111111@s.whatsapp.net'
+    const pBlitzWinner = '628222222222@s.whatsapp.net'
+    const pRapidChamp = '628333333333@s.whatsapp.net'
+
+    // 1. pPuzzleOnly solves multiple puzzles -> high puzzle_elo, PvP stays at 400
+    for (const pz of TACTICAL_PUZZLES.slice(0, 3)) {
+      chess.startPuzzle('120363000600@g.us', pPuzzleOnly, 'PuzzleGrinder', pz.id)
+      const solved = chess.solvePuzzle('120363000600@g.us', pPuzzleOnly, 'PuzzleGrinder', pz.solutionSan)
+      assert.ok(!('error' in solved) && solved.solved)
+    }
+    const puzzleProfile = chess.getPlayerElo(pPuzzleOnly, 'PuzzleGrinder')
+    assert.ok(puzzleProfile.puzzle.elo > 450, `Expected puzzle_elo > 450, got ${puzzleProfile.puzzle.elo}`)
+    assert.equal(puzzleProfile.blitz.elo, 400)
+
+    // 2. pBlitzWinner wins one Blitz match against pPuzzleOnly -> blitz_elo = 432
+    const blitzChat = '120363000601@g.us'
+    chess.createGame({
+      chatJid: blitzChat,
+      whiteJid: pBlitzWinner,
+      whiteName: 'BlitzWinner',
+      blackJid: pPuzzleOnly,
+      blackName: 'PuzzleGrinder',
+      timeControl: 'blitz',
+    })
+    playFourOpeningPlies(chess, blitzChat)
+    const blitzRes = chess.resignGame(blitzChat, 'b')
+    assert.ok(blitzRes && blitzRes.eloResult.applied)
+    assert.equal(blitzRes.eloResult.whiteAfter, 432)
+
+    // pBlitzWinner (432 Blitz) must rank #1, NOT pPuzzleOnly (higher puzzle_elo, 400 PvP)
+    assert.equal(chess.getPlayerRank(pBlitzWinner), 1)
+    assert.equal(chess.getPlayerRank(pPuzzleOnly), 2)
+
+    // 3. pRapidChamp wins two Rapid matches -> rapid_elo > 432 -> ranks #1 globally across PvP categories
+    for (const chatId of ['120363000602@g.us', '120363000603@g.us']) {
+      chess.createGame({
+        chatJid: chatId,
+        whiteJid: pRapidChamp,
+        whiteName: 'RapidChamp',
+        blackJid: pPuzzleOnly,
+        blackName: 'PuzzleGrinder',
+        timeControl: 'rapid',
+      })
+      playFourOpeningPlies(chess, chatId)
+      const res = chess.resignGame(chatId, 'b')
+      assert.ok(res && res.eloResult.applied)
+    }
+    assert.ok(chess.getPlayerElo(pRapidChamp, 'RapidChamp').rapid.elo > 432)
+    assert.equal(chess.getPlayerRank(pRapidChamp), 1)
+    assert.equal(chess.getPlayerRank(pBlitzWinner), 2)
+    assert.equal(chess.getPlayerRank(pPuzzleOnly), 3)
+
+    // 4. Verify all 6 secondary SQLite indexes were created
+    const inspectDb = new Database(dbPath, { readonly: true })
+    try {
+      const indexRows = inspectDb
+        .prepare(`SELECT name, tbl_name FROM sqlite_master WHERE type = 'index'`)
+        .all()
+      const indexNames = new Set(indexRows.map((r) => r.name))
+      for (const expectedIdx of [
+        'idx_chess_match_history_white_jid',
+        'idx_chess_match_history_black_jid',
+        'idx_chess_match_history_created_at',
+        'idx_chess_elo_ratings_blitz_elo',
+        'idx_chess_elo_ratings_rapid_elo',
+        'idx_chess_elo_ratings_bullet_elo',
+      ]) {
+        assert.ok(indexNames.has(expectedIdx), `Missing SQLite index: ${expectedIdx}`)
+      }
+    } finally {
+      inspectDb.close()
+    }
+
+    chess.shutdown({ logger, config: { commandPrefix: '!', defaultCooldownMs: 0 }, services: null })
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})

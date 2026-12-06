@@ -1405,9 +1405,12 @@ function evaluateCheckersBoard(state: CheckersState, botPlayer: PlayerSlot): num
  * Heuristic Alpha-Beta Minimax AI for Dam / Checkers 8x8.
  * Returns the full coordinate sequence for the bot's turn (including multi-jumps).
  */
+const CHECKERS_SEARCH_TIMEOUT = new Error('CHECKERS_SEARCH_TIMEOUT');
+
 export function getCheckersBotMove(
   state: CheckersState,
   difficulty: BotDifficulty = 2,
+  timeBudgetMs = 300,
 ): CheckersCoord[] {
   const sequences = generateAllCheckersTurnSequences(state);
   if (sequences.length === 0) return [];
@@ -1419,13 +1422,20 @@ export function getCheckersBotMove(
 
   const botPlayer = state.turn;
   const maxDepth = difficulty === 1 ? 2 : difficulty === 2 ? 4 : 6;
+  const deadline = Date.now() + Math.max(1, timeBudgetMs);
+  let nodeCount = 0;
 
   const alphabeta = (
     cur: CheckersState,
     depth: number,
     alpha: number,
     beta: number,
+    enforceDeadline: boolean,
   ): number => {
+    if (enforceDeadline && (++nodeCount & 63) === 0 && Date.now() >= deadline) {
+      throw CHECKERS_SEARCH_TIMEOUT;
+    }
+
     if (cur.winner !== null || depth === 0) {
       return evaluateCheckersBoard(cur, botPlayer);
     }
@@ -1441,7 +1451,7 @@ export function getCheckersBotMove(
       for (const seq of seqs) {
         const child = cloneCheckersState(cur);
         applyCheckersMove(child, seq);
-        const childScore = alphabeta(child, depth - 1, alpha, beta);
+        const childScore = alphabeta(child, depth - 1, alpha, beta, enforceDeadline);
         if (childScore > value) value = childScore;
         if (value > alpha) alpha = value;
         if (alpha >= beta) break;
@@ -1452,7 +1462,7 @@ export function getCheckersBotMove(
       for (const seq of seqs) {
         const child = cloneCheckersState(cur);
         applyCheckersMove(child, seq);
-        const childScore = alphabeta(child, depth - 1, alpha, beta);
+        const childScore = alphabeta(child, depth - 1, alpha, beta, enforceDeadline);
         if (childScore < value) value = childScore;
         if (value < beta) beta = value;
         if (alpha >= beta) break;
@@ -1462,15 +1472,36 @@ export function getCheckersBotMove(
   };
 
   let bestSeq = sequences[0];
-  let bestScore = -Infinity;
 
-  for (const seq of sequences) {
-    const child = cloneCheckersState(state);
-    applyCheckersMove(child, seq);
-    const score = alphabeta(child, maxDepth - 1, -Infinity, Infinity);
-    if (score > bestScore) {
-      bestScore = score;
-      bestSeq = seq;
+  for (let currentDepth = 1; currentDepth <= maxDepth; currentDepth++) {
+    if (currentDepth > 1 && Date.now() >= deadline) break;
+
+    const ordered =
+      currentDepth === 1
+        ? sequences
+        : [bestSeq, ...sequences.filter((s) => s !== bestSeq)];
+
+    let iterBestSeq = ordered[0];
+    let iterBestScore = -Infinity;
+    const enforceDeadline = currentDepth > 1;
+
+    try {
+      for (const seq of ordered) {
+        if (enforceDeadline && Date.now() >= deadline) {
+          throw CHECKERS_SEARCH_TIMEOUT;
+        }
+        const child = cloneCheckersState(state);
+        applyCheckersMove(child, seq);
+        const score = alphabeta(child, currentDepth - 1, -Infinity, Infinity, enforceDeadline);
+        if (score > iterBestScore) {
+          iterBestScore = score;
+          iterBestSeq = seq;
+        }
+      }
+      bestSeq = iterBestSeq;
+    } catch (err) {
+      if (err === CHECKERS_SEARCH_TIMEOUT) break;
+      throw err;
     }
   }
 

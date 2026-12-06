@@ -3,16 +3,10 @@ import { test } from 'vitest';
 import {
   BlackjackEngine,
   CashAndGunsEngine,
-  HotPotatoEngine,
   KBBI_5_LETTER_WORDS,
   LUDO_FINISH_STEP,
   LmsQuizEngine,
   LudoEngine,
-  SPEED_MONOPOLY_BOARD_16,
-  SnakesAndLaddersEngine,
-  SpeedMonopolyEngine,
-  TAROT_DECK_78,
-  TarotEngine,
   UnoEngine,
   WordleEngine,
   buildStandardDeck52,
@@ -23,7 +17,7 @@ import {
   evaluateWordleGuess,
 } from '../src/services/arcade/index.js';
 import { ArcadeService } from '../src/services/arcade/arcade-service.js';
-import { createArcadePlugin, isArcadeMoveOrDm } from '../src/framework/plugins/arcade.js';
+import { isArcadeMoveOrDm } from '../src/framework/plugins/arcade.js';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -33,21 +27,18 @@ const P2 = { jid: '6281110002@s.whatsapp.net', name: 'Budi', joinedAt: 1_700_000
 const P3 = { jid: '6281110003@s.whatsapp.net', name: 'Citra', joinedAt: 1_700_000_002_000 };
 const GROUP_JID = '120363000888@g.us';
 
-test('0. Unified Registry & Contract Compliance Across All 10 Engines', () => {
+test('0. Unified Registry & Contract Compliance Across All 7 Active Engines', () => {
   const engines = createAllArcadeEngines();
-  assert.equal(engines.length, 10);
+  assert.equal(engines.length, 7);
 
   const expectedTypes = [
     'wordle',
-    'tarot',
-    'hot_potato',
     'lms_quiz',
     'blackjack',
     'uno',
     'cash_and_guns',
-    'ular_tangga',
     'ludo',
-    'speed_monopoly',
+    'werewolf',
   ];
   assert.deepEqual(
     engines.map((e) => e.gameType),
@@ -66,7 +57,7 @@ test('0. Unified Registry & Contract Compliance Across All 10 Engines', () => {
 
   const registry = createArcadeEngineRegistry();
   assert.equal(registry.wordle.gameType, 'wordle');
-  assert.equal(registry.speed_monopoly.gameType, 'speed_monopoly');
+  assert.equal(registry.werewolf.gameType, 'werewolf');
 });
 
 test('1. WordleEngine: 5-Letter KBBI Dictionary, Duplicate-Letter Evaluation & 6-Attempt Lifecycle', () => {
@@ -118,102 +109,6 @@ test('1. WordleEngine: 5-Letter KBBI Dictionary, Duplicate-Letter Evaluation & 6
   assert.equal(g2.isGameOver, true);
   assert.deepEqual(g2.winnerJids, [P2.jid]);
   assert.equal(g2.state.status, 'won');
-});
-
-test('2. TarotEngine: 78-Card Major & Minor Arcana Deck, 1-Card & 3-Card Spreads + Upright/Reversed', () => {
-  assert.equal(TAROT_DECK_78.length, 78);
-  const majorCount = TAROT_DECK_78.filter((c) => c.arcana === 'major').length;
-  const minorCount = TAROT_DECK_78.filter((c) => c.arcana === 'minor').length;
-  assert.equal(majorCount, 22);
-  assert.equal(minorCount, 56);
-
-  const engine = new TarotEngine();
-  const state1 = engine.createInitialState({
-    gameId: 'tr-1',
-    groupJid: GROUP_JID,
-    host: HOST,
-    customConfig: { seed: 42 },
-  });
-
-  // Draw 3-card spread (Masa Lalu, Sekarang, Masa Depan)
-  const res3 = engine.processAction(state1, {
-    type: 'DRAW',
-    playerJid: HOST.jid,
-    payload: { spreadType: 'three', question: 'Bagaimana karir tahun ini?' },
-  });
-  assert.equal(res3.success, true);
-  assert.equal(res3.isGameOver, true);
-  assert.equal(res3.state.drawnCards.length, 3);
-  assert.deepEqual(
-    res3.state.drawnCards.map((d) => d.positionLabel),
-    ['Masa Lalu', 'Sekarang', 'Masa Depan'],
-  );
-  for (const d of res3.state.drawnCards) {
-    assert.ok(d.orientation === 'tegak' || d.orientation === 'terbalik');
-    assert.ok(d.activeMeaning.length > 10);
-  }
-});
-
-test('3. HotPotatoEngine: 30-75s Random Fuse, .pass @target Relay & Explosion Elimination', () => {
-  const engine = new HotPotatoEngine();
-  let state = engine.createInitialState({
-    gameId: 'hp-1',
-    groupJid: GROUP_JID,
-    host: HOST,
-    customConfig: { seed: 101 },
-  });
-
-  state = engine.processAction(state, {
-    type: 'JOIN',
-    playerJid: P2.jid,
-    payload: { playerName: P2.name },
-  }).state;
-  state = engine.processAction(state, {
-    type: 'JOIN',
-    playerJid: P3.jid,
-    payload: { playerName: P3.name },
-  }).state;
-
-  const startMs = 1_700_000_000_000;
-  const started = engine.processAction(state, {
-    type: 'START',
-    playerJid: HOST.jid,
-    payload: { nowMs: startMs },
-  });
-  assert.equal(started.success, true);
-  state = started.state;
-
-  // Verify random timer is strictly between 30,000ms and 75,000ms
-  assert.ok(state.fuseDurationMs >= 30_000 && state.fuseDurationMs <= 75_000);
-  const firstHolder = state.currentHolderJid;
-  assert.ok(firstHolder);
-
-  const otherAlive = state.players.find((p) => p.jid !== firstHolder);
-
-  // Pass bomb to otherAlive before timer expires
-  const passRes = engine.processAction(state, {
-    type: 'PASS',
-    playerJid: firstHolder,
-    payload: { targetJid: otherAlive.jid, nowMs: startMs + 5_000 },
-  });
-  assert.equal(passRes.success, true);
-  assert.equal(passRes.state.currentHolderJid, otherAlive.jid);
-  state = passRes.state;
-
-  // Timeout triggers explosion on current holder (otherAlive) -> 2 players left -> Round 2 starts
-  const boom1 = engine.handleTurnTimeout(state);
-  assert.equal(boom1.success, true);
-  assert.equal(boom1.isGameOver, false);
-  assert.equal(boom1.state.round, 2);
-  const eliminatedPlayer = boom1.state.players.find((p) => p.jid === otherAlive.jid);
-  assert.equal(eliminatedPlayer?.isEliminated, true);
-  state = boom1.state;
-
-  // Second explosion eliminates the 2nd player -> Last Man Standing wins!
-  const boom2 = engine.handleTurnTimeout(state);
-  assert.equal(boom2.success, true);
-  assert.equal(boom2.isGameOver, true);
-  assert.equal(boom2.winnerJids?.length, 1);
 });
 
 test('4. LmsQuizEngine: Secret DM Answers Enforcement, Mercy Rule & Knockout Victory', () => {
@@ -510,53 +405,6 @@ test('7. CashAndGunsEngine: Secret DM Aiming, Stand/Duck Courage Phase, Click/Ba
   assert.equal(p3After.score, Math.floor(pot / 2));
 });
 
-test('8. SnakesAndLaddersEngine: Ladders, Snakes, Bounce-Back at 100 & Exact-100 Victory', () => {
-  const engine = new SnakesAndLaddersEngine();
-  let state = engine.createInitialState({
-    gameId: 'ut-1',
-    groupJid: GROUP_JID,
-    host: HOST,
-    customConfig: { seed: 12 },
-  });
-  state = engine.processAction(state, { type: 'JOIN', playerJid: P2.jid, payload: { playerName: P2.name } }).state;
-  state = engine.processAction(state, { type: 'START', playerJid: HOST.jid }).state;
-
-  // 1. HOST rolls 4 -> lands on square 4 (Ladder 4 -> 25!)
-  const r1 = engine.processAction(state, {
-    type: 'ROLL',
-    playerJid: HOST.jid,
-    payload: { forcedDice: 4 },
-  });
-  assert.equal(r1.success, true);
-  assert.equal(r1.state.positions[HOST.jid], 25);
-  assert.equal(r1.state.lastMove?.event, 'ladder');
-  state = r1.state;
-
-  // 2. Place P2 at 97 and roll 5 -> 97 + 5 = 102 -> bounces back to 98 -> Snake at 98 slides down to 28!
-  state.positions[P2.jid] = 97;
-  const r2 = engine.processAction(state, {
-    type: 'ROLL',
-    playerJid: P2.jid,
-    payload: { forcedDice: 5 },
-  });
-  assert.equal(r2.success, true);
-  assert.equal(r2.state.positions[P2.jid], 28);
-  assert.equal(r2.state.lastMove?.event, 'bounce_snake');
-  state = r2.state;
-
-  // 3. Place HOST at 96 and roll 4 -> Exact 100 -> Win!
-  state.positions[HOST.jid] = 96;
-  const r3 = engine.processAction(state, {
-    type: 'ROLL',
-    playerJid: HOST.jid,
-    payload: { forcedDice: 4 },
-  });
-  assert.equal(r3.success, true);
-  assert.equal(r3.isGameOver, true);
-  assert.deepEqual(r3.winnerJids, [HOST.jid]);
-  assert.equal(r3.state.positions[HOST.jid], 100);
-});
-
 test('9. LudoEngine: Exit Base on 6, Capture Opponent Token & Reach Finish', () => {
   const engine = new LudoEngine();
   let state = engine.createInitialState({
@@ -623,77 +471,6 @@ test('9. LudoEngine: Exit Base on 6, Capture Opponent Token & Reach Finish', () 
   assert.equal(winRes.success, true);
   assert.equal(winRes.isGameOver, true);
   assert.deepEqual(winRes.winnerJids, [HOST.jid]);
-});
-
-test('10. SpeedMonopolyEngine: 16 Tiles, 4 Color Groups, Buy, Monopoly Rent, Upgrade & 15-Round Cap', () => {
-  assert.equal(SPEED_MONOPOLY_BOARD_16.length, 16);
-  const propCount = SPEED_MONOPOLY_BOARD_16.filter((t) => t.kind === 'PROPERTY').length;
-  assert.equal(propCount, 8);
-
-  const engine = new SpeedMonopolyEngine();
-  let state = engine.createInitialState({
-    gameId: 'sm-1',
-    groupJid: GROUP_JID,
-    host: HOST,
-    customConfig: { maxRounds: 2, startingCash: 1000, seed: 88 },
-  });
-  state = engine.processAction(state, { type: 'JOIN', playerJid: P2.jid, payload: { playerName: P2.name } }).state;
-  state = engine.processAction(state, { type: 'START', playerJid: HOST.jid }).state;
-
-  // Round 1, Turn 1: HOST rolls 1 -> lands on Tile 1 (Medan Baru, BROWN, $100) and buys it
-  state = engine.processAction(state, {
-    type: 'ROLL',
-    playerJid: HOST.jid,
-    payload: { forcedDice: 1 },
-  }).state;
-  assert.equal(state.turnPhase, 'awaiting_buy_decision');
-  state = engine.processAction(state, {
-    type: 'BUY',
-    playerJid: HOST.jid,
-  }).state;
-  assert.equal(state.properties[1]?.ownerJid, HOST.jid);
-  assert.equal(state.cash[HOST.jid], 900);
-
-  // Give HOST Tile 3 (Malioboro Jogja, BROWN) as well so HOST owns the full BROWN monopoly group
-  state.properties[3] = { ownerJid: HOST.jid, houses: 0 };
-
-  // Round 1, Turn 2: P2 rolls 3 -> lands on Tile 3 (Malioboro, Base Rent $45, doubled to $90 for Monopoly!)
-  const p2Roll = engine.processAction(state, {
-    type: 'ROLL',
-    playerJid: P2.jid,
-    payload: { forcedDice: 3 },
-  });
-  assert.equal(p2Roll.success, true);
-  assert.equal(p2Roll.state.cash[P2.jid], 1000 - 90);
-  assert.equal(p2Roll.state.cash[HOST.jid], 900 + 90);
-  assert.equal(p2Roll.state.round, 2);
-  state = p2Roll.state;
-
-  // Round 2, Turn 1: HOST upgrades Tile 1 (Medan Baru, upgradeCost $60) then rolls 3 (lands on Tile 4 Tax -$100)
-  const upg = engine.processAction(state, {
-    type: 'UPGRADE',
-    playerJid: HOST.jid,
-    payload: { tileIndex: 1 },
-  });
-  assert.equal(upg.success, true);
-  assert.equal(upg.state.properties[1].houses, 1);
-  state = upg.state;
-
-  state = engine.processAction(state, {
-    type: 'ROLL',
-    playerJid: HOST.jid,
-    payload: { forcedDice: 3 },
-  }).state;
-
-  // Round 2, Turn 2: P2 rolls 5 -> lands on Tile 8 (Free Parking Jackpot!) -> End of Round 2 (maxRounds=2) -> Game Over!
-  const finalTurn = engine.processAction(state, {
-    type: 'ROLL',
-    playerJid: P2.jid,
-    payload: { forcedDice: 5 },
-  });
-  assert.equal(finalTurn.success, true);
-  assert.equal(finalTurn.isGameOver, true);
-  assert.ok((finalTurn.winnerJids?.length ?? 0) >= 1);
 });
 
 test('11. Full-Stack Integration: ArcadeService, DM-to-Group Router, Satori PNG Renderer & Plugin', async () => {
@@ -780,4 +557,105 @@ test('11. Full-Stack Integration: ArcadeService, DM-to-Group Router, Satori PNG 
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test('12. W2 Hardening: auth guards, Blackjack bet NaN/Infinity, LMS empty questions, Cash&Guns courage/timeout', () => {
+  // 1. Blackjack: START host-only + NaN/Infinity bet guards
+  const bj = new BlackjackEngine();
+  const bjLobby = bj.createInitialState({
+    gameId: 'BJ-W2',
+    groupJid: GROUP_JID,
+    host: HOST,
+    wagerAmount: Number.NaN,
+    customConfig: { autoStart: false },
+  });
+  assert.equal(bjLobby.baseWager, 100);
+  assert.equal(
+    bj.processAction(bjLobby, { type: 'JOIN', playerJid: P2.jid, payload: { playerName: P2.name, bet: Number.POSITIVE_INFINITY } }).success,
+    false,
+  );
+  const bjJoined = bj.processAction(bjLobby, { type: 'JOIN', playerJid: P2.jid, payload: { playerName: P2.name, bet: 5_000_000 } });
+  assert.equal(bjJoined.success, true);
+  assert.equal(bjJoined.state.seats[1].bet, 1_000_000);
+  const bjBadStart = bj.processAction(bjJoined.state, { type: 'START', playerJid: P2.jid });
+  assert.equal(bjBadStart.success, false);
+
+  // 2. LMS Quiz: empty custom questions fallback + START/EVALUATE host-only
+  const lms = new LmsQuizEngine();
+  const lmsState0 = lms.createInitialState({
+    gameId: 'LMS-W2',
+    groupJid: GROUP_JID,
+    host: HOST,
+    customConfig: { questions: [] },
+  });
+  assert.ok(lmsState0.questionDeck.length > 0);
+  const lmsJoin = lms.processAction(lmsState0, { type: 'JOIN', playerJid: P2.jid, payload: { playerName: P2.name } });
+  assert.equal(lms.processAction(lmsJoin.state, { type: 'START', playerJid: P2.jid }).success, false);
+  const lmsStarted = lms.processAction(lmsJoin.state, { type: 'START', playerJid: HOST.jid });
+  assert.equal(lmsStarted.success, true);
+  assert.equal(lms.processAction(lmsStarted.state, { type: 'EVALUATE', playerJid: P2.jid }).success, false);
+
+  // 3. Wordle: bystander GIVE_UP rejected; host or guesser allowed
+  const wordle = new WordleEngine();
+  const wState = wordle.createInitialState({
+    gameId: 'W-W2',
+    groupJid: GROUP_JID,
+    host: HOST,
+    customConfig: { targetWord: 'MERAH' },
+  });
+  assert.equal(wordle.processAction(wState, { type: 'GIVE_UP', playerJid: P2.jid }).success, false);
+  const wJoinedNoGuess = wordle.processAction(wState, { type: 'JOIN', playerJid: P2.jid, payload: { playerName: P2.name } });
+  assert.equal(wordle.processAction(wJoinedNoGuess.state, { type: 'GIVE_UP', playerJid: P2.jid }).success, false);
+  const wGuessed = wordle.processAction(wJoinedNoGuess.state, { type: 'GUESS', playerJid: P2.jid, payload: { word: 'CRANE' } });
+  assert.equal(wordle.processAction(wGuessed.state, { type: 'GIVE_UP', playerJid: P2.jid }).success, true);
+
+  // 4. Cash & Guns: START host-only, timeout includes aimLines, COURAGE rejects invalid & duplicate, skips eliminated target
+  const cng = new CashAndGunsEngine();
+  const c0 = cng.createInitialState({ gameId: 'CNG-W2', groupJid: GROUP_JID, host: HOST });
+  const c1 = cng.processAction(c0, { type: 'JOIN', playerJid: P2.jid, payload: { playerName: P2.name } }).state;
+  const c2 = cng.processAction(c1, { type: 'JOIN', playerJid: P3.jid, payload: { playerName: P3.name } }).state;
+  assert.equal(cng.processAction(c2, { type: 'START', playerJid: P2.jid }).success, false);
+  const cStarted = cng.processAction(c2, { type: 'START', playerJid: HOST.jid });
+  assert.equal(cStarted.success, true);
+
+  const timeoutRes = cng.handleTurnTimeout(cStarted.state);
+  assert.equal(timeoutRes.success, true);
+  assert.equal(timeoutRes.state.status, 'courage');
+  assert.match(timeoutRes.broadcastMessage ?? '', /menodong/);
+
+  // Reject invalid courage string and prevent overwrite after choosing
+  assert.equal(
+    cng.processAction(timeoutRes.state, { type: 'COURAGE', playerJid: HOST.jid, payload: { decision: 'INVALID' as any } }).success,
+    false,
+  );
+  const hostStand = cng.processAction(timeoutRes.state, { type: 'COURAGE', playerJid: HOST.jid, payload: { decision: 'STAND' } });
+  assert.equal(hostStand.success, true);
+  assert.equal(
+    cng.processAction(hostStand.state, { type: 'COURAGE', playerJid: HOST.jid, payload: { decision: 'DUCK' } }).success,
+    false,
+  );
+
+  // Eliminated target does not receive extra wounds during shootout resolution
+  const injured = structuredClone(hostStand.state);
+  injured.players[1].isEliminated = true;
+  injured.players[1].wounds = 3;
+  injured.pendingAims[HOST.jid] = { shooterJid: HOST.jid, targetJid: P2.jid, bullet: 'BANG' };
+  injured.courageDecisions[P2.jid] = 'STAND';
+  const afterP3 = cng.processAction(injured, { type: 'COURAGE', playerJid: P3.jid, payload: { decision: 'STAND' } });
+  assert.equal(afterP3.success, true);
+  assert.equal(afterP3.state.players[1].wounds, 3);
+});
+
+test('13. W3 Polish: KBBI 5-letter dictionary hygiene, LMS Skia renderer & dynamic DM prefixes', async () => {
+  const retiredBadWords = ['APELU', 'AWANI', 'DOKOK', 'DUREN', 'ENJIN', 'LANCI', 'LORIK', 'MISKI', 'PEDUL', 'PINDA', 'PUNCA', 'REMAJ', 'RINGA', 'SAMBU', 'SAMPA', 'SANGA', 'SENJU', 'SEPUP', 'TAMUR', 'TANGI', 'TEPIK', 'TERAN', 'TERNA', 'TINDA', 'TINGI', 'TRUKO', 'UKRAN'];
+  for (const bad of retiredBadWords) {
+    assert.equal(KBBI_5_LETTER_WORDS.includes(bad), false, `retired word still present: ${bad}`);
+  }
+  assert.equal(new Set(KBBI_5_LETTER_WORDS).size, KBBI_5_LETTER_WORDS.length, 'KBBI word list has duplicates');
+
+  const { renderArcadeGameStatePng } = await import('../src/services/arcade/arcade-renderer.js');
+  const lms = new LmsQuizEngine();
+  const s0 = lms.createInitialState({ gameId: 'LMS-R', groupJid: GROUP_JID, host: HOST });
+  const png = await renderArcadeGameStatePng('lms_quiz', s0);
+  assert.ok(png.byteLength > 1000);
 });

@@ -85,6 +85,7 @@ export interface ActiveMinigameSession {
   p2Name: string;
   createdAt: number;
   lastMoveAt: number;
+  lastActivityAt: number;
   drawOfferedBy: PlayerSlot | null;
   lastBoardMessageId: string | null;
   state: AnyMinigameBoardState;
@@ -108,6 +109,9 @@ export interface MinigamesServiceOptions {
   dbPath?: string;
   redis?: RedisLikeClient | null;
   lockTtlMs?: number;
+  sessionTtlMs?: number;
+  sweepIntervalMs?: number;
+  whatsapp?: WhatsAppPort;
 }
 
 export function normalizeUserJid(jid: string): string {
@@ -148,6 +152,16 @@ export class MinigamesService {
   private readonly redis: RedisLikeClient | null;
   private readonly lockTtlMs: number;
 
+  private static readonly DEFAULT_SESSION_TTL_MS = 15 * 60 * 1000;
+  private static readonly DEFAULT_SWEEP_INTERVAL_MS = 60 * 1000;
+  private static readonly CHALLENGE_TTL_MS = 5 * 60 * 1000;
+  private static readonly MAX_AVATAR_CACHE_SIZE = 200;
+
+  private readonly sessionTtlMs: number;
+  private readonly sweepIntervalMs: number;
+  private whatsapp?: WhatsAppPort;
+  private sweepTimer: NodeJS.Timeout | null = null;
+
   private readonly sessions = new Map<string, ActiveMinigameSession>();
   private readonly challenges = new Map<string, PendingMinigameChallenge>();
   private readonly localLocks = new Map<string, { token: string; expiresAt: number }>();
@@ -158,7 +172,11 @@ export class MinigamesService {
       options.dbPath ?? path.resolve(process.cwd(), 'data', 'allyssea.sqlite');
     this.redis = options.redis ?? null;
     this.lockTtlMs = options.lockTtlMs ?? 5000;
+    this.sessionTtlMs = options.sessionTtlMs ?? MinigamesService.DEFAULT_SESSION_TTL_MS;
+    this.sweepIntervalMs = options.sweepIntervalMs ?? MinigamesService.DEFAULT_SWEEP_INTERVAL_MS;
+    this.whatsapp = options.whatsapp;
     this.initDatabase();
+    this.startSweepTimer();
   }
 
   private initDatabase(): void {
@@ -188,17 +206,111 @@ export class MinigamesService {
     `);
   }
 
-  public async start(): Promise<void> {}
+  public setWhatsapp(whatsapp: WhatsAppPort): void {
+    this.whatsapp = whatsapp;
+  }
+
+  private startSweepTimer(): void {
+    if (this.sweepTimer || this.sessionTtlMs <= 0 || this.sweepIntervalMs <= 0) return;
+    this.sweepTimer = setInterval(() => {
+      void this.sweepExpiredSessions();
+    }, this.sweepIntervalMs);
+    this.sweepTimer.unref();
+  }
+
+  private stopSweepTimer(): void {
+    if (this.sweepTimer) {
+      clearInterval(this.sweepTimer);
+      this.sweepTimer = null;
+    }
+  }
+
+  private pruneAvatarCache(now = Date.now()): void {
+    for (const [key, entry] of this.avatarCache) {
+      if (entry.expiresAt <= now) {
+        this.avatarCache.delete(key);
+      }
+    }
+    while (this.avatarCache.size >= MinigamesService.MAX_AVATAR_CACHE_SIZE) {
+      const oldestKey = this.avatarCache.keys().next().value;
+      if (oldestKey === undefined) break;
+      this.avatarCache.delete(oldestKey);
+    }
+  }
+
+  public async sweepExpiredSessions(now = Date.now()): Promise<string[]> {
+    const expiredChatJids: string[] = [];
+
+    for (const [chatJid, session] of this.sessions) {
+      if (now - session.lastActivityAt < this.sessionTtlMs) continue;
+
+      this.sessions.delete(chatJid);
+      const lockKey = `lock:game:${chatJid}`;
+      this.localLocks.delete(lockKey);
+      if (this.redis) {
+        await this.redis.del(lockKey).catch(() => false);
+      }
+      expiredChatJids.push(chatJid);
+
+      if (this.whatsapp) {
+        const mentions = [session.p1Jid, session.p2Jid].filter(
+          (j) => Boolean(j) && !j.startsWith('bot:') && !isSameUser(j, BOT_JID),
+        );
+        const gameLabel = getGameDisplayName(session.gameType);
+        const idleMinutes = Math.max(1, Math.round(this.sessionTtlMs / 60_000));
+        try {
+          await this.whatsapp.sendText(
+            chatJid,
+            `⌛ Permainan *${gameLabel}* berakhir otomatis karena tidak ada aktivitas selama ${idleMinutes} menit (AFK).`,
+            mentions.length > 0 ? { mentions } : undefined,
+          );
+        } catch {
+          // Best-effort expiry notification
+        }
+      }
+    }
+
+    for (const [chatJid, challenge] of this.challenges) {
+      if (now - challenge.createdAt > MinigamesService.CHALLENGE_TTL_MS) {
+        this.challenges.delete(chatJid);
+      }
+    }
+
+    for (const [key, entry] of this.avatarCache) {
+      if (entry.expiresAt <= now) {
+        this.avatarCache.delete(key);
+      }
+    }
+
+    for (const [key, lock] of this.localLocks) {
+      if (lock.expiresAt <= now) {
+        this.localLocks.delete(key);
+      }
+    }
+
+    return expiredChatJids;
+  }
+
+  public async start(whatsapp?: WhatsAppPort): Promise<void> {
+    if (whatsapp) {
+      this.whatsapp = whatsapp;
+    }
+    this.startSweepTimer();
+  }
 
   public async stop(): Promise<void> {
+    this.stopSweepTimer();
     if (this.db && this.db.open) {
       this.db.close();
     }
   }
 
-  public initialize(): void {}
+  public initialize(): void {
+    this.startSweepTimer();
+  }
 
   public shutdown(): void {
+    this.stopSweepTimer();
     if (this.db && this.db.open) {
       this.db.close();
     }
@@ -208,42 +320,50 @@ export class MinigamesService {
   // WHATSAPP PROFILE PICTURE (PP WA) AVATAR EXTRACTION (BASE64 DATA URI)
   // ==========================================================================
 
+  private setAvatarCacheEntry(cleanJid: string, dataUrl: string | null, now: number): void {
+    this.pruneAvatarCache(now);
+    this.avatarCache.set(cleanJid, { dataUrl, expiresAt: now + 30 * 60 * 1000 });
+  }
+
   public async getAvatarDataUrl(
     whatsapp: WhatsAppPort | undefined,
     jid: string,
   ): Promise<string | null> {
-    if (!jid || jid.startsWith('bot:')) return null;
+    if (!jid || jid.startsWith('bot:') || isSameUser(jid, BOT_JID)) return null;
     const cleanJid = normalizeUserJid(jid);
     const now = Date.now();
     const cached = this.avatarCache.get(cleanJid);
     if (cached && cached.expiresAt > now) {
       return cached.dataUrl;
     }
+    if (cached) {
+      this.avatarCache.delete(cleanJid);
+    }
 
     if (!whatsapp?.getProfilePictureUrl) {
-      this.avatarCache.set(cleanJid, { dataUrl: null, expiresAt: now + 30 * 60 * 1000 });
+      this.setAvatarCacheEntry(cleanJid, null, now);
       return null;
     }
 
     try {
       const url = await whatsapp.getProfilePictureUrl(cleanJid, 'preview', 3000);
       if (!url) {
-        this.avatarCache.set(cleanJid, { dataUrl: null, expiresAt: now + 30 * 60 * 1000 });
+        this.setAvatarCacheEntry(cleanJid, null, now);
         return null;
       }
       const res = await fetch(url, { signal: AbortSignal.timeout(3000) });
       if (!res.ok) {
-        this.avatarCache.set(cleanJid, { dataUrl: null, expiresAt: now + 30 * 60 * 1000 });
+        this.setAvatarCacheEntry(cleanJid, null, now);
         return null;
       }
       const arrayBuf = await res.arrayBuffer();
       const mime = res.headers.get('content-type') || 'image/jpeg';
       const base64 = Buffer.from(arrayBuf).toString('base64');
       const dataUrl = `data:${mime};base64,${base64}`;
-      this.avatarCache.set(cleanJid, { dataUrl, expiresAt: now + 30 * 60 * 1000 });
+      this.setAvatarCacheEntry(cleanJid, dataUrl, now);
       return dataUrl;
     } catch {
-      this.avatarCache.set(cleanJid, { dataUrl: null, expiresAt: now + 30 * 60 * 1000 });
+      this.setAvatarCacheEntry(cleanJid, null, now);
       return null;
     }
   }
@@ -371,12 +491,19 @@ export class MinigamesService {
     challengerJid: string;
     challengerName: string;
     opponentJid?: string | null;
+    prefix?: string;
   }): MinigameActionResponse {
     const { chatJid, gameType } = params;
     const challengerJid = normalizeUserJid(params.challengerJid);
     const opponentJid = params.opponentJid ? normalizeUserJid(params.opponentJid) : null;
     const gameLabel = getGameDisplayName(gameType);
-    const cmdAlias = gameType === 'connect4' ? '!c4' : gameType === 'tictactoe' ? '!ttt' : '!dam';
+    const cmdPrefix = params.prefix ?? '!';
+    const cmdAlias =
+      gameType === 'connect4'
+        ? `${cmdPrefix}c4`
+        : gameType === 'tictactoe'
+          ? `${cmdPrefix}ttt`
+          : `${cmdPrefix}dam`;
 
     if (this.sessions.has(chatJid)) {
       return {
@@ -463,6 +590,7 @@ export class MinigamesService {
     whatsapp?: WhatsAppPort;
   }): Promise<MinigameActionResponse> {
     const { chatJid, gameType } = params;
+    if (params.whatsapp) this.whatsapp = params.whatsapp;
     const p1Jid = normalizeUserJid(params.p1Jid);
     const p2Jid = normalizeUserJid(params.p2Jid);
 
@@ -529,6 +657,7 @@ export class MinigamesService {
       };
     }
 
+    if (params.whatsapp) this.whatsapp = params.whatsapp;
     const accepterJid = normalizeUserJid(params.accepterJid);
     if (isSameUser(challenge.challengerJid, accepterJid)) {
       return {
@@ -627,6 +756,7 @@ export class MinigamesService {
     whatsapp?: WhatsAppPort;
   }): Promise<MinigameActionResponse> {
     const { chatJid, gameType } = params;
+    if (params.whatsapp) this.whatsapp = params.whatsapp;
     const playerJid = normalizeUserJid(params.playerJid);
     const diff = params.difficulty ?? 2;
     const bot = BOT_PROFILES[diff];
@@ -710,6 +840,7 @@ export class MinigamesService {
       p2Name: params.p2Name,
       createdAt: now,
       lastMoveAt: now,
+      lastActivityAt: now,
       drawOfferedBy: null,
       lastBoardMessageId: null,
       state,
@@ -764,11 +895,15 @@ export class MinigamesService {
       return {
         ok: false,
         code: 'WRONG_TURN',
-        mentions: [expectedJid],
-        message: `⚠️ Bukan giliranmu! Saat ini giliran ${formatMentionTag(expectedJid)}.`,
+        mentions: isSameUser(expectedJid, BOT_JID) ? [] : [expectedJid],
+        message: isSameUser(expectedJid, BOT_JID)
+          ? '⚠️ Bukan giliranmu! Bot AI sedang memproses langkah.'
+          : `⚠️ Bukan giliranmu! Saat ini giliran ${formatMentionTag(expectedJid)}.`,
       };
     }
 
+    if (params.whatsapp) this.whatsapp = params.whatsapp;
+    session.lastActivityAt = Date.now();
     let humanMoveNotation = '';
 
     // 1. CONNECT 4
@@ -815,7 +950,7 @@ export class MinigamesService {
 
     // 3. DAM / CHECKERS 8x8
     else {
-      const coords = parseCheckersMoveTokens(params.rawMove);
+      const coords = parseCheckersMoveTokens(params.rawMove, session.state.mustContinueJumpFrom);
       if (coords === null || coords.length < 2) {
         return {
           ok: false,
@@ -853,7 +988,9 @@ export class MinigamesService {
       }
     }
 
-    session.lastMoveAt = Date.now();
+    const moveNow = Date.now();
+    session.lastMoveAt = moveNow;
+    session.lastActivityAt = moveNow;
     session.drawOfferedBy = null;
 
     // Check if Human move completed the game
@@ -888,11 +1025,13 @@ export class MinigamesService {
     }
 
     const nextJid = session.state.turn === 1 ? session.p1Jid : session.p2Jid;
+    const nextIsBot = nextJid.startsWith('bot:') || isSameUser(nextJid, BOT_JID);
+    const nextLabel = nextIsBot ? `*${session.p2Name}*` : formatMentionTag(nextJid);
     const boardPng = await this.renderSessionBoardPng(session, params.whatsapp);
 
-    let caption = `👉 Giliran ${formatMentionTag(nextJid)}.`;
+    let caption = `👉 Giliran ${nextLabel}.`;
     if (botMoveNotation) {
-      caption = `🤖 Bot melangkah: *${botMoveNotation}*\n👉 Giliran ${formatMentionTag(nextJid)}.`;
+      caption = `🤖 Bot melangkah: *${botMoveNotation}*\n👉 Giliran ${nextLabel}.`;
     }
 
     return {
@@ -900,7 +1039,7 @@ export class MinigamesService {
       code: 'MOVE_APPLIED',
       session,
       boardPng,
-      mentions: [nextJid],
+      mentions: nextIsBot ? [] : [nextJid],
       botMoveNotation,
       message: caption,
     };
@@ -957,11 +1096,11 @@ export class MinigamesService {
     if (isDraw) {
       resultBanner = `🤝 *PERMAINAN SERI (DRAW)!*\nKedua pemain bermain seimbang di ${gameLabel}.`;
     } else {
-      resultBanner = `🏆 *SKAKMAT / KEMENANGAN!*\nSelamat ${formatMentionTag(winnerJid!)} (${winnerName}) keluar sebagai pemenang!`;
+      resultBanner = `🏆 *KEMENANGAN!*\nSelamat ${formatMentionTag(winnerJid!)} (${winnerName}) keluar sebagai pemenang!`;
     }
 
     const mentions = [session.p1Jid, session.p2Jid].filter(
-      (j) => j && j !== BOT_JID,
+      (j) => Boolean(j) && !j.startsWith('bot:') && !isSameUser(j, BOT_JID),
     );
 
     return {
@@ -981,7 +1120,11 @@ export class MinigamesService {
   // UTILITY ACTIONS (RESIGN, DRAW, CANCEL)
   // ==========================================================================
 
-  public async resignMatch(chatJid: string, senderJid: string): Promise<MinigameActionResponse> {
+  public async resignMatch(
+    chatJid: string,
+    senderJid: string,
+    whatsapp?: WhatsAppPort,
+  ): Promise<MinigameActionResponse> {
     const session = this.sessions.get(chatJid);
     if (!session) {
       return {
@@ -991,9 +1134,8 @@ export class MinigamesService {
       };
     }
 
-    const cleanSender = normalizeUserJid(senderJid);
-    const isP1 = session.p1Jid === cleanSender;
-    const isP2 = session.p2Jid === cleanSender;
+    const isP1 = isSameUser(session.p1Jid, senderJid);
+    const isP2 = !session.isBotMatch && isSameUser(session.p2Jid, senderJid);
 
     if (!isP1 && !isP2) {
       return {
@@ -1003,11 +1145,16 @@ export class MinigamesService {
       };
     }
 
+    if (whatsapp) this.whatsapp = whatsapp;
     session.state.winner = isP1 ? 2 : 1;
-    return this.finalizeCompletedMatch(session, 'RESIGN', null);
+    return this.finalizeCompletedMatch(session, 'RESIGN', null, whatsapp ?? this.whatsapp);
   }
 
-  public async offerOrAcceptDraw(chatJid: string, senderJid: string): Promise<MinigameActionResponse> {
+  public async offerOrAcceptDraw(
+    chatJid: string,
+    senderJid: string,
+    whatsapp?: WhatsAppPort,
+  ): Promise<MinigameActionResponse> {
     const session = this.sessions.get(chatJid);
     if (!session) {
       return {
@@ -1027,7 +1174,7 @@ export class MinigamesService {
 
     const cleanSender = normalizeUserJid(senderJid);
     const slot: PlayerSlot | null =
-      session.p1Jid === cleanSender ? 1 : session.p2Jid === cleanSender ? 2 : null;
+      isSameUser(session.p1Jid, senderJid) ? 1 : isSameUser(session.p2Jid, senderJid) ? 2 : null;
 
     if (!slot) {
       return {
@@ -1037,9 +1184,12 @@ export class MinigamesService {
       };
     }
 
+    if (whatsapp) this.whatsapp = whatsapp;
+    session.lastActivityAt = Date.now();
+
     if (session.drawOfferedBy && session.drawOfferedBy !== slot) {
       session.state.winner = 'draw';
-      return this.finalizeCompletedMatch(session, 'DRAW_AGREED', null);
+      return this.finalizeCompletedMatch(session, 'DRAW_AGREED', null, whatsapp ?? this.whatsapp);
     }
 
     session.drawOfferedBy = slot;
@@ -1118,6 +1268,12 @@ export class MinigamesService {
     const session = this.sessions.get(params.chatJid);
     if (!session) return false;
 
+    if (!params.senderJid) return false;
+    const isParticipant =
+      isSameUser(params.senderJid, session.p1Jid) ||
+      (!session.isBotMatch && isSameUser(params.senderJid, session.p2Jid));
+    if (!isParticipant) return false;
+
     const trimmed = params.text.trim();
     if (!trimmed) return false;
 
@@ -1127,6 +1283,8 @@ export class MinigamesService {
     if (session.gameType === 'tictactoe') {
       return parseTicTacToeMoveInput(trimmed) !== null;
     }
-    return parseCheckersMoveTokens(trimmed) !== null;
+    const mustContinueJumpFrom =
+      session.state.kind === 'checkers' ? session.state.mustContinueJumpFrom : null;
+    return parseCheckersMoveTokens(trimmed, mustContinueJumpFrom) !== null;
   }
 }

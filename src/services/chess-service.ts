@@ -10,6 +10,7 @@ import sharp from 'sharp'
 import type { Logger } from 'pino'
 import type { Service, ServiceContext, WhatsAppPort } from '../framework/contracts.js'
 import { initSqliteDatabase, type DatabaseInstance } from '../storage-helpers.js'
+import { bareJid, isSameJid } from '../permissions.js'
 
 export type PieceColor = 'w' | 'b'
 export type PieceType = 'P' | 'N' | 'B' | 'R' | 'Q' | 'K'
@@ -1985,6 +1986,94 @@ export function analyzeGameHistory(
 // ============================================================================
 // 5. CHESS SERVICE (MULTI-ELO BASE 400 + CLOCKS + BOT AI + SATORI + MP4)
 // ============================================================================
+export class AsyncSemaphore {
+  private active = 0
+  private readonly queue: (() => void)[] = []
+
+  constructor(public readonly maxConcurrency: number) {}
+
+  get activeCount(): number {
+    return this.active
+  }
+
+  get pendingCount(): number {
+    return this.queue.length
+  }
+
+  async acquire(): Promise<() => void> {
+    if (this.active < this.maxConcurrency) {
+      this.active += 1
+      return this.createRelease()
+    }
+    await new Promise<void>((resolve) => {
+      this.queue.push(resolve)
+    })
+    return this.createRelease()
+  }
+
+  async run<T>(fn: () => Promise<T>): Promise<T> {
+    const release = await this.acquire()
+    try {
+      return await fn()
+    } finally {
+      release()
+    }
+  }
+
+  private createRelease(): () => void {
+    let released = false
+    return () => {
+      if (released) return
+      released = true
+      const next = this.queue.shift()
+      if (next) {
+        next()
+      } else {
+        this.active = Math.max(0, this.active - 1)
+      }
+    }
+  }
+}
+
+export const MAX_CONCURRENT_CHESS_REVIEWS = 2
+export const globalReviewSemaphore = new AsyncSemaphore(MAX_CONCURRENT_CHESS_REVIEWS)
+
+function sameDirectChessJid(left: string, right: string): boolean {
+  if (isSameJid(left, right)) return true
+  const normA = bareJid(left)
+  const normB = bareJid(right)
+  const [userA, domA] = normA.split('@')
+  const [userB, domB] = normB.split('@')
+  const isUserDomainA = domA === 's.whatsapp.net' || domA === 'lid'
+  const isUserDomainB = domB === 's.whatsapp.net' || domB === 'lid'
+  return Boolean(isUserDomainA && isUserDomainB && userA && userB && userA === userB)
+}
+
+/**
+ * Compares two JIDs across device suffixes, PN/@lid user parts, and optional
+ * gatekeeper identity aliases without mutating persisted SQLite JIDs.
+ */
+export function isSameChessJid(
+  left?: string | null,
+  right?: string | null,
+  resolveAliases?: (jid: string) => readonly string[],
+): boolean {
+  if (!left || !right) return false
+  if (left.startsWith('bot:') || right.startsWith('bot:')) {
+    return left === right
+  }
+  if (sameDirectChessJid(left, right)) return true
+  if (!resolveAliases) return false
+  const leftAliases = [left, ...resolveAliases(left)]
+  const rightAliases = [right, ...resolveAliases(right)]
+  for (const la of leftAliases) {
+    for (const ra of rightAliases) {
+      if (sameDirectChessJid(la, ra)) return true
+    }
+  }
+  return false
+}
+
 const AVATAR_CACHE_TTL_MS = 15 * 60 * 1000
 const BASE_INITIAL_ELO = 400
 const TURBO_PLACEMENT_MATCHES = 5
@@ -2006,6 +2095,7 @@ export class ChessService implements Service {
   private readonly avatarCache = new Map<string, CachedAvatar>()
   private readonly gameTimers = new Map<string, NodeJS.Timeout>()
   private timeoutListeners: ((chatJid: string, result: TimeoutCheckResult) => Promise<void> | void)[] = []
+  private identityAliasResolver?: (jid: string) => readonly string[]
 
   constructor(
     coreDatabasePath: string,
@@ -2016,7 +2106,23 @@ export class ChessService implements Service {
       : join(dirname(coreDatabasePath), 'allybot-chess.sqlite')
   }
 
-  initialize(_context: ServiceContext): void {
+  setIdentityAliasResolver(resolver: (jid: string) => readonly string[]): void {
+    this.identityAliasResolver = resolver
+  }
+
+  isSamePlayerJid(left?: string | null, right?: string | null): boolean {
+    return isSameChessJid(left, right, this.identityAliasResolver)
+  }
+
+  initialize(context: ServiceContext): void {
+    if (context.services?.has?.('gatekeeper')) {
+      const gk = context.services.get('gatekeeper') as
+        | { getIdentityAliases?: (jid: string) => readonly string[] }
+        | undefined
+      if (typeof gk?.getIdentityAliases === 'function') {
+        this.identityAliasResolver = (jid: string) => gk.getIdentityAliases!(jid)
+      }
+    }
     this.db = initSqliteDatabase(this.databasePath)
     this.migrate()
     this.logger.info({ databasePath: this.databasePath }, 'Chess Multi-ELO Base 400, Clock & Stockfish Service initialized')
@@ -2182,6 +2288,15 @@ export class ChessService implements Service {
     if (!matchCols.has('time_control')) {
       db.exec(`ALTER TABLE chess_match_history ADD COLUMN time_control TEXT NOT NULL DEFAULT 'blitz'`)
     }
+
+    db.exec(`
+      CREATE INDEX IF NOT EXISTS idx_chess_match_history_white_jid ON chess_match_history (white_jid);
+      CREATE INDEX IF NOT EXISTS idx_chess_match_history_black_jid ON chess_match_history (black_jid);
+      CREATE INDEX IF NOT EXISTS idx_chess_match_history_created_at ON chess_match_history (created_at DESC);
+      CREATE INDEX IF NOT EXISTS idx_chess_elo_ratings_blitz_elo ON chess_elo_ratings (blitz_elo DESC);
+      CREATE INDEX IF NOT EXISTS idx_chess_elo_ratings_rapid_elo ON chess_elo_ratings (rapid_elo DESC);
+      CREATE INDEX IF NOT EXISTS idx_chess_elo_ratings_bullet_elo ON chess_elo_ratings (bullet_elo DESC);
+    `)
   }
 
   // --------------------------------------------------------------------------
@@ -2403,24 +2518,31 @@ export class ChessService implements Service {
   }
 
   /**
-   * Computes the 1-based global ranking (#1, #2, ...) for the user based on their highest category ELO.
+   * Computes the 1-based global PvP ranking (#1, #2, ...) for the user based on their highest PvP category ELO
+   * (Blitz, Rapid, Bullet, and migrated legacy ELO — intentionally excluding Puzzle ELO).
    */
   getPlayerRank(userJid: string): number {
     this.getPlayerElo(userJid)
     const allRows = this.database()
-      .prepare(`SELECT * FROM chess_elo_ratings ORDER BY blitz_elo DESC LIMIT ?`)
+      .prepare(
+        `SELECT * FROM chess_elo_ratings ORDER BY MAX(blitz_elo, rapid_elo, bullet_elo) DESC LIMIT ?`,
+      )
       .all(10000) as Record<string, unknown>[]
 
     if (!allRows || allRows.length === 0) return 1
 
-    const topScore = (r: Record<string, unknown>) =>
-      Math.max(
+    const topScore = (r: Record<string, unknown>) => {
+      const legacyElo =
+        Number(r.games_played ?? 0) === 0 && Number(r.elo ?? BASE_INITIAL_ELO) === 1200
+          ? BASE_INITIAL_ELO
+          : Number(r.elo ?? BASE_INITIAL_ELO)
+      return Math.max(
         Number(r.blitz_elo ?? BASE_INITIAL_ELO),
         Number(r.rapid_elo ?? BASE_INITIAL_ELO),
         Number(r.bullet_elo ?? BASE_INITIAL_ELO),
-        Number(r.puzzle_elo ?? BASE_INITIAL_ELO),
-        Number(r.elo ?? BASE_INITIAL_ELO),
+        legacyElo,
       )
+    }
 
     const sorted = [...allRows].sort((a, b) => {
       const diff = topScore(b) - topScore(a)
@@ -2557,6 +2679,7 @@ export class ChessService implements Service {
     userName: string,
     moveInput: string,
     nowMs = Date.now(),
+    prefix?: string,
   ): {
     solved: boolean
     puzzle: TacticalPuzzleSpec
@@ -2566,7 +2689,8 @@ export class ChessService implements Service {
   } | { error: string } {
     const session = this.activePuzzles.get(`${chatJid}:${userJid}`)
     if (!session) {
-      return { error: 'Kamu belum memulai teka-teki taktis. Ketik *!catur puzzle* terlebih dahulu!' }
+      const cmdHint = prefix ? `*${prefix}catur puzzle*` : 'perintah *catur puzzle*'
+      return { error: `Kamu belum memulai teka-teki taktis. Jalankan ${cmdHint} terlebih dahulu.` }
     }
     const clean = moveInput.trim().replace(/[+#!?]/g, '').toLowerCase()
     const expectedSan = session.puzzle.solutionSan.replace(/[+#!?]/g, '').toLowerCase()
@@ -2659,14 +2783,14 @@ export class ChessService implements Service {
       }
     }
 
-    const isResign = state.resultReason.includes('menyerah')
-    const minPliesRequired = options?.forceRatedOnTimeout || isResign ? 0 : 4
-    if (state.whiteJid === state.blackJid || state.moveHistory.length < minPliesRequired || !state.winner) {
+    const isSoloMatch = this.isSamePlayerJid(state.whiteJid, state.blackJid)
+    const minPliesRequired = options?.forceRatedOnTimeout ? 0 : 4
+    if (isSoloMatch || state.moveHistory.length < minPliesRequired || !state.winner) {
       return {
         applied: false,
         category: ratedCat,
         reason:
-          state.whiteJid === state.blackJid
+          isSoloMatch
             ? 'Pertandingan latihan mandiri (Solo) tidak mengubah ELO.'
             : 'Pertandingan terlalu singkat (< 2 giliran) dibatalkan tanpa perubahan ELO.',
         whiteBefore: wProfile.elo,
@@ -2969,7 +3093,7 @@ export class ChessService implements Service {
     const tcMode: TimeControlMode = params.timeControl ?? 'blitz'
     const tcSpec = TIME_CONTROLS[tcMode]
     const isBotGame = Boolean(params.isBotGame || params.botLevel)
-    const isSolo = params.whiteJid === params.blackJid
+    const isSolo = this.isSamePlayerJid(params.whiteJid, params.blackJid)
     const rated = params.rated !== undefined ? params.rated : tcSpec.rated && !isBotGame && !isSolo
     const eloCategory: RatedCategory = tcMode === 'rapid' ? 'rapid' : tcMode === 'bullet' ? 'bullet' : 'blitz'
 
@@ -4275,7 +4399,9 @@ export class ChessService implements Service {
   async renderReviewVideoMp4(
     state: ChessGameState,
     whatsapp?: WhatsAppPort,
+    options?: { ffmpegPath?: string },
   ): Promise<{ mp4Buffer: Buffer; summary: GameReviewSummary }> {
+    return globalReviewSemaphore.run(async () => {
     const ratedCat: RatedCategory =
       state.timeControl === 'rapid'
         ? 'rapid'
@@ -4322,58 +4448,102 @@ export class ChessService implements Service {
     const summaryPng = await this.renderReviewSummaryFramePng(summary)
     frames.push(summaryPng, summaryPng, summaryPng)
 
-    const outPath = join(tmpdir(), `allybot_chess_review_${Date.now()}_${randomBytes(4).toString('hex')}.mp4`)
+    const outPath = join(
+      tmpdir(),
+      `allybot_chess_review_${Date.now()}_${randomBytes(4).toString('hex')}.mp4`,
+    )
+    const ffmpegBin = options?.ffmpegPath ?? 'ffmpeg'
 
-    await new Promise<void>((resolve, reject) => {
-      const child = spawn(
-        'ffmpeg',
-        [
-          '-y',
-          '-hide_banner',
-          '-loglevel',
-          'error',
-          '-f',
-          'image2pipe',
-          '-framerate',
-          '1',
-          '-i',
-          'pipe:0',
-          '-c:v',
-          'libx264',
-          '-pix_fmt',
-          'yuv420p',
-          '-movflags',
-          '+faststart',
-          outPath,
-        ],
-        { shell: false, stdio: ['pipe', 'ignore', 'pipe'] },
-      )
+    try {
+      await new Promise<void>((resolve, reject) => {
+        const child = spawn(
+          ffmpegBin,
+          [
+            '-y',
+            '-hide_banner',
+            '-loglevel',
+            'error',
+            '-f',
+            'image2pipe',
+            '-framerate',
+            '1',
+            '-i',
+            'pipe:0',
+            '-c:v',
+            'libx264',
+            '-pix_fmt',
+            'yuv420p',
+            '-movflags',
+            '+faststart',
+            outPath,
+          ],
+          { shell: false, stdio: ['pipe', 'ignore', 'pipe'] },
+        )
 
-      const timer = setTimeout(() => {
-        child.kill('SIGKILL')
-        reject(new Error('FFmpeg review video generation timed out'))
-      }, 45_000)
+        let settled = false
+        const stderrChunks: Buffer[] = []
+        let stderrBytes = 0
+        const MAX_STDERR_BYTES = 8192
 
-      child.once('error', (err) => {
-        clearTimeout(timer)
-        reject(err)
+        const finish = (err?: Error): void => {
+          if (settled) return
+          settled = true
+          clearTimeout(timer)
+          if (err) reject(err)
+          else resolve()
+        }
+
+        const timer = setTimeout(() => {
+          child.kill('SIGKILL')
+          finish(new Error('FFmpeg review video generation timed out'))
+        }, 45_000)
+
+        child.stderr?.on('data', (chunk: Buffer) => {
+          if (stderrBytes < MAX_STDERR_BYTES) {
+            stderrChunks.push(chunk.subarray(0, MAX_STDERR_BYTES - stderrBytes))
+            stderrBytes += chunk.length
+          }
+        })
+
+        child.stdin?.on('error', (err) => {
+          if ((err as NodeJS.ErrnoException).code === 'EPIPE') return
+          finish(err)
+        })
+
+        child.once('error', (err) => {
+          finish(err)
+        })
+
+        child.once('close', (code) => {
+          if (code !== 0) {
+            const stderrText = Buffer.concat(stderrChunks).toString('utf8').trim()
+            finish(
+              new Error(
+                stderrText
+                  ? `FFmpeg exited with code ${code}: ${stderrText}`
+                  : `FFmpeg exited with code ${code}`,
+              ),
+            )
+          } else {
+            finish()
+          }
+        })
+
+        for (const frame of frames) {
+          if (settled || child.stdin.destroyed) break
+          child.stdin.write(frame)
+        }
+        if (!child.stdin.destroyed) {
+          child.stdin.end()
+        }
       })
 
-      child.once('close', (code) => {
-        clearTimeout(timer)
-        if (code !== 0) reject(new Error(`FFmpeg exited with code ${code}`))
-        else resolve()
-      })
-
-      for (const frame of frames) {
-        child.stdin.write(frame)
-      }
-      child.stdin.end()
+      const mp4Buffer = await readFile(outPath)
+      return { mp4Buffer, summary }
+    } finally {
+      await unlink(outPath).catch(() => {})
+    }
     })
-
-    const mp4Buffer = await readFile(outPath)
-    await unlink(outPath).catch(() => {})
-    return { mp4Buffer, summary }
   }
 
   // --------------------------------------------------------------------------

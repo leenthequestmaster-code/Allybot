@@ -105,6 +105,16 @@ export function evaluateBlackjackHand(cards: readonly PlayingCard[]): {
   };
 }
 
+const MIN_BLACKJACK_BET = 10;
+const MAX_BLACKJACK_BET = 1_000_000;
+
+function sanitizeBlackjackBet(rawBet: unknown, fallback: number): number {
+  if (typeof rawBet !== 'number' || !Number.isFinite(rawBet)) {
+    return fallback;
+  }
+  return Math.max(MIN_BLACKJACK_BET, Math.min(MAX_BLACKJACK_BET, Math.floor(rawBet)));
+}
+
 export class BlackjackEngine implements GameEngine<BlackjackState, BlackjackAction> {
   readonly gameType = 'blackjack';
   readonly displayName = 'Blackjack 21 (Dealer AI 17 & Payout 3:2)';
@@ -121,7 +131,7 @@ export class BlackjackEngine implements GameEngine<BlackjackState, BlackjackActi
     customConfig?: Record<string, unknown>;
   }): BlackjackState {
     const initialSeed = resolveInitialSeed(options.customConfig, options.gameId);
-    const baseWager = Math.max(10, Math.floor(options.wagerAmount ?? 100));
+    const baseWager = sanitizeBlackjackBet(options.wagerAmount, 100);
     const customShoe = Array.isArray(options.customConfig?.shoe)
       ? [...(options.customConfig?.shoe as PlayingCard[])]
       : undefined;
@@ -329,7 +339,11 @@ export class BlackjackEngine implements GameEngine<BlackjackState, BlackjackActi
       if (next.seats.length >= this.maxPlayers) {
         return { success: false, error: 'Meja Blackjack sudah penuh (maks 7 kursi).', state: next };
       }
-      const bet = Math.max(10, Math.floor(action.payload?.bet ?? next.baseWager));
+      const rawBet = action.payload?.bet;
+      if (rawBet !== undefined && (typeof rawBet !== 'number' || !Number.isFinite(rawBet))) {
+        return { success: false, error: 'Jumlah taruhan tidak valid.', state: next };
+      }
+      const bet = sanitizeBlackjackBet(rawBet, next.baseWager);
       next.seats.push({
         player: {
           jid: action.playerJid,
@@ -353,6 +367,13 @@ export class BlackjackEngine implements GameEngine<BlackjackState, BlackjackActi
     }
 
     if (action.type === 'START') {
+      if (action.playerJid !== next.hostJid) {
+        return {
+          success: false,
+          error: 'Hanya host meja yang dapat memulai pembagian kartu Blackjack.',
+          state: next,
+        };
+      }
       if (next.status !== 'lobby') {
         return { success: false, error: 'Permainan Blackjack sudah dimulai.', state: next };
       }
