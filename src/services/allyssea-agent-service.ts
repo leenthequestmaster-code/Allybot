@@ -43,6 +43,7 @@ import type { AfkService } from './afk-service.js'
 import type { ChessService } from './chess-service.js'
 import { parseNaturalTimeIndonesian, parseRecapDateRange, formatWibDateTime } from './natural-time.js'
 import { getJadwal } from './sholat-api.js'
+import { HINDSIGHT_PILOT_SCOPE_JID, hindsightPilot } from './hindsight-pilot-service.js'
 import {
   getStaffDirectory,
   phoneDigitsOfJid,
@@ -2097,16 +2098,56 @@ export class AllysseaAgentService implements Service {
       }
       turnSignal.addEventListener('abort', () => reject(turnDeadlineError()), { once: true })
     })
-    const [recentGroupEntries, userSlots, canonVault, dynamicVault, episodicHits] = await Promise.race([
+    // Pilot Hindsight (§4.3, mode bayangan): recall Hindsight jalan sebagai
+    // entri ke-6 Promise.all — hasilnya TIDAK masuk prompt, hanya dicatat ke
+    // recall-compare.jsonl untuk perbandingan offline. Timeout 5 dtk di dalam
+    // recallShadow; error -> null; turn tetap jalan persis seperti sebelumnya.
+    // Latensi FTS diukur lewat wrapper agar tidak mengubah perilaku pencariannya.
+    let episodicLatencyMs = -1
+    let shadowRecallLatencyMs = -1
+    const timedEpisodic = (async () => {
+      const startedAt = Date.now()
+      try {
+        return ltmMemory
+          ? await ltmMemory.searchEpisodic(scopeType, input.message.remoteJid, input.instruction, 2, senderJid)
+          : []
+      } finally {
+        episodicLatencyMs = Date.now() - startedAt
+      }
+    })()
+    const shadowRecall = (async () => {
+      const startedAt = Date.now()
+      try {
+        return await hindsightPilot.recallShadow(input.instruction, input.message.remoteJid)
+      } catch {
+        return null
+      } finally {
+        shadowRecallLatencyMs = Date.now() - startedAt
+      }
+    })()
+    const [recentGroupEntries, userSlots, canonVault, dynamicVault, episodicHits, shadowRecallHits] = await Promise.race([
       Promise.all([
         isGroup && chatHistory ? chatHistory.getRecentMessages(input.message.remoteJid, 50) : Promise.resolve([]),
         ltmMemory ? ltmMemory.getUserSlots(senderJid) : Promise.resolve([]),
         ltmMemory ? ltmMemory.searchKnowledgeVault('Allyssea panduan Sona daftar', 1) : Promise.resolve([]),
         ltmMemory ? ltmMemory.searchKnowledgeVault(input.instruction.slice(0, 100), 2) : Promise.resolve([]),
-        ltmMemory ? ltmMemory.searchEpisodic(scopeType, input.message.remoteJid, input.instruction, 2, senderJid) : Promise.resolve([]),
+        timedEpisodic,
+        shadowRecall,
       ]),
       deadlineRejection,
     ])
+    // Perbandingan recall bayangan: hanya untuk grup test, sinkron tapi tidak
+    // pernah melempar (try/catch di dalam service) dan TIDAK memengaruhi prompt.
+    if (isGroup && input.message.remoteJid === HINDSIGHT_PILOT_SCOPE_JID) {
+      hindsightPilot.logRecallCompare({
+        scopeJid: input.message.remoteJid,
+        query: input.instruction,
+        ftsResults: episodicHits.map((h) => ({ id: h.id, summary: h.summary })),
+        ftsLatencyMs: episodicLatencyMs,
+        hindsightResults: shadowRecallHits,
+        hindsightLatencyMs: shadowRecallLatencyMs,
+      })
+    }
     const mergedVaultMap = new Map([...canonVault, ...dynamicVault].map((v) => [v.slug, v]))
     const mergedVault = [...mergedVaultMap.values()].slice(0, 3)
     if (ltmMemory && episodicHits[0]) {
