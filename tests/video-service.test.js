@@ -344,3 +344,204 @@ test('11. !vid supports custom duration 4-10s via flags and rejects out-of-range
   }))
   assert.match(whatsapp.media.at(-1).payload.caption, /Durasi: 10 detik/i)
 })
+
+// ── T4-02 regression: reserve saat enqueue + cap antrean ─────────────────
+
+function deferred() {
+  let resolve
+  const promise = new Promise((r) => { resolve = r })
+  return { promise, resolve }
+}
+
+class GatedVideoProvider {
+  constructor(gate) {
+    this.name = 'gated'
+    this.gate = gate
+    this.calls = 0
+  }
+
+  async generate(options) {
+    this.calls++
+    await this.gate
+    return new MockVideoProvider().generate(options)
+  }
+}
+
+class FailingVideoProvider {
+  constructor(failures = 1) {
+    this.name = 'failing'
+    this.failures = failures
+  }
+
+  async generate(options) {
+    if (this.failures > 0) {
+      this.failures--
+      throw new Error('PROVIDER_BOOM: provider gagal')
+    }
+    return new MockVideoProvider().generate(options)
+  }
+}
+
+test('12. T4-02: burst enqueue paralel tidak melampaui sisa kuota (reserve saat enqueue)', async () => {
+  const service = new VideoService({
+    provider: new MockVideoProvider(),
+    cooldownMs: 0,
+    dailyLimit: 1,
+  })
+  // Default cap yang dipilih perbaikan ini.
+  assert.equal(service.maxQueuePerUser, 2)
+  assert.equal(service.maxQueueGlobal, 10)
+
+  const user = 'burst@s.whatsapp.net'
+  const attempts = Array.from({ length: 15 }, (_, i) =>
+    service.enqueue(user, { prompt: `job ${i}` }),
+  )
+  const settled = await Promise.allSettled(attempts)
+  const fulfilled = settled.filter((r) => r.status === 'fulfilled')
+  const rejected = settled.filter((r) => r.status === 'rejected')
+
+  // Sisa kuota 1 → hanya 1 yang diterima, 14 ditolak dengan alasan kuota.
+  assert.equal(fulfilled.length, 1)
+  assert.equal(rejected.length, 14)
+  for (const r of rejected) {
+    assert.match(r.reason.message, /Batas harian 1 video telah tercapai/)
+  }
+
+  const quota = service.checkQuota(user)
+  assert.equal(quota.allowed, false)
+  assert.equal(quota.remaining, 0)
+  assert.equal(service.queueSize, 0)
+})
+
+test('13. T4-02: cap antrean per user dan global menolak dengan pesan jelas', async () => {
+  const gate = deferred()
+  const service = new VideoService({
+    provider: new GatedVideoProvider(gate.promise),
+    cooldownMs: 0,
+    dailyLimit: 100,
+    maxQueuePerUser: 2,
+    maxQueueGlobal: 3,
+  })
+
+  const a1 = service.enqueue('userA@s.whatsapp.net', { prompt: 'a1' })
+  const a2 = service.enqueue('userA@s.whatsapp.net', { prompt: 'a2' })
+  // userA sudah 2 outstanding (1 berjalan + 1 menunggu) → ke-3 ditolak.
+  await assert.rejects(
+    service.enqueue('userA@s.whatsapp.net', { prompt: 'a3' }),
+    /Antrean video penuh untuk kamu/,
+  )
+  const b1 = service.enqueue('userB@s.whatsapp.net', { prompt: 'b1' })
+  // Global penuh (3 outstanding) → user lain ditolak.
+  await assert.rejects(
+    service.enqueue('userC@s.whatsapp.net', { prompt: 'c1' }),
+    /Antrean video sedang penuh/,
+  )
+  assert.equal(service.queueSize, 3)
+
+  gate.resolve()
+  const done = await Promise.all([a1, a2, b1])
+  assert.equal(done.length, 3)
+  assert.equal(service.queueSize, 0)
+
+  // Setelah antrean kosong, userC bisa masuk lagi (penolakan tadi tidak
+  // membakar kuota).
+  const c2 = await service.enqueue('userC@s.whatsapp.net', { prompt: 'c2' })
+  assert.ok(c2.buffer)
+})
+
+test('14. T4-02: reservasi kuota di-refund saat generate gagal', async () => {
+  const service = new VideoService({
+    provider: new FailingVideoProvider(),
+    cooldownMs: 60_000,
+    dailyLimit: 5,
+  })
+  const user = 'refund@s.whatsapp.net'
+
+  await assert.rejects(service.enqueue(user, { prompt: 'gagal' }), /PROVIDER_BOOM/)
+
+  // Kuota + cooldown kembali seperti semula: boleh retry segera.
+  const quota = service.checkQuota(user)
+  assert.equal(quota.allowed, true)
+  assert.equal(quota.remaining, 5)
+  assert.equal(service.queueSize, 0)
+
+  // Retry dengan provider yang sama langsung diterima (cooldown tidak
+  // terbakar oleh kegagalan pertama).
+  const ok = await service.enqueue(user, { prompt: 'coba lagi' })
+  assert.ok(ok.buffer)
+  // Setelah sukses, cooldown dihitung dari saat selesai (bukan daily-limit).
+  const after = service.checkQuota(user)
+  assert.equal(after.allowed, false)
+  assert.match(after.reason ?? '', /Tunggu \d+ detik/)
+
+  // Hitungan harian persis 1 (reservasi gagal tidak double-count): buktikan
+  // di instance kedua dengan cooldown 0 agar `remaining` terbaca langsung.
+  const counted = new VideoService({
+    provider: new FailingVideoProvider(1),
+    cooldownMs: 0,
+    dailyLimit: 5,
+  })
+  await assert.rejects(counted.enqueue(user, { prompt: 'gagal' }), /PROVIDER_BOOM/)
+  assert.equal(counted.checkQuota(user).remaining, 5)
+  const ok2 = await counted.enqueue(user, { prompt: 'coba lagi' })
+  assert.ok(ok2.buffer)
+  assert.equal(counted.checkQuota(user).remaining, 4)
+})
+
+test('15. T4-02: handler !vid meneruskan pesan penolakan antrean dari enqueue', async () => {
+  const gate = deferred()
+  const videoService = new VideoService({
+    provider: new GatedVideoProvider(gate.promise),
+    cooldownMs: 0,
+    dailyLimit: 10,
+    maxQueuePerUser: 1,
+  })
+  const events = new EventBus(logger)
+  const services = new ServiceRegistry(logger)
+  const whatsapp = fakeWhatsapp()
+  const registry = new CommandRegistry(config, logger, whatsapp, services, events)
+  services.register(videoService)
+
+  const plugin = createVideoPlugin(whatsapp, { videoService })
+  plugin.load?.({ logger, config, events, commands: registry, services })
+
+  const handler = registry.get('vid')?.handler
+  assert.ok(handler)
+
+  function fakeCmdContext(senderJid) {
+    const replies = []
+    const reactions = []
+    return {
+      ctx: {
+        message: message('m-race', senderJid, '!vid kucing menari di taman', { senderJid }),
+        args: ['kucing', 'menari', 'di', 'taman'],
+        commandName: 'vid',
+        prefix: '!',
+        config,
+        logger,
+        services,
+        whatsapp,
+        reply: async (text) => { replies.push(text) },
+        react: async (emoji) => { reactions.push(emoji) },
+      },
+      replies,
+      reactions,
+    }
+  }
+
+  // Dua !vid bersamaan dari user yang sama: yang pertama masuk antrean
+  // (provider ditahan gate), yang kedua harus ditolak antrean penuh —
+  // dan penolakan itu harus sampai ke user apa adanya, bukan pesan generik.
+  const first = fakeCmdContext('race@s.whatsapp.net')
+  const second = fakeCmdContext('race@s.whatsapp.net')
+  const p1 = handler(first.ctx)
+  const p2 = handler(second.ctx)
+  await p2
+  assert.ok(second.replies.some((t) => /Antrean video penuh untuk kamu/.test(t)))
+  assert.ok(!second.replies.some((t) => /tidak dapat diproses saat ini/.test(t)))
+
+  gate.resolve()
+  await p1
+  assert.equal(whatsapp.media.length, 1)
+  assert.equal(whatsapp.media[0].payload.kind, 'video')
+})

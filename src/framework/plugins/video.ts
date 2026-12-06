@@ -143,6 +143,13 @@ export function createVideoPlugin(whatsapp?: WhatsAppPort, options: VideoPluginO
                 'Image to video animation failed',
               )
               await cmdContext.react('❌')
+              // Penolakan dari enqueue (kuota habis / antrean penuh) sudah
+              // membawa pesan yang jelas — teruskan apa adanya, jangan
+              // ditelan jadi pesan generik.
+              if (error instanceof Error && error.message.startsWith('Status:')) {
+                await cmdContext.reply(error.message)
+                return
+              }
               await cmdContext.reply(
                 'Status: Gagal\n' +
                 'Gagal memproses gambar menjadi video. Pastikan format gambar valid dan coba lagi.',
@@ -210,6 +217,13 @@ export function createVideoPlugin(whatsapp?: WhatsAppPort, options: VideoPluginO
               'Text to video generation failed',
             )
             await cmdContext.react('❌')
+            // Penolakan dari enqueue (kuota habis / antrean penuh) sudah
+            // membawa pesan yang jelas — teruskan apa adanya, jangan
+            // ditelan jadi pesan generik.
+            if (error instanceof Error && error.message.startsWith('Status:')) {
+              await cmdContext.reply(error.message)
+              return
+            }
             await cmdContext.reply(
               'Status: Gagal\n' +
               'Pembuatan video tidak dapat diproses saat ini. Silakan coba beberapa saat lagi.',

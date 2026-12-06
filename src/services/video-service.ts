@@ -399,6 +399,22 @@ export interface VideoServiceOptions {
   readonly provider?: VideoProvider
   readonly cooldownMs?: number
   readonly dailyLimit?: number
+  /**
+   * Maks. job video outstanding (berjalan + menunggu) per user. Default 2:
+   * generasi ~1 menit/job, jadi 2 job ≈ 2 menit kerja tertahan per user —
+   * cukup untuk satu job berjalan + satu menunggu, tapi satu user tidak
+   * bisa menahan antrean sendirian.
+   */
+  readonly maxQueuePerUser?: number
+  /**
+   * Maks. job video outstanding (berjalan + menunggu) secara global.
+   * Default 10: antrean serial ~1 menit/job → 10 job ≈ 10 menit tunggu
+   * terburuk; lebih dari itu hasilnya praktis tidak ditunggu user lagi,
+   * sementara tiap job adalah panggilan provider yang mahal. Seorde dengan
+   * pola semaphore unduhan (3 aktif + 12 menunggu), tapi lebih ketat
+   * karena video-gen jauh lebih mahal daripada unduhan.
+   */
+  readonly maxQueueGlobal?: number
 }
 
 export class VideoService {
@@ -406,15 +422,22 @@ export class VideoService {
   private readonly provider: VideoProvider
   private readonly cooldownMs: number
   private readonly dailyLimit: number
+  readonly maxQueuePerUser: number
+  readonly maxQueueGlobal: number
   private readonly userCooldowns = new Map<string, number>()
   private readonly userDailyCounts = new Map<string, { count: number; date: string }>()
-  private queue: Array<() => Promise<void>> = []
+  /** Jumlah reservasi kuota yang masih outstanding (job belum selesai) per user. */
+  private readonly pendingReservations = new Map<string, number>()
+  private queue: Array<{ senderJid: string; task: () => Promise<void> }> = []
   private isProcessing = false
+  private runningSenderJid: string | null = null
 
   constructor(options: VideoServiceOptions = {}) {
     this.provider = options.provider ?? new MockVideoProvider()
     this.cooldownMs = options.cooldownMs ?? 60_000
     this.dailyLimit = options.dailyLimit ?? 10
+    this.maxQueuePerUser = options.maxQueuePerUser ?? 2
+    this.maxQueueGlobal = options.maxQueueGlobal ?? 10
   }
 
   get queueSize(): number {
@@ -452,7 +475,33 @@ export class VideoService {
     return { allowed: true, remaining: this.dailyLimit - daily.count }
   }
 
-  private commitUsage(senderJid: string): void {
+  /** Job outstanding (berjalan + menunggu) milik satu user. */
+  private outstandingFor(senderJid: string): number {
+    let n = this.runningSenderJid === senderJid ? 1 : 0
+    for (const entry of this.queue) if (entry.senderJid === senderJid) n++
+    return n
+  }
+
+  /** Kurangi hitungan reservasi outstanding; kembalikan true bila masih ada. */
+  private releasePending(senderJid: string): boolean {
+    const pending = (this.pendingReservations.get(senderJid) ?? 1) - 1
+    if (pending <= 0) {
+      this.pendingReservations.delete(senderJid)
+      return false
+    }
+    this.pendingReservations.set(senderJid, pending)
+    return true
+  }
+
+  /**
+   * Reserve kuota di muka — dipanggil sinkron di dalam `enqueue`, sebelum
+   * job masuk antrean, bukan setelah generate selesai (T4-02). Menutup race
+   * check-then-commit: burst N panggilan bersamaan hanya meloloskan
+   * sebanyak sisa kuota, karena reservasi pertama langsung terlihat oleh
+   * `checkQuota` panggilan berikutnya. Kembalikan lewat `refundUsage`
+   * bila generate gagal/dibatalkan.
+   */
+  private reserveUsage(senderJid: string): string {
     const now = Date.now()
     const today = new Date().toISOString().slice(0, 10)
     this.userCooldowns.set(senderJid, now)
@@ -463,29 +512,71 @@ export class VideoService {
     } else {
       daily.count++
     }
+
+    this.pendingReservations.set(senderJid, (this.pendingReservations.get(senderJid) ?? 0) + 1)
+    return today
+  }
+
+  /** Refund reservasi: kuota harian dikembalikan, cooldown dibersihkan. */
+  private refundUsage(senderJid: string, reservedDate: string): void {
+    const hadMorePending = this.releasePending(senderJid)
+    if (!hadMorePending) {
+      // Tidak ada lagi reservasi outstanding user ini: kegagalan tidak
+      // boleh membakar cooldown — user boleh retry segera.
+      this.userCooldowns.delete(senderJid)
+    }
+
+    const daily = this.userDailyCounts.get(senderJid)
+    if (daily && daily.date === reservedDate && daily.count > 0) {
+      daily.count--
+    }
+    // Bila tanggal sudah berganti sejak reservasi, entri hari lama sudah
+    // tidak ada — tidak ada yang perlu di-refund.
   }
 
   async enqueue(
     senderJid: string,
     options: VideoGenerationOptions,
   ): Promise<VideoGenerationResult> {
+    // Semua cek + reservasi di bawah ini sinkron (tanpa await di antaranya):
+    // dua `enqueue` bersamaan tidak bisa sama-sama lolos, karena reservasi
+    // pertama langsung terlihat oleh panggilan kedua (JS single-threaded).
     const quota = this.checkQuota(senderJid)
     if (!quota.allowed) {
       throw new Error(quota.reason ?? 'Status: Gagal\nBatas kuota pembuatan video tercapai.')
     }
 
+    if (this.outstandingFor(senderJid) >= this.maxQueuePerUser) {
+      throw new Error(
+        `Status: Gagal\nAntrean video penuh untuk kamu (maks. ${this.maxQueuePerUser} video berjalan/menunggu). Tunggu video sebelumnya selesai dulu.`,
+      )
+    }
+
+    if (this.queueSize >= this.maxQueueGlobal) {
+      throw new Error(
+        `Status: Gagal\nAntrean video sedang penuh (maks. ${this.maxQueueGlobal} video). Coba lagi beberapa menit lagi.`,
+      )
+    }
+
+    const reservedDate = this.reserveUsage(senderJid)
+
     return new Promise<VideoGenerationResult>((resolve, reject) => {
       const task = async () => {
         try {
           const result = await this.provider.generate(options)
-          this.commitUsage(senderJid)
+          // Sukses: reservasi dipertahankan; cooldown dihitung ulang dari
+          // saat video selesai (perilaku lama: jeda dihitung setelah
+          // pengiriman), bukan dari saat enqueue.
+          this.releasePending(senderJid)
+          this.userCooldowns.set(senderJid, Date.now())
           resolve(result)
         } catch (err) {
+          this.refundUsage(senderJid, reservedDate)
           reject(err)
         }
       }
 
-      this.queue.push(task)
+      this.queue.push({ senderJid, task })
       this.processQueue().catch(() => {})
     })
   }
@@ -495,12 +586,15 @@ export class VideoService {
     this.isProcessing = true
 
     while (this.queue.length > 0) {
-      const task = this.queue.shift()
-      if (task) {
+      const entry = this.queue.shift()
+      if (entry) {
+        this.runningSenderJid = entry.senderJid
         try {
-          await task()
+          await entry.task()
         } catch {
           // errors handled in individual promise reject
+        } finally {
+          this.runningSenderJid = null
         }
       }
     }
