@@ -1267,10 +1267,13 @@ export class AllybotMemoryService implements Service {
    * `groupJid` = grup yang ditanya (grup ini atau hasil resolve groupName
    * oleh pemanggil); wajib untuk arsip + group_members. Tabel virtual
    * `staff` tidak sampai ke sini. Semua hasil membawa amplop bukti.
+   * `ownerJid` = JID peminta; WAJIB untuk tabel `user_memory_slots`
+   * (T5-01): slot memori hanya dibaca untuk diri sendiri.
    */
   async queryDatabase(
     spec: QueryDatabaseSpec,
     groupJid?: string | null,
+    ownerJid?: string | null,
   ): Promise<QueryDatabaseResult> {
     const where = spec.where ?? {}
     const limit = Math.min(Math.max(spec.limit ?? 50, 1), 150)
@@ -1471,13 +1474,23 @@ export class AllybotMemoryService implements Service {
       }
     }
 
-    // user_memory_slots: butuh sender (nama/alias/digit) atau slotKey.
-    if (!where.sender && !where.slotKey) {
-      return fail('user_memory_slots butuh where.sender (nama/alias/digit) atau where.slotKey')
+    // user_memory_slots (T5-01): slot memori bersifat privat per-user —
+    // query ini HANYA mengembalikan slot milik peminta (ownerJid).
+    // where.sender, bila diisi, hanya boleh merujuk diri sendiri; bila
+    // merujuk orang lain, ditolak jujur tanpa membocorkan isi slot.
+    // Tanpa ownerJid, cabang ini selalu gagal — pemanggil service
+    // langsung tanpa identitas peminta tidak bisa membaca slot siapa pun.
+    if (!ownerJid) {
+      return fail('user_memory_slots hanya bisa dibaca untuk diri sendiri — identitas peminta tidak tersedia')
     }
-    let senderKey: string | null = null
+    const senderKey = hashMemoryKey(ownerJid)
+    const ownerDigits = digitsOfJid(ownerJid)
+    filtersApplied.senderDigits = ownerDigits
     if (where.sender) {
-      if (!scopeGroupJid) return fail('where.sender butuh grup — isi groupName atau tanya dari dalam grup')
+      // Verifikasi where.sender merujuk diri sendiri. Di luar grup (DM)
+      // tidak ada direktori member untuk memverifikasi — tolak saja.
+      const inGroup = scopeGroupJid?.endsWith('@g.us') ?? false
+      if (!inGroup) return fail('di luar grup, where.sender tidak bisa diverifikasi — tanya slot sendiri tanpa where.sender')
       const frag = where.sender.trim()
       const digits = /^\d{2,}$/.test(frag) ? frag : null
       const namePat = `%${frag}%`
@@ -1503,15 +1516,16 @@ export class AllybotMemoryService implements Service {
         }
       }
       if (found.length > 1) return fail(`pengirim "${where.sender}" cocok dengan lebih dari 1 orang — sebutkan digit/nama yang lebih spesifik`)
-      senderKey = hashMemoryKey(String(found[0]!.sender_jid))
-      filtersApplied.senderDigits = digitsOfJid(String(found[0]!.sender_jid))
+      if (hashMemoryKey(String(found[0]!.sender_jid)) !== senderKey) {
+        return fail(`slot memori hanya bisa dibaca untuk diri sendiri — "${where.sender}" bukan kamu`)
+      }
     }
     const slotKey = where.slotKey?.trim() || null
     if (spec.agg === 'group_by') return fail('groupBy tidak berlaku untuk user_memory_slots')
     const slotCountRows = await this.sql`
       SELECT COUNT(*)::int AS total
       FROM ${this.sql(tbl)}
-      WHERE (${senderKey}::text IS NULL OR sender_key = ${senderKey})
+      WHERE sender_key = ${senderKey}
         AND (${slotKey}::text IS NULL OR slot_key = ${slotKey})
     `
     const slotTotal = Number(slotCountRows[0]?.total ?? 0)
@@ -1520,7 +1534,7 @@ export class AllybotMemoryService implements Service {
     const slotRows = await this.sql`
       SELECT slot_key, slot_value, slot_category, source
       FROM ${this.sql(tbl)}
-      WHERE (${senderKey}::text IS NULL OR sender_key = ${senderKey})
+      WHERE sender_key = ${senderKey}
         AND (${slotKey}::text IS NULL OR slot_key = ${slotKey})
       ORDER BY slot_key ASC
       LIMIT ${limit}
@@ -1534,7 +1548,7 @@ export class AllybotMemoryService implements Service {
         slotValue: String(r.slot_value ?? '').slice(0, 200),
         slotCategory: String(r.slot_category ?? ''),
         source: String(r.source ?? ''),
-        ...(senderKey && typeof filtersApplied.senderDigits === 'string' ? { digits: filtersApplied.senderDigits } : {}),
+        digits: ownerDigits,
       })),
     }
   }
