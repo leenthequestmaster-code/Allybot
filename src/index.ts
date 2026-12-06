@@ -170,7 +170,12 @@ async function main(): Promise<void> {
   framework.registerService(moderationSuiteService)
   framework.registerService(new ChessService(config.DATABASE_PATH, logger))
   framework.registerService(new MinigamesService({ dbPath: config.DATABASE_PATH, redis }))
-  const arcadeService = new ArcadeService({ dbPath: config.DATABASE_PATH, enableAutoTimers: true, whatsapp })
+  const arcadeService = new ArcadeService({
+    dbPath: config.DATABASE_PATH,
+    enableAutoTimers: true,
+    whatsapp,
+    moderationSuite: moderationSuiteService,
+  })
   framework.registerService(arcadeService)
   framework.registerService(new DownloaderService())
   framework.registerService(new QuotaService(config.DATABASE_PATH, logger, { botOwnerJid: config.BOT_OWNER_JID }))
@@ -266,7 +271,10 @@ async function main(): Promise<void> {
   if (config.BOT_PROFILE !== 'roleplay') {
     framework.registerPlugin(createChessPlugin(whatsapp))
     framework.registerPlugin(createMinigamesPlugin(whatsapp))
-    framework.registerPlugin(createArcadePlugin(whatsapp, { service: arcadeService }))
+    framework.registerPlugin(createArcadePlugin(whatsapp, {
+      service: arcadeService,
+      moderationSuite: moderationSuiteService,
+    }))
     framework.registerPlugin(exifPlugin)
     framework.registerPlugin(createMediaPlugin({ whatsapp }))
     framework.registerPlugin(downloaderPlugin)
@@ -302,6 +310,7 @@ async function main(): Promise<void> {
       officialOocInviteLink: config.OFFICIAL_OOC_INVITE_LINK,
       autoEnforceWarnings: true,
     })
+    void arcadeService.recoverCrashedWerewolfGroups().catch(() => undefined)
   } catch (error) {
     sentry.captureError('lifecycle:start', error)
     await sentry.close()

@@ -15,7 +15,9 @@ import type {
   CommandContext,
   CommandDefinition,
   CoreMessage,
+  MessageGate,
   PluginContext,
+  WhatsAppMediaPayload,
   WhatsAppPort,
 } from '../src/framework/contracts.js';
 import {
@@ -29,7 +31,14 @@ import {
   type WordleState,
 } from '../src/services/arcade/index.js';
 import { ArcadeService } from '../src/services/arcade/arcade-service.js';
-import { createArcadePlugin, resolveArcadeAction } from '../src/framework/plugins/arcade.js';
+import {
+  createArcadePlugin,
+  resolveArcadeAction,
+  type WerewolfPacingTiming,
+} from '../src/framework/plugins/arcade.js';
+import { GroupModerationSuiteService } from '../src/services/group-moderation-suite-service.js';
+
+const BOT_JID = '6280000000@s.whatsapp.net';
 
 const GROUP = '120363000777@g.us';
 const PREFIX = '!';
@@ -502,11 +511,22 @@ describe('werewolf routing contract', () => {
 
   beforeEach(async () => {
     h = await createHarness();
-    await openGame(h, 'werewolf', { seed: 7 });
+    await openGame(h, 'werewolf', { seed: 7, minDiscussionMs: 0 });
     for (const who of ['p2', 'p3', 'p4', 'p5'] as const) {
       await engineJoin(h, who);
     }
     await engineStart(h);
+    // Advance v2 prologue -> role_distribution -> night
+    await h.service.dispatchAction({
+      groupJid: GROUP,
+      renderPng: false,
+      action: { type: 'ADVANCE_PROLOGUE', playerJid: JID.host },
+    });
+    await h.service.dispatchAction({
+      groupJid: GROUP,
+      renderPng: false,
+      action: { type: 'START_NIGHT', playerJid: JID.host },
+    });
   });
 
   afterEach(() => {
@@ -527,7 +547,7 @@ describe('werewolf routing contract', () => {
     return p;
   };
 
-  test('game starts in the night phase with three DM actors', () => {
+  test('game enters night phase with three DM actors (5-player allocation)', () => {
     assert.equal(state().status, 'night');
     assert.deepEqual(
       actors().map((p) => p.role).sort(),
@@ -626,64 +646,116 @@ describe('werewolf routing contract', () => {
     assert.equal(out.handled, false);
   });
 
-  describe('daytime vote routing', () => {
+  describe('daytime investigation & anonymous DM vote routing', () => {
     beforeEach(async () => {
       for (const actor of actors()) {
         await h.service.dispatchDirectMessageAction({ senderJid: actor.jid, text: 'skip', renderPng: false });
       }
-      assert.equal(state().status, 'day_discussion');
+      assert.equal(state().status, 'day_investigation');
     });
 
-    test('ambient "vote @<digits>" with mentionedJids votes for the mentioned player', async () => {
+    test('command "!ww vote" during day_investigation notifies that voting opens after discussion', async () => {
       const voter = state().players[0];
       const target = state().players[1];
-      const digits = target.jid.split('@')[0];
-      await h.groupMessage(`vote @${digits}`, jidToWho(voter.jid), [target.jid]);
-      assert.equal(state().dayVotes[voter.jid], target.jid);
+      const out = await h.run(`!ww vote ${target.seat}`, jidToWho(voter.jid));
+      assert.match(out.join('\n'), /belum dibuka|diskusi/i);
+      assert.equal(state().dayVotes[voter.jid], undefined);
     });
 
-    test('ambient "vote @<digits>" still resolves the target when the mention list is empty', async () => {
-      const voter = state().players[0];
-      const target = state().players[2];
-      await h.groupMessage(`vote @${target.jid.split('@')[0]}`, jidToWho(voter.jid));
-      assert.equal(state().dayVotes[voter.jid], target.jid);
+    test('ambient "siap vote" records READY_TO_VOTE and opens DM voting once majority reached', async () => {
+      const [p1, p2, p3] = state().players;
+      await h.groupMessage('siap vote', jidToWho(p1.jid));
+      assert.equal(state().readyToVoteJids.includes(p1.jid), true);
+      await h.groupMessage('siap vote', jidToWho(p2.jid));
+      assert.equal(state().status, 'day_investigation');
+      await h.groupMessage('siap vote', jidToWho(p3.jid));
+      assert.equal(state().status, 'day_vote_dm');
     });
 
-    test('ambient "vote <n>", "vote #<n>" and "vote skip" keep working', async () => {
-      const [a, b, c] = state().players;
-      await h.groupMessage(`vote ${b.seat}`, jidToWho(a.jid));
+    test('DM "<n>", "#<n>", "vote <n>", and "skip" record anonymous locked ballots in day_vote_dm', async () => {
+      await h.service.dispatchAction({
+        groupJid: GROUP,
+        renderPng: false,
+        action: { type: 'OPEN_VOTE', playerJid: JID.host },
+      });
+      assert.equal(state().status, 'day_vote_dm');
+
+      const [a, b, c, d] = state().players;
+      const r1 = await h.service.dispatchDirectMessageAction({ senderJid: a.jid, text: String(b.seat), renderPng: false });
+      assert.equal(r1.result?.success, true, r1.result?.error);
       assert.equal(state().dayVotes[a.jid], b.jid);
-      await h.groupMessage(`vote #${c.seat}`, jidToWho(b.jid));
+
+      const r2 = await h.service.dispatchDirectMessageAction({ senderJid: b.jid, text: `#${c.seat}`, renderPng: false });
+      assert.equal(r2.result?.success, true, r2.result?.error);
       assert.equal(state().dayVotes[b.jid], c.jid);
-      await h.groupMessage('vote skip', jidToWho(c.jid));
-      assert.equal(state().dayVotes[c.jid], 'SKIP');
+
+      const r3 = await h.service.dispatchDirectMessageAction({ senderJid: c.jid, text: `vote ${a.seat}`, renderPng: false });
+      assert.equal(r3.result?.success, true, r3.result?.error);
+      assert.equal(state().dayVotes[c.jid], a.jid);
+
+      const r4 = await h.service.dispatchDirectMessageAction({ senderJid: d.jid, text: 'skip', renderPng: false });
+      assert.equal(r4.result?.success, true, r4.result?.error);
+      assert.equal(state().dayVotes[d.jid], 'SKIP');
     });
 
-    test('command "!ww vote @<digits>" with a mention votes for that player', async () => {
+    test('group "!ww vote" during day_vote_dm is rejected because voting is DM-only', async () => {
+      await h.service.dispatchAction({
+        groupJid: GROUP,
+        renderPng: false,
+        action: { type: 'OPEN_VOTE', playerJid: JID.host },
+      });
       const voter = state().players[0];
       const target = state().players[3];
-      await h.run(`!ww vote @${target.jid.split('@')[0]}`, jidToWho(voter.jid), [target.jid]);
-      assert.equal(lastDispatchedAction(h).type, 'VOTE');
-      assert.equal(state().dayVotes[voter.jid], target.jid);
+      const out = await h.run(`!ww vote ${target.seat}`, jidToWho(voter.jid));
+      assert.match(out.join('\n'), /DM/i);
+      assert.equal(state().dayVotes[voter.jid], undefined);
     });
   });
 
-  test('dispatchOutput silently ignores Werewolf DM delivery failures without spamming group', async () => {
+  test('role distribution silently retries DM failures without spamming group', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'allybot-ww-dmfail-'));
     const svc = new ArcadeService({ dbPath: join(dir, 'arcade.sqlite'), enableAutoTimers: false });
     const groupMsgs: string[] = [];
+    const dmAttempts = new Map<string, number>();
     const wa = {
       isConnected: true,
+      userJid: BOT_JID,
       onMessage: () => () => undefined,
       onGroupParticipantUpdate: () => () => undefined,
       onConnectionState: () => () => undefined,
+      getGroupMetadata: async () => ({
+        jid: GROUP,
+        subject: 'WW Test',
+        participants: [
+          { jid: BOT_JID, role: 'admin' as const },
+          { jid: JID.host, role: 'member' as const },
+          { jid: JID.p2, role: 'member' as const },
+          { jid: JID.p3, role: 'member' as const },
+          { jid: JID.p4, role: 'member' as const },
+          { jid: JID.p5, role: 'member' as const },
+        ],
+      }),
       sendText: async (to: string, text: string) => {
-        if (!to.endsWith('@g.us')) throw new Error('403 no session');
+        if (!to.endsWith('@g.us')) {
+          dmAttempts.set(to, (dmAttempts.get(to) ?? 0) + 1);
+          throw new Error('403 no session');
+        }
         groupMsgs.push(text);
       },
     } as unknown as WhatsAppPort;
     const cmds = new Map<string, CommandDefinition>();
-    const plugin = createArcadePlugin(wa, { service: svc });
+    const plugin = createArcadePlugin(wa, {
+      service: svc,
+      werewolfTiming: {
+        prologueBeatMs: 2,
+        roleDmDelayMs: 2,
+        roleDmRetryDelayMs: 2,
+        postRolePauseMs: 2,
+        nightDmDelayMs: 2,
+        dawnBeatMs: 2,
+        enablePhaseTimers: false,
+      },
+    });
     await plugin.load?.({
       logger: { debug() {}, info() {}, warn() {}, error() {} },
       config: { commandPrefix: '!' },
@@ -695,7 +767,7 @@ describe('werewolf routing contract', () => {
 
     try {
       await svc.startGame({ groupJid: GROUP, gameType: 'werewolf', hostJid: JID.host, hostName: 'Andi', renderPng: false });
-      for (const who of ['p2', 'p3', 'p4'] as const) {
+      for (const who of ['p2', 'p3', 'p4', 'p5'] as const) {
         await svc.dispatchAction({ groupJid: GROUP, renderPng: false, action: { type: 'JOIN', playerJid: JID[who], payload: { playerName: NAMES[who] } } });
       }
       const repliesHere: string[] = [];
@@ -711,7 +783,15 @@ describe('werewolf routing contract', () => {
         reply: async (t: string) => { repliesHere.push(t); },
         react: async () => undefined,
       } as unknown as CommandContext);
+
+      await vi.waitFor(() => {
+        assert.equal(svc.getActiveSession(GROUP)?.state.status, 'night');
+      }, { timeout: 2000 });
+
+      // Every player had a silent 1x retry (2 attempts for role card + night prompts for actors)
+      assert.ok((dmAttempts.get(JID.host) ?? 0) >= 2, 'expected silent 1x retry on DM failure');
       assert.ok(!repliesHere.some((r) => r.includes('Gagal mengirim DM rahasia')), repliesHere.join('\n'));
+      assert.ok(!groupMsgs.some((r) => r.includes('Gagal mengirim DM rahasia')), groupMsgs.join('\n'));
     } finally {
       svc.shutdown();
       rmSync(dir, { recursive: true, force: true });
@@ -856,6 +936,7 @@ describe("Stop / cancel authorization (host, group admin, bot owner)", () => {
 
     const whatsapp = {
       isConnected: true,
+      userJid: BOT_JID,
       onMessage: () => () => undefined,
       onGroupParticipantUpdate: () => () => undefined,
       onConnectionState: () => () => undefined,
@@ -866,10 +947,13 @@ describe("Stop / cancel authorization (host, group admin, bot owner)", () => {
         jid: GROUP,
         subject: "Test Group",
         ownerJid: opts?.groupOwnerJid,
-        participants: opts?.participants ?? [
-          { jid: JID.host, role: "member" },
-          { jid: JID.p2, role: "member" },
-          { jid: JID.p3, role: "admin" },
+        participants: [
+          { jid: BOT_JID, role: "admin" as const },
+          ...(opts?.participants ?? [
+            { jid: JID.host, role: "member" as const },
+            { jid: JID.p2, role: "member" as const },
+            { jid: JID.p3, role: "admin" as const },
+          ]),
         ],
       }),
     } as unknown as WhatsAppPort;
@@ -1024,6 +1108,812 @@ describe("Stop / cancel authorization (host, group admin, bot owner)", () => {
       const out = await h.runRaw("!uno stop", JID.p2, "Budi");
       assert.match(out.join("\n"), /Hanya \*host game\* atau \*admin grup\*/i);
       assert.ok(h.service.getActiveSession(GROUP));
+    } finally {
+      h.cleanup();
+    }
+  });
+});
+
+
+// ============================================================================
+// WEREWOLF V2 WAVE 2 ORCHESTRATOR CONTRACT TESTS
+// Covers: Pre-flight admin check, sequential pacing & abort, arena gate,
+// admin auto-demote/re-promote, dead host !ww stop, SQLite crash recovery,
+// anonymous DM voting + 3-vote counter, Alpha double-kill, Sheriff shoot,
+// Tracker, Mayor reveal, and Award Ceremony PNG delivery.
+// ============================================================================
+
+describe('Werewolf v2 Wave 2 Orchestrator, Arena Gate, Recovery & Award Ceremony', () => {
+  const FAST_TIMING: Partial<WerewolfPacingTiming> = {
+    prologueBeatMs: 5,
+    roleDmDelayMs: 3,
+    roleDmRetryDelayMs: 3,
+    postRolePauseMs: 5,
+    nightDmDelayMs: 3,
+    night1TimeoutMs: 60_000,
+    nightNTimeoutMs: 60_000,
+    dawnBeatMs: 5,
+    dayDiscussionSmallMs: 60_000,
+    dayDiscussionMediumMs: 60_000,
+    dayDiscussionLargeMs: 60_000,
+    dayDiscussionWarningBeforeMs: 10_000,
+    voteDmDelayMs: 3,
+    voteTimeoutBaseMs: 60_000,
+    voteCompensationPerPlayerMs: 100,
+    voteResolutionBeatMs: 5,
+    epilogueBeatMs: 5,
+    awardBeatMs: 5,
+    minDiscussionMs: 0,
+    spectatorDmCooldownMs: 180_000,
+    spectatorCollectiveWindowMs: 30_000,
+    spectatorCollectiveCooldownMs: 60_000,
+    deadMuteDurationMs: 600_000,
+    enablePhaseTimers: false,
+  };
+
+  interface WwHarnessOptions {
+    botRole?: 'admin' | 'superadmin' | 'member';
+    participants?: Array<{ jid: string; role: 'member' | 'admin' | 'superadmin' }>;
+    wasClosedBefore?: boolean;
+    aliases?: Record<string, string[]>;
+    timing?: Partial<WerewolfPacingTiming>;
+    enableSendMedia?: boolean;
+  }
+
+  async function createWerewolfV2Harness(opts: WwHarnessOptions = {}) {
+    const dir = mkdtempSync(join(tmpdir(), 'allybot-ww-v2-orch-'));
+    const dbPath = join(dir, 'arcade.sqlite');
+    const logger = {
+      child: () => logger,
+      debug() {},
+      info() {},
+      warn() {},
+      error() {},
+    } as any;
+
+    const moderationSuite = new GroupModerationSuiteService(dbPath, logger);
+    const groupTexts: Array<{ text: string; mentions?: readonly string[] }> = [];
+    const groupMedia: Array<{ payload: WhatsAppMediaPayload }> = [];
+    const dmTexts: Array<{ to: string; text: string }> = [];
+    const deletedKeys: Array<{ group: string; key: any }> = [];
+    const settingUpdates: Array<{ group: string; setting: string }> = [];
+    const participantUpdates: Array<{ group: string; jids: readonly string[]; action: string }> = [];
+    const presenceUpdates: Array<{ jid: string; type: string }> = [];
+
+    const participants = [
+      { jid: BOT_JID, role: opts.botRole ?? ('admin' as const) },
+      ...(opts.participants ?? [
+        { jid: JID.host, role: 'member' as const },
+        { jid: JID.p2, role: 'member' as const },
+        { jid: JID.p3, role: 'member' as const },
+        { jid: JID.p4, role: 'member' as const },
+        { jid: JID.p5, role: 'member' as const },
+      ]),
+    ];
+
+    const whatsapp = {
+      isConnected: true,
+      userJid: BOT_JID,
+      onMessage: () => () => undefined,
+      onGroupParticipantUpdate: () => () => undefined,
+      onConnectionState: () => () => undefined,
+      getGroupMetadata: async () => ({
+        jid: GROUP,
+        subject: 'Werewolf Arena',
+        announce: opts.wasClosedBefore ?? false,
+        participants,
+      }),
+      groupSettingUpdate: async (group: string, setting: string) => {
+        settingUpdates.push({ group, setting });
+      },
+      groupParticipantsUpdate: async (group: string, jids: readonly string[], action: string) => {
+        participantUpdates.push({ group, jids: [...jids], action });
+        return jids.map((j) => ({ participantJid: j, status: 'ok' }));
+      },
+      sendPresenceUpdate: async (jid: string, type: string) => {
+        presenceUpdates.push({ jid, type });
+      },
+      deleteMessage: async (group: string, key: any) => {
+        deletedKeys.push({ group, key });
+      },
+      sendText: async (to: string, text: string, sendOpts?: { mentions?: readonly string[] }) => {
+        if (to.endsWith('@g.us')) {
+          groupTexts.push({ text, mentions: sendOpts?.mentions });
+        } else {
+          dmTexts.push({ to, text });
+        }
+      },
+      ...(opts.enableSendMedia
+        ? {
+            sendMedia: async (to: string, payload: WhatsAppMediaPayload) => {
+              if (to.endsWith('@g.us')) {
+                groupMedia.push({ payload });
+                if (payload.caption) {
+                  groupTexts.push({ text: payload.caption, mentions: payload.mentions });
+                }
+              } else {
+                dmTexts.push({ to, text: payload.caption ?? '' });
+              }
+            },
+          }
+        : {}),
+    } as unknown as WhatsAppPort;
+
+    const service = new ArcadeService({
+      dbPath,
+      enableAutoTimers: false,
+      whatsapp,
+      moderationSuite,
+    });
+
+    const gatekeeper = opts.aliases
+      ? {
+          name: 'gatekeeper',
+          getIdentityAliases: (jid: string) => opts.aliases?.[jid] ?? [jid],
+          getContextPolicy: () => 'full',
+          isOwner: () => false,
+        }
+      : undefined;
+
+    const services = {
+      has: (name: string) =>
+        (name === 'gatekeeper' && Boolean(gatekeeper)) || name === 'group-moderation-suite',
+      get: (name: string) => {
+        if (name === 'gatekeeper') return gatekeeper;
+        if (name === 'group-moderation-suite') return moderationSuite;
+        return undefined;
+      },
+    };
+
+    const commands = new Map<string, CommandDefinition>();
+    const messageListeners: Array<(msg: CoreMessage) => Promise<void> | void> = [];
+    const gates = new Map<string, MessageGate>();
+    const config = { commandPrefix: PREFIX };
+
+    const plugin = createArcadePlugin(whatsapp, {
+      service,
+      moderationSuite,
+      werewolfTiming: { ...FAST_TIMING, ...(opts.timing ?? {}) },
+    });
+
+    await plugin.load?.({
+      logger,
+      config,
+      events: {
+        on: (event: string, listener: (msg: CoreMessage) => Promise<void> | void) => {
+          if (event === 'message.received') messageListeners.push(listener);
+        },
+      },
+      commands: {
+        register: (def: CommandDefinition) => {
+          commands.set(def.name, def);
+          for (const alias of def.aliases ?? []) commands.set(alias, def);
+        },
+      },
+      services,
+      messageGates: {
+        register: (name: string, gate: MessageGate) => {
+          gates.set(name, gate);
+          return () => gates.delete(name);
+        },
+      },
+    } as unknown as PluginContext);
+
+    const runCmd = async (
+      text: string,
+      senderJid: string,
+      pushName = 'Player',
+      remoteJid = GROUP,
+    ): Promise<string[]> => {
+      const tokens = text.trim().slice(PREFIX.length).split(/\s+/);
+      const head = tokens[0].toLowerCase();
+      const def = commands.get(head);
+      assert.ok(def, `missing command ${head}`);
+      const out: string[] = [];
+      await def.handler({
+        message: {
+          id: `WW-${++nextMessageId}`,
+          remoteJid,
+          senderJid,
+          pushName,
+          text,
+          timestamp: Date.now(),
+          fromMe: false,
+        },
+        args: tokens.slice(1),
+        commandName: head,
+        prefix: PREFIX,
+        config,
+        logger,
+        services,
+        whatsapp,
+        reply: async (t: string) => {
+          out.push(t);
+        },
+        react: async () => undefined,
+      } as unknown as CommandContext);
+      return out;
+    };
+
+    const evaluateGate = async (msg: Partial<CoreMessage> & { senderJid: string }) => {
+      const gate = gates.get('werewolf-arena-gate');
+      assert.ok(gate, 'werewolf-arena-gate must be registered');
+      return await gate({
+        id: msg.id ?? `G-${++nextMessageId}`,
+        remoteJid: msg.remoteJid ?? GROUP,
+        senderJid: msg.senderJid,
+        pushName: msg.pushName ?? 'Player',
+        text: msg.text,
+        media: msg.media,
+        quotedMedia: msg.quotedMedia,
+        nonTextKind: msg.nonTextKind,
+        isForwarded: msg.isForwarded,
+        rawKey: msg.rawKey,
+        timestamp: msg.timestamp ?? Date.now(),
+        fromMe: msg.fromMe ?? false,
+      });
+    };
+
+    const emitDm = async (senderJid: string, text: string) => {
+      const msg: CoreMessage = {
+        id: `DM-${++nextMessageId}`,
+        remoteJid: senderJid,
+        senderJid,
+        pushName: 'Player',
+        text,
+        timestamp: Date.now(),
+        fromMe: false,
+      };
+      for (const listener of messageListeners) {
+        await listener(msg);
+      }
+    };
+
+    const emitGroup = async (senderJid: string, text: string, pushName = 'Player') => {
+      const msg: CoreMessage = {
+        id: `GRP-${++nextMessageId}`,
+        remoteJid: GROUP,
+        senderJid,
+        pushName,
+        text,
+        timestamp: Date.now(),
+        fromMe: false,
+      };
+      for (const listener of messageListeners) {
+        await listener(msg);
+      }
+    };
+
+    return {
+      dir,
+      dbPath,
+      logger,
+      service,
+      moderationSuite,
+      whatsapp,
+      groupTexts,
+      groupMedia,
+      dmTexts,
+      deletedKeys,
+      settingUpdates,
+      participantUpdates,
+      presenceUpdates,
+      gates,
+      runCmd,
+      evaluateGate,
+      emitDm,
+      emitGroup,
+      cleanup: () => {
+        service.shutdown();
+        moderationSuite.shutdown();
+        rmSync(dir, { recursive: true, force: true });
+      },
+    };
+  }
+
+  test('Pre-flight check: rejects when bot is not group admin, in DM, or with <5 players', async () => {
+    const hNonAdmin = await createWerewolfV2Harness({ botRole: 'member' });
+    try {
+      const out = await hNonAdmin.runCmd('!ww start', JID.host, 'Andi');
+      assert.match(out.join('\n'), /Admin Grup/i);
+      assert.equal(hNonAdmin.service.getActiveSession(GROUP), undefined);
+
+      const dmOut = await hNonAdmin.runCmd('!ww start', JID.host, 'Andi', JID.host);
+      assert.match(dmOut.join('\n'), /grup/i);
+    } finally {
+      hNonAdmin.cleanup();
+    }
+
+    const hFew = await createWerewolfV2Harness({ botRole: 'admin' });
+    try {
+      await hFew.runCmd('!ww start', JID.host, 'Andi');
+      for (const who of ['p2', 'p3', 'p4'] as const) {
+        await hFew.runCmd('!ww join', JID[who], NAMES[who]);
+      }
+      const startOut = await hFew.runCmd('!ww start', JID.host, 'Andi');
+      assert.match(startOut.join('\n'), /5–16|Minimal butuh \*5/i);
+      assert.equal(hFew.service.getActiveSession(GROUP)?.state.status, 'lobby');
+    } finally {
+      hFew.cleanup();
+    }
+  });
+
+  test('Sequential pacing: prologue -> role_distribution -> night with composing & lock; !ww stop aborts immediately', async () => {
+    // 1. Full prologue -> role_distribution -> night progression
+    const h = await createWerewolfV2Harness();
+    try {
+      await h.runCmd('!ww start', JID.host, 'Andi');
+      for (const who of ['p2', 'p3', 'p4', 'p5'] as const) {
+        await h.runCmd('!ww join', JID[who], NAMES[who]);
+      }
+      await h.runCmd('!ww start', JID.host, 'Andi');
+
+      await vi.waitFor(
+        () => {
+          assert.equal(h.service.getActiveSession(GROUP)?.state.status, 'night');
+        },
+        { timeout: 2500 },
+      );
+
+      assert.ok(h.settingUpdates.some((s) => s.setting === 'announcement'), 'group must be locked');
+      assert.ok(h.presenceUpdates.some((p) => p.type === 'composing'), 'composing presence must be sent');
+      assert.ok(h.dmTexts.length >= 5, 'role cards + night prompts must be sent via DM');
+    } finally {
+      h.cleanup();
+    }
+
+    // 2. Abort mid-prologue on !ww stop: zero subsequent beats, unlocked group, no awards
+    const hAbort = await createWerewolfV2Harness({
+      timing: { prologueBeatMs: 120, roleDmDelayMs: 50, postRolePauseMs: 200 },
+    });
+    try {
+      await hAbort.runCmd('!ww start', JID.host, 'Andi');
+      for (const who of ['p2', 'p3', 'p4', 'p5'] as const) {
+        await hAbort.runCmd('!ww join', JID[who], NAMES[who]);
+      }
+      await hAbort.runCmd('!ww start', JID.host, 'Andi');
+
+      // Stop while prologue is mid-flight
+      await new Promise((r) => setTimeout(r, 40));
+      const stopOut = await hAbort.runCmd('!ww stop', JID.host, 'Andi');
+      assert.match(stopOut.join('\n'), /dibatalkan/i);
+      assert.equal(hAbort.service.getActiveSession(GROUP), undefined);
+
+      const textsAtStop = hAbort.groupTexts.length;
+      const dmsAtStop = hAbort.dmTexts.length;
+      await new Promise((r) => setTimeout(r, 260));
+
+      assert.equal(hAbort.groupTexts.length, textsAtStop, 'no prologue/role beats may fire after !ww stop');
+      assert.equal(hAbort.dmTexts.length, dmsAtStop, 'no role DMs may fire after !ww stop');
+      assert.ok(
+        hAbort.settingUpdates.some((s) => s.setting === 'not_announcement'),
+        'group must be unlocked on !ww stop',
+      );
+      assert.equal(hAbort.service.getWerewolfRecovery(GROUP), undefined);
+    } finally {
+      hAbort.cleanup();
+    }
+  });
+
+  test('werewolf-arena-gate: spectator delete + DM cooldown + collective reminder, media/forward 2x warn-to-eliminate, quotedMedia allowed, @lid alias & vote block', async () => {
+    const p2Lid = '777000222@lid';
+    const spec1 = '6289990001@s.whatsapp.net';
+    const spec2 = '6289990002@s.whatsapp.net';
+    const spec3 = '6289990003@s.whatsapp.net';
+
+    const h = await createWerewolfV2Harness({
+      aliases: {
+        [JID.p2]: [JID.p2, p2Lid],
+        [p2Lid]: [p2Lid, JID.p2],
+      },
+    });
+    try {
+      await h.runCmd('!ww start', JID.host, 'Andi');
+      for (const who of ['p2', 'p3', 'p4', 'p5'] as const) {
+        await h.runCmd('!ww join', JID[who], NAMES[who]);
+      }
+      await h.runCmd('!ww start', JID.host, 'Andi');
+      await vi.waitFor(() => assert.equal(h.service.getActiveSession(GROUP)?.state.status, 'night'), {
+        timeout: 2000,
+      });
+
+      // Transition to day_investigation
+      const resNight = await h.service.dispatchAction({
+        groupJid: GROUP,
+        renderPng: false,
+        action: { type: 'RESOLVE_NIGHT', playerJid: JID.host },
+      });
+      assert.equal(resNight.result?.success, true);
+      if (resNight.result?.state.status === 'dawn_transition') {
+        await h.service.dispatchAction({
+          groupJid: GROUP,
+          renderPng: false,
+          action: { type: 'ADVANCE_DAWN', playerJid: JID.host },
+        });
+      }
+      assert.equal(h.service.getActiveSession(GROUP)?.state.status, 'day_investigation');
+
+      // 1. Alive player via @lid alias with plain text replying to quotedMedia -> ALLOWED!
+      const replyQuotedMedia = await h.evaluateGate({
+        senderJid: p2Lid,
+        text: 'aku curiga sama nomor 4 nih',
+        quotedMedia: { kind: 'image', quoted: true },
+      });
+      assert.equal(replyQuotedMedia.allowed, true, 'plain text reply to quotedMedia MUST be allowed');
+
+      // 2. Vote command blocked during day_investigation
+      const blockedVote = await h.evaluateGate({
+        senderJid: JID.host,
+        text: '!ww vote 3',
+      });
+      assert.equal(blockedVote.allowed, false);
+      assert.match(h.groupTexts[h.groupTexts.length - 1].text, /belum dibuka|diskusi/i);
+
+      // 3. Spectators: delete via rawKey, DM warning w/ 180s cooldown, collective reminder on 3 distinct spectators
+      const rawKey1 = { id: 'SPEC-1', remoteJid: GROUP, participant: spec1, fromMe: false };
+      const s1a = await h.evaluateGate({ senderJid: spec1, text: 'hai', rawKey: rawKey1 });
+      assert.equal(s1a.allowed, false);
+      assert.deepEqual(h.deletedKeys[h.deletedKeys.length - 1].key, rawKey1);
+      const spec1DmsBefore = h.dmTexts.filter((d) => d.to === spec1).length;
+      assert.equal(spec1DmsBefore, 1);
+
+      // Repeat within 180s -> deleted, but NO duplicate DM warning
+      const s1b = await h.evaluateGate({ senderJid: spec1, text: 'hai lagi' });
+      assert.equal(s1b.allowed, false);
+      assert.equal(h.dmTexts.filter((d) => d.to === spec1).length, 1);
+
+      // 2 more distinct spectators -> triggers collective group reminder (3 distinct within 30s)
+      await h.evaluateGate({ senderJid: spec2, text: 'nonton ah' });
+      await h.evaluateGate({ senderJid: spec3, text: 'seru nih' });
+      assert.ok(
+        h.groupTexts.some((g) => /Pengingat Arena Werewolf/i.test(g.text)),
+        'expected collective reminder for >=3 distinct spectators',
+      );
+
+      // 4. Alive player banned content: Warn 1 (media) -> (1/2); Warn 2 (isForwarded) -> MODERATE_ELIMINATE + mute!
+      const aliveVictim = (h.service.getActiveSession(GROUP)!.state as WerewolfState).players.find(
+        (p) => !p.isEliminated && p.role === 'villager',
+      )!;
+      const w1 = await h.evaluateGate({
+        senderJid: aliveVictim.jid,
+        text: '',
+        media: { kind: 'sticker' },
+      });
+      assert.equal(w1.allowed, false);
+      assert.equal(w1.reason, 'werewolf-media-warn-1');
+      assert.ok(h.groupTexts.some((g) => g.text.includes('(1/2)')));
+
+      const w2 = await h.evaluateGate({
+        senderJid: aliveVictim.jid,
+        text: 'pesan forward',
+        isForwarded: true,
+      });
+      assert.equal(w2.allowed, false);
+      assert.equal(w2.reason, 'werewolf-media-eliminated');
+
+      const curSession = h.service.getActiveSession(GROUP);
+      if (curSession) {
+        const updatedVictim = (curSession.state as WerewolfState).players.find(
+          (p) => p.jid === aliveVictim.jid,
+        )!;
+        assert.equal(updatedVictim.isEliminated, true);
+        assert.equal(updatedVictim.eliminatedBy, 'moderation');
+      }
+      assert.equal(
+        h.moderationSuite.isMuted(GROUP, aliveVictim.jid),
+        true,
+        'eliminated player must be muted with system:werewolf:dead',
+      );
+    } finally {
+      h.cleanup();
+    }
+  });
+
+  test('Admin auto-demote (never superadmin), demoted admin & dead host !ww stop, and SQLite crash recovery', async () => {
+    const spectatorAdmin = '6287770001@s.whatsapp.net';
+    const spectatorSuperAdmin = '6287770002@s.whatsapp.net';
+    const h = await createWerewolfV2Harness({
+      participants: [
+        { jid: JID.host, role: 'member' },
+        { jid: JID.p2, role: 'admin' }, // playing ordinary admin
+        { jid: JID.p3, role: 'member' },
+        { jid: JID.p4, role: 'member' },
+        { jid: JID.p5, role: 'member' },
+        { jid: spectatorAdmin, role: 'admin' },
+        { jid: spectatorSuperAdmin, role: 'superadmin' },
+      ],
+    });
+    try {
+      await h.runCmd('!ww start', JID.host, 'Andi');
+      for (const who of ['p2', 'p3', 'p4', 'p5'] as const) {
+        await h.runCmd('!ww join', JID[who], NAMES[who]);
+      }
+      await h.runCmd('!ww start', JID.host, 'Andi');
+      await vi.waitFor(() => assert.equal(h.service.getActiveSession(GROUP)?.state.status, 'night'), {
+        timeout: 2000,
+      });
+
+      // Spectator ordinary admin was auto-demoted; superadmin was NEVER demoted
+      const demoteCalls = h.participantUpdates.filter((u) => u.action === 'demote');
+      assert.ok(
+        demoteCalls.some((c) => c.jids.includes(spectatorAdmin)),
+        'spectator ordinary admin should be auto-demoted',
+      );
+      assert.ok(
+        !demoteCalls.some((c) => c.jids.includes(spectatorSuperAdmin)),
+        'superadmin must NEVER be demoted',
+      );
+
+      // Simulate host dying -> dead host is STILL exempt in arena gate and allowed to !ww stop!
+      const wwState = h.service.getActiveSession(GROUP)!.state as WerewolfState;
+      wwState.players.find((p) => p.jid === JID.host)!.isEliminated = true;
+      const stopGateCheck = await h.evaluateGate({ senderJid: JID.host, text: '!ww stop' });
+      assert.equal(stopGateCheck.allowed, true, 'dead host !ww stop must bypass arena gate');
+
+      // Temporarily demoted spectatorAdmin (even if no longer admin in metadata) is in originalAdminJids -> can !ww stop!
+      const stopOut = await h.runCmd('!ww stop', spectatorAdmin, 'SpecAdmin');
+      assert.match(stopOut.join('\n'), /dibatalkan/i);
+
+      // Re-promoted & unlocked on !ww stop
+      const promoteCalls = h.participantUpdates.filter((u) => u.action === 'promote');
+      assert.ok(
+        promoteCalls.some((c) => c.jids.includes(spectatorAdmin)),
+        'demoted admin must be re-promoted on !ww stop',
+      );
+      assert.ok(h.settingUpdates.some((s) => s.setting === 'not_announcement'));
+    } finally {
+      h.cleanup();
+    }
+
+    // SQLite Crash Recovery test on startup initialize()
+    const dir = mkdtempSync(join(tmpdir(), 'allybot-ww-crash-rec-'));
+    const dbPath = join(dir, 'arcade.sqlite');
+    const logger = { child: () => logger, debug() {}, info() {}, warn() {}, error() {} } as any;
+    const modSuite = new GroupModerationSuiteService(dbPath, logger);
+    try {
+      const crashedSvc = new ArcadeService({ dbPath, moderationSuite: modSuite });
+      crashedSvc.saveWerewolfRecovery({
+        groupJid: GROUP,
+        gameId: 'WW-CRASH-1',
+        wasClosedBefore: false,
+        originalAdminJids: [spectatorAdmin],
+        demotedAdminJids: [spectatorAdmin],
+      });
+      modSuite.muteForSystem(GROUP, JID.p2, 'system:werewolf:dead', 300_000);
+      assert.equal(modSuite.isMuted(GROUP, JID.p2), true);
+      crashedSvc.shutdown();
+
+      // Restart with fresh ArcadeService instance and call initialize()
+      const recoveredSettings: string[] = [];
+      const recoveredPromotes: string[] = [];
+      const mockWa = {
+        isConnected: true,
+        onMessage: () => () => undefined,
+        onGroupParticipantUpdate: () => () => undefined,
+        onConnectionState: () => () => undefined,
+        groupSettingUpdate: async (_g: string, setting: string) => {
+          recoveredSettings.push(setting);
+        },
+        groupParticipantsUpdate: async (_g: string, jids: readonly string[], action: string) => {
+          if (action === 'promote') recoveredPromotes.push(...jids);
+          return jids.map((j) => ({ participantJid: j, status: 'ok' }));
+        },
+      } as unknown as WhatsAppPort;
+
+      const restartedSvc = new ArcadeService({
+        dbPath,
+        whatsapp: mockWa,
+        moderationSuite: modSuite,
+      });
+      await restartedSvc.initialize();
+
+      assert.deepEqual(recoveredSettings, ['not_announcement']);
+      assert.deepEqual(recoveredPromotes, [spectatorAdmin]);
+      assert.equal(modSuite.isMuted(GROUP, JID.p2), false, 'WW system mutes must be cleared on crash recovery');
+      assert.equal(restartedSvc.getWerewolfRecovery(GROUP), undefined);
+      restartedSvc.shutdown();
+    } finally {
+      modSuite.shutdown();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test('DM routing supports Alpha Wolf double-kill (double 3 5 / 3 5), Sheriff shoot (shoot/tembak), and Tracker (track/lacak)', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'allybot-ww-v2-roles-'));
+    const svc = new ArcadeService({ dbPath: join(dir, 'arcade.sqlite'), enableAutoTimers: false });
+    try {
+      const pJids = Array.from({ length: 9 }, (_, i) => `628555000${i + 1}@s.whatsapp.net`);
+      await svc.startGame({
+        groupJid: GROUP,
+        gameType: 'werewolf',
+        hostJid: pJids[0],
+        hostName: 'P1',
+        customConfig: { seed: 42 },
+        renderPng: false,
+      });
+      for (let i = 1; i < pJids.length; i += 1) {
+        await svc.dispatchAction({
+          groupJid: GROUP,
+          renderPng: false,
+          action: { type: 'JOIN', playerJid: pJids[i], payload: { playerName: `P${i + 1}` } },
+        });
+      }
+      await svc.dispatchAction({ groupJid: GROUP, renderPng: false, action: { type: 'START', playerJid: pJids[0] } });
+      await svc.dispatchAction({ groupJid: GROUP, renderPng: false, action: { type: 'ADVANCE_PROLOGUE', playerJid: pJids[0] } });
+      await svc.dispatchAction({ groupJid: GROUP, renderPng: false, action: { type: 'START_NIGHT', playerJid: pJids[0] } });
+
+      // Advance cleanly to Night 2 so Alpha Bloodlust and Sheriff pistol are unlocked!
+      const s = svc.getActiveSession(GROUP)!.state as WerewolfState;
+      s.day = 2;
+
+      const alpha = s.players.find((p) => p.role === 'alpha_wolf')!;
+      const sheriff = s.players.find((p) => p.role === 'sheriff')!;
+      const tracker = s.players.find((p) => p.role === 'tracker')!;
+      assert.ok(alpha && sheriff && tracker, '9-player game must include alpha_wolf, sheriff, tracker');
+
+      const targets = s.players.filter((p) => p.role !== 'alpha_wolf' && p.jid !== sheriff.jid && p.jid !== tracker.jid);
+
+      // Alpha double-kill via "double <n1> <n2>"
+      const alphaRes1 = await svc.dispatchDirectMessageAction({
+        senderJid: alpha.jid,
+        text: `double ${targets[0].seat} ${targets[1].seat}`,
+        renderPng: false,
+      });
+      assert.equal(alphaRes1.handled, true);
+      assert.equal(alphaRes1.result?.success, true, alphaRes1.result?.error);
+      assert.equal(
+        (svc.getActiveSession(GROUP)!.state as WerewolfState).nightActions.alphaSecondTargetJid,
+        targets[1].jid,
+      );
+
+      // Alpha double-kill via bare "<n1> <n2>"
+      const alphaRes2 = await svc.dispatchDirectMessageAction({
+        senderJid: alpha.jid,
+        text: `${targets[1].seat} ${targets[2].seat}`,
+        renderPng: false,
+      });
+      assert.equal(alphaRes2.result?.success, true, alphaRes2.result?.error);
+      assert.equal(
+        (svc.getActiveSession(GROUP)!.state as WerewolfState).nightActions.alphaSecondTargetJid,
+        targets[2].jid,
+      );
+
+      // Sheriff shoot via "shoot <n>" and "tembak <n>"
+      const sheriffRes1 = await svc.dispatchDirectMessageAction({
+        senderJid: sheriff.jid,
+        text: `shoot ${targets[0].seat}`,
+        renderPng: false,
+      });
+      assert.equal(sheriffRes1.result?.success, true, sheriffRes1.result?.error);
+      assert.equal(
+        (svc.getActiveSession(GROUP)!.state as WerewolfState).nightActions.sheriffTargetJid,
+        targets[0].jid,
+      );
+
+      const sheriffRes2 = await svc.dispatchDirectMessageAction({
+        senderJid: sheriff.jid,
+        text: `tembak ${targets[1].seat}`,
+        renderPng: false,
+      });
+      assert.equal(sheriffRes2.result?.success, true, sheriffRes2.result?.error);
+      assert.equal(
+        (svc.getActiveSession(GROUP)!.state as WerewolfState).nightActions.sheriffTargetJid,
+        targets[1].jid,
+      );
+
+      // Tracker via "track <n>" and "lacak <n>"
+      const trackRes = await svc.dispatchDirectMessageAction({
+        senderJid: tracker.jid,
+        text: `lacak ${alpha.seat}`,
+        renderPng: false,
+      });
+      assert.equal(trackRes.result?.success, true, trackRes.result?.error);
+      assert.equal(
+        (svc.getActiveSession(GROUP)!.state as WerewolfState).nightActions.trackerTargetJid,
+        alpha.jid,
+      );
+    } finally {
+      svc.shutdown();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test('Full DM anonymous voting (3-vote counter) -> epilogue_win -> Award Ceremony PNGs -> finished & full cleanup', async () => {
+    const spectatorAdmin = '6288880001@s.whatsapp.net';
+    const h = await createWerewolfV2Harness({
+      enableSendMedia: true,
+      participants: [
+        { jid: JID.host, role: 'member' },
+        { jid: JID.p2, role: 'member' },
+        { jid: JID.p3, role: 'member' },
+        { jid: JID.p4, role: 'member' },
+        { jid: JID.p5, role: 'member' },
+        { jid: spectatorAdmin, role: 'admin' },
+      ],
+    });
+    try {
+      await h.runCmd('!ww start', JID.host, 'Andi');
+      for (const who of ['p2', 'p3', 'p4', 'p5'] as const) {
+        await h.runCmd('!ww join', JID[who], NAMES[who]);
+      }
+      await h.runCmd('!ww start', JID.host, 'Andi');
+
+      await vi.waitFor(() => assert.equal(h.service.getActiveSession(GROUP)?.state.status, 'night'), {
+        timeout: 2500,
+      });
+
+      const sNight = h.service.getActiveSession(GROUP)!.state as WerewolfState;
+      const wolf = sNight.players.find((p) => p.role === 'werewolf')!;
+      const seer = sNight.players.find((p) => p.role === 'seer')!;
+      const guardian = sNight.players.find((p) => p.role === 'guardian')!;
+      const villager = sNight.players.find((p) => p.role === 'villager')!;
+
+      // Night 1: Wolf attacks villager, Guardian saves villager (triggers Miracle Shield!), Seer checks wolf (triggers All-Seeing Eye!)
+      await h.emitDm(wolf.jid, String(villager.seat));
+      await h.emitDm(guardian.jid, String(villager.seat));
+      await h.emitDm(seer.jid, String(wolf.seat));
+
+      await vi.waitFor(
+        () => assert.equal(h.service.getActiveSession(GROUP)?.state.status, 'day_investigation'),
+        { timeout: 2500 },
+      );
+
+      // Open DM voting
+      await h.runCmd('!ww sidang', JID.host, 'Andi');
+      await vi.waitFor(
+        () => assert.equal(h.service.getActiveSession(GROUP)?.state.status, 'day_vote_dm'),
+        { timeout: 2500 },
+      );
+
+      // All 4 non-wolves vote for the wolf via DM, wolf votes skip -> triggers 3-vote anonymous counter, then villagers win!
+      const nonWolves = sNight.players.filter((p) => p.jid !== wolf.jid);
+      await h.emitDm(nonWolves[0].jid, String(wolf.seat));
+      await h.emitDm(nonWolves[1].jid, String(wolf.seat));
+      await h.emitDm(nonWolves[2].jid, String(wolf.seat));
+
+      // Verify 3-vote anonymous progress counter posted without naming voters
+      const progressMsg = h.groupTexts.find((g) => /Progres Sidang Rahasia/i.test(g.text));
+      assert.ok(progressMsg, 'expected anonymous 3-vote progress counter');
+      assert.ok(progressMsg.text.includes('3/5'), progressMsg.text);
+      for (const nv of nonWolves.slice(0, 3)) {
+        assert.ok(!progressMsg.text.includes(nv.name), 'progress counter must NOT name voters');
+      }
+
+      // Remaining 2 votes complete the ballot -> vote_resolution -> epilogue_win -> award_ceremony -> finished!
+      await h.emitDm(nonWolves[3].jid, String(wolf.seat));
+      await h.emitDm(wolf.jid, 'skip');
+
+      await vi.waitFor(
+        () => {
+          assert.equal(h.service.getActiveSession(GROUP), undefined);
+          assert.ok(
+            h.groupTexts.some((g) => /PENGUNGKAPAN PERAN & KRONOLOGI/i.test(g.text)),
+            'expected final role reveal & chronology',
+          );
+        },
+        { timeout: 5000 },
+      );
+
+      // Award Ceremony sent PNG card(s) with @mention caption
+      const awardPngs = h.groupMedia.filter(
+        (m) => m.payload.mimeType === 'image/png' && /WEREWOLF AWARD/i.test(m.payload.caption ?? ''),
+      );
+      assert.ok(awardPngs.length >= 1, 'expected at least 1 rendered PNG award card');
+      const pngMagic = Buffer.from(awardPngs[0].payload.data.slice(0, 4)).toString('hex');
+      assert.equal(pngMagic, '89504e47', 'award buffer must be valid PNG');
+      assert.ok((awardPngs[0].payload.mentions?.length ?? 0) >= 1, 'award card must @mention recipient');
+
+      // Final cleanup: group unlocked, demoted admin re-promoted, recovery row removed
+      assert.equal(
+        h.settingUpdates[h.settingUpdates.length - 1]?.setting,
+        'not_announcement',
+        'group must be unlocked after finish',
+      );
+      assert.ok(
+        h.participantUpdates.some((u) => u.action === 'promote' && u.jids.includes(spectatorAdmin)),
+        'demoted admin must be re-promoted after finish',
+      );
+      assert.equal(h.service.getWerewolfRecovery(GROUP), undefined);
     } finally {
       h.cleanup();
     }
