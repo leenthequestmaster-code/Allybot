@@ -668,7 +668,7 @@ describe('werewolf routing contract', () => {
     });
   });
 
-  test('dispatchOutput notifies the group when a Werewolf DM fails to deliver', async () => {
+  test('dispatchOutput silently ignores Werewolf DM delivery failures without spamming group', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'allybot-ww-dmfail-'));
     const svc = new ArcadeService({ dbPath: join(dir, 'arcade.sqlite'), enableAutoTimers: false });
     const groupMsgs: string[] = [];
@@ -711,7 +711,7 @@ describe('werewolf routing contract', () => {
         reply: async (t: string) => { repliesHere.push(t); },
         react: async () => undefined,
       } as unknown as CommandContext);
-      assert.ok(repliesHere.some((r) => r.includes('Gagal mengirim DM rahasia')), repliesHere.join('\n'));
+      assert.ok(!repliesHere.some((r) => r.includes('Gagal mengirim DM rahasia')), repliesHere.join('\n'));
     } finally {
       svc.shutdown();
       rmSync(dir, { recursive: true, force: true });
