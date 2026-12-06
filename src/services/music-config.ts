@@ -18,9 +18,12 @@ export interface Config {
   timezone_offset: number
 }
 
+// NOTE (2026-12-06): owner-mandated quotas are free 10/day, premium
+// unlimited. music-limiter.quotaFor enforces those as constants because
+// data/config.json used to override these defaults; keep these in sync.
 const DEFAULTS: Omit<Config, 'deezer_arl'> = {
-  default_quota: 20,
-  premium_quota: 200,
+  default_quota: 10,
+  premium_quota: Infinity,
   cooldown_group_ms: 15000,
   cooldown_dm_ms: 5000,
   max_concurrent: 3,

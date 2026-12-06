@@ -131,7 +131,7 @@ export const spotifyPlugin: Plugin = {
         // Quota
         const quotaInfo = checkQuota(senderJid, tier, config)
         if (!quotaInfo.ok) {
-          await ctx.reply(`Jatah download kamu hari ini udah habis (${quotaInfo.used}/${quotaInfo.quota} lagu). Donasi seikhlasnya via !donasi untuk menaikkan limit hingga 50 lagu/hari seumur hidup!`)
+          await ctx.reply(`Jatah download kamu hari ini udah habis (${quotaInfo.used}/${quotaInfo.quota} lagu). Donasi seikhlasnya via !donasi untuk menaikkan limit menjadi tanpa batas seumur hidup!`)
           return
         }
 
