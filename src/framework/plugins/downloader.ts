@@ -342,12 +342,28 @@ export const downloaderPlugin: Plugin = {
         }
 
         if (url && isSoundCloud) {
+          // T4-01: jalur download !sc memakai bucket 'downloader' yang sama
+          // dengan !dl — reserve sebelum resolve/deliver, commit saat
+          // berhasil, refund saat gagal. Cabang pencarian (else) di bawah
+          // tetap tanpa kuota karena tidak mengunduh media.
+          const quotaService = ctx.services.has('quota')
+            ? ctx.services.get<QuotaService>('quota')
+            : undefined
+          const senderJid = ctx.message.senderJid ?? ctx.message.remoteJid
+          const reservation = quotaService?.reserveQuota(senderJid, 'downloader')
+          if (reservation && !reservation.ok) {
+            await ctx.reply(`Limit harian download kamu sudah habis (0/${reservation.limit}). Donasi seikhlasnya via !donasi untuk menaikkan limit hingga 50x/hari seumur hidup!`)
+            return
+          }
+
           await ctx.react('⏳')
           try {
             const result = await downloaderService.resolveWith('soundcloud', url)
             await deliverMedia(ctx.whatsapp, remoteJid, result, ctx.logger)
+            quotaService?.commitQuota(senderJid, 'downloader')
             await ctx.react('✅')
           } catch (err) {
+            quotaService?.refundQuota(senderJid, 'downloader')
             if (err instanceof CircuitOpenError) {
               await ctx.reply(MSG.CIRCUIT_OPEN('SoundCloud'))
               await ctx.react('❌')
