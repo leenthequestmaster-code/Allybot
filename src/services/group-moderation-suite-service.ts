@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto'
 import type { Logger } from 'pino'
-import type { Service, ServiceContext } from '../framework/contracts.js'
+import type { Service, ServiceContext, ServiceRegistryLike } from '../framework/contracts.js'
 import { initSqliteDatabase, type DatabaseInstance } from '../storage-helpers.js'
 
 export interface BannedRecord {
@@ -52,6 +52,7 @@ export class GroupModerationSuiteService implements Service {
   }>()
   private readonly groupAdminsCache = new Map<string, { adminJids: Set<string>; expiresAt: number }>()
   private readonly gcTimer: NodeJS.Timeout
+  private services: ServiceRegistryLike | undefined
 
   constructor(databasePath: string, logger: Logger) {
     this.db = initSqliteDatabase(databasePath)
@@ -61,7 +62,13 @@ export class GroupModerationSuiteService implements Service {
     this.gcTimer.unref()
   }
 
-  initialize(_context: ServiceContext): void {
+  initialize(context?: ServiceContext): void {
+    // T2-02: keep the service registry so resolveAliases() can merge the
+    // gatekeeper's live LID<->phone map (see below). Lookups stay lazy and
+    // guarded — a missing gatekeeper falls back to the suite-local table.
+    // The context is optional: some harnesses call initialize() bare, and
+    // that must keep working (registry simply stays unset).
+    this.services = context?.services
     this.logger.info('group moderation suite initialized')
   }
 
@@ -184,6 +191,34 @@ export class GroupModerationSuiteService implements Service {
       }
     } catch {
       // Fallback
+    }
+
+    // T2-02: merge aliases from the gatekeeper's live identity map. The
+    // suite-local user_identities table above is never populated in
+    // production — the only recordIdentity caller wired to
+    // transport.onIdentityResolved is the gatekeeper's — so a muted/banned
+    // member arriving as an unmapped LID would otherwise miss a mute/ban
+    // stored under their phone JID. The gatekeeper is the single source of
+    // truth for LID<->phone mappings (populated live, hydrated at startup,
+    // SQLite fallback); the local table stays as a fallback so standalone
+    // use without a gatekeeper keeps working. Same lazy, guarded lookup
+    // idiom as GroupSafetyService.resolveAliases.
+    if (this.services && typeof this.services.has === 'function' && this.services.has('gatekeeper')) {
+      try {
+        const gatekeeper = this.services.get<{
+          readonly name: string
+          getIdentityAliases?: (jid?: string) => string[]
+        }>('gatekeeper')
+        for (const alias of gatekeeper.getIdentityAliases?.(identifier) ?? []) {
+          if (!alias) continue
+          aliases.add(alias)
+          if (alias.endsWith('@s.whatsapp.net')) {
+            aliases.add(alias.replace('@s.whatsapp.net', ''))
+          }
+        }
+      } catch {
+        // Fall back to the suite-local table only.
+      }
     }
 
     return Array.from(aliases)
@@ -426,10 +461,15 @@ export class GroupModerationSuiteService implements Service {
   }
 
   getMute(groupJid: string, targetJid: string): MutedRecord | undefined {
+    // T2-02: same alias-aware matching as isMuted — previously this only
+    // did an exact + LIKE match on the raw identifier, so a mute stored
+    // under a phone JID was invisible when queried by LID (and vice versa).
+    const aliases = this.resolveAliases(targetJid)
+    const placeholders = aliases.map(() => '?').join(',')
     const normalized = targetJid.split(':')[0]
     const row = this.db
-      .prepare('SELECT group_jid, target_jid, muted_by, expires_at, muted_at FROM group_mutes WHERE group_jid = ? AND (target_jid = ? OR target_jid LIKE ?)')
-      .get(groupJid, targetJid, `${normalized}%`) as {
+      .prepare(`SELECT group_jid, target_jid, muted_by, expires_at, muted_at FROM group_mutes WHERE group_jid = ? AND (target_jid IN (${placeholders}) OR target_jid LIKE ?) LIMIT 1`)
+      .get(groupJid, ...aliases, `${normalized}%`) as {
         group_jid: string
         target_jid: string
         muted_by: string
