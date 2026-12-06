@@ -568,7 +568,7 @@ export class ArcadeService {
     // 3. Werewolf secret DM night action: "<num>" | "kill <num>" | "terawang <num>" | "lindungi <num>" | "skip"
     if (session.gameType === 'werewolf' && session.state.status === 'night') {
       const resolvedPlayerJid = this.resolveSessionPlayerJid(session, params.senderJid);
-      if (/^(?:!?(?:ww|werewolf)s+)?(?:skip|lewat)$/i.test(clean)) {
+      if (/^(?:!?(?:ww|werewolf)\s+)?(?:skip|lewat)$/i.test(clean)) {
         return await this.dispatchAction({
           groupJid: session.groupJid,
           renderPng: false,
@@ -581,7 +581,7 @@ export class ArcadeService {
         });
       }
       const m = clean.match(
-        /^(?:(?:!?(?:ww|werewolf)s+)?(?:kill|bunuh|mangsa|seer|terawang|cek|guard|lindungi|lindung|protect)s+)?#?(d{1,2})$/i,
+        /^(?:(?:!?(?:ww|werewolf)s+)?(?:kill|bunuh|mangsa|seer|terawang|cek|guard|lindungi|lindung|protect)\s+)?#?(\d{1,2})$/i,
       );
       if (m) {
         return await this.dispatchAction({

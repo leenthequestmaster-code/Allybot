@@ -34,6 +34,30 @@ export function isChessMoveOrReply(text: string, quotedText?: string): boolean {
   return isChessNotationOrBoardReply(text, quotedText)
 }
 
+const LEADERBOARD_SUBCOMMANDS: ReadonlySet<string> = new Set([
+  'rank',
+  'leaderboard',
+  'top',
+  'lb',
+  'klasemen',
+])
+
+/**
+ * Resolve the ELO category for leaderboard requests. Supports both
+ * `!leaderboardchess rapid` (args = ['rapid']) and `!catur rank rapid`
+ * (args = ['rank', 'rapid']); unknown/missing values fall back to blitz.
+ */
+export function resolveLeaderboardCategory(args: readonly string[]): EloCategory {
+  const first = args[0]?.toLowerCase()
+  const rawCat = (first !== undefined && LEADERBOARD_SUBCOMMANDS.has(first)
+    ? args[1]
+    : args[0]
+  )?.toLowerCase()
+  if (rawCat === 'rapid' || rawCat === '15m') return 'rapid'
+  if (rawCat === 'bullet' || rawCat === '3m') return 'bullet'
+  return 'blitz'
+}
+
 const OPEN_CHALLENGE_TTL_MS = 5 * 60 * 1000
 
 export interface OpenChallenge {
@@ -460,7 +484,7 @@ export function createChessPlugin(whatsapp: WhatsAppPort, options?: { botDelayMs
             return
           }
 
-          if (sub === 'rank' || sub === 'leaderboard' || sub === 'top') {
+          if (LEADERBOARD_SUBCOMMANDS.has(sub)) {
             await handleLeaderboardRequest(ctx)
             return
           }
@@ -1030,13 +1054,7 @@ export function createChessPlugin(whatsapp: WhatsAppPort, options?: { botDelayMs
 
       const handleLeaderboardRequest = async (ctx: CommandContext): Promise<void> => {
         await ctx.react('🏆')
-        const rawCat = ctx.args[0]?.toLowerCase() ?? ctx.args[1]?.toLowerCase() ?? 'blitz'
-        const category: EloCategory =
-          rawCat === 'rapid' || rawCat === '15m'
-            ? 'rapid'
-            : rawCat === 'bullet' || rawCat === '3m'
-              ? 'bullet'
-              : 'blitz'
+        const category = resolveLeaderboardCategory(ctx.args)
 
         const topList = chess.getLeaderboard(10, category)
         const cardPng = await chess.renderLeaderboardCardPng(topList, category, whatsapp)

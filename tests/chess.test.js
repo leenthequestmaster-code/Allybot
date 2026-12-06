@@ -30,6 +30,7 @@ import {
   formatMoveCaption,
   formatPlayerProfileCaption,
   isChessMoveOrReply,
+  resolveLeaderboardCategory,
 } from '../dist/framework/plugins/chess.js'
 
 const logger = pino({ level: 'silent' })
@@ -546,3 +547,60 @@ test('Feature E: Visual !elochess Profile Card (1000x667 PNG), #Ranking, Weekly 
   }
 })
 
+test('Leaderboard arg parsing: !catur rank <category> & !leaderboardchess <category>', async () => {
+  assert.equal(resolveLeaderboardCategory([]), 'blitz')
+  assert.equal(resolveLeaderboardCategory(['rank']), 'blitz')
+  assert.equal(resolveLeaderboardCategory(['rank', 'rapid']), 'rapid')
+  assert.equal(resolveLeaderboardCategory(['rank', 'bullet']), 'bullet')
+  assert.equal(resolveLeaderboardCategory(['RANK', 'Rapid']), 'rapid')
+  assert.equal(resolveLeaderboardCategory(['top', '3m']), 'bullet')
+  assert.equal(resolveLeaderboardCategory(['lb', '15m']), 'rapid')
+  assert.equal(resolveLeaderboardCategory(['klasemen', 'bullet']), 'bullet')
+  assert.equal(resolveLeaderboardCategory(['rapid']), 'rapid')
+  assert.equal(resolveLeaderboardCategory(['bullet']), 'bullet')
+  assert.equal(resolveLeaderboardCategory(['rank', 'ngawur']), 'blitz')
+
+  const dir = mkdtempSync(join(tmpdir(), 'allybot-chess-lb-'))
+  try {
+    const chess = new ChessService(join(dir, 'allybot-chess.sqlite'), logger)
+    chess.initialize({ logger, config: { commandPrefix: '!', defaultCooldownMs: 0 }, services: null })
+
+    const captions = []
+    const mockWhatsapp = {
+      sendText: async (_jid, text) => {
+        captions.push(text)
+      },
+      sendMedia: async (_jid, media) => {
+        captions.push(media.caption ?? '')
+      },
+      sendPresence: async () => {},
+    }
+    const plugin = createChessPlugin(mockWhatsapp, { botDelayMs: 0 })
+    const container = createTestContext(chess, mockWhatsapp)
+    await plugin.load(container)
+
+    const run = async (commandName, args) => {
+      const cmd = container.commands.get(commandName)
+      assert.ok(cmd, `${commandName} not registered`)
+      await cmd.handler({
+        args,
+        prefix: '!',
+        whatsapp: mockWhatsapp,
+        logger,
+        message: { remoteJid: '120363000077@g.us', senderJid: '6283333333@s.whatsapp.net', pushName: 'Tester' },
+        reply: async (t) => captions.push(t),
+        react: async () => {},
+      })
+      return captions[captions.length - 1]
+    }
+
+    assert.ok((await run('catur', ['rank', 'rapid'])).includes(`Top 10 ${TIME_CONTROLS.rapid.label} Catur`))
+    assert.ok((await run('catur', ['rank', 'bullet'])).includes(`Top 10 ${TIME_CONTROLS.bullet.label} Catur`))
+    assert.ok((await run('leaderboardchess', ['rapid'])).includes(`Top 10 ${TIME_CONTROLS.rapid.label} Catur`))
+    assert.ok((await run('catur', ['rank'])).includes(`Top 10 ${TIME_CONTROLS.blitz.label} Catur`))
+
+    chess.shutdown({ logger, config: { commandPrefix: '!', defaultCooldownMs: 0 }, services: null })
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})

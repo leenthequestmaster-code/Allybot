@@ -296,6 +296,104 @@ describe('Allybot Minigames Suite — Reworked & Casual Turn-Based Verification'
 
       await svc.stop();
     });
+
+    it('supports single-square Dam multi-jump continuation (e.g. g7) in isMinigameMoveOrReply and submitMove', async () => {
+      const svc = new MinigamesService({ dbPath });
+      const chatJid = '120363004@g.us';
+      const p1 = '628111111111@s.whatsapp.net';
+      const p2 = '628222222222@s.whatsapp.net';
+      const bystander = '628999999999@s.whatsapp.net';
+
+      svc.createChallenge({
+        chatJid,
+        gameType: 'checkers',
+        challengerJid: p1,
+        challengerName: 'Budi',
+        opponentJid: p2,
+      });
+      await svc.acceptChallenge({
+        chatJid,
+        accepterJid: p2,
+        accepterName: 'Andi',
+      });
+
+      const session = svc.getActiveSession(chatJid);
+      assert.ok(session);
+      assert.equal(session.state.kind, 'checkers');
+
+      // Setup multi-jump board: P1 c3 -> e5 -> g7, plus extra P2 piece at a7 so match stays active
+      for (let r = 0; r < 8; r++) {
+        for (let c = 0; c < 8; c++) session.state.board[r][c] = 0;
+      }
+      session.state.board[5][2] = 1; // c3
+      session.state.board[4][3] = 2; // d4
+      session.state.board[2][5] = 2; // f6
+      session.state.board[1][0] = 2; // a7
+      session.state.turn = 1;
+      session.state.mustContinueJumpFrom = null;
+
+      const step1 = await svc.submitMove({ chatJid, senderJid: p1, rawMove: 'c3 e5' });
+      assert.equal(step1.ok, true);
+      assert.equal(step1.code, 'MULTI_JUMP_CHAIN');
+      assert.deepEqual(session.state.mustContinueJumpFrom, { row: 3, col: 4 });
+
+      assert.equal(svc.isMinigameMoveOrReply({ chatJid, senderJid: p1, text: 'g7' }), true);
+      assert.equal(svc.isMinigameMoveOrReply({ chatJid, senderJid: bystander, text: 'g7' }), false);
+
+      const step2 = await svc.submitMove({ chatJid, senderJid: p1, rawMove: 'g7' });
+      assert.equal(step2.ok, true);
+      assert.equal(session.state.board[1][6], 1);
+      assert.equal(session.state.board[4][3], 0);
+      assert.equal(session.state.board[2][5], 0);
+      assert.equal(session.state.mustContinueJumpFrom, null);
+      assert.equal(session.state.turn, 2);
+
+      await svc.stop();
+    });
+
+    it('ignores non-participant bystanders in isMinigameMoveOrReply while allowing match participants', async () => {
+      const svc = new MinigamesService({ dbPath });
+      const pvpChatJid = '120363005@g.us';
+      const botChatJid = '120363006@g.us';
+      const p1 = '628111111111@s.whatsapp.net';
+      const p2 = '628222222222@s.whatsapp.net';
+      const bystander = '628999999999@s.whatsapp.net';
+
+      svc.createChallenge({
+        chatJid: pvpChatJid,
+        gameType: 'tictactoe',
+        challengerJid: p1,
+        challengerName: 'Budi',
+        opponentJid: p2,
+      });
+      await svc.acceptChallenge({
+        chatJid: pvpChatJid,
+        accepterJid: p2,
+        accepterName: 'Andi',
+      });
+
+      assert.equal(svc.isMinigameMoveOrReply({ chatJid: pvpChatJid, senderJid: p1, text: '5' }), true);
+      assert.equal(svc.isMinigameMoveOrReply({ chatJid: pvpChatJid, senderJid: p2, text: '5' }), true);
+      assert.equal(
+        svc.isMinigameMoveOrReply({ chatJid: pvpChatJid, senderJid: '628111111111:12@lid', text: '5' }),
+        true,
+      );
+      assert.equal(svc.isMinigameMoveOrReply({ chatJid: pvpChatJid, senderJid: bystander, text: '5' }), false);
+      assert.equal(svc.isMinigameMoveOrReply({ chatJid: pvpChatJid, text: '5' }), false);
+
+      await svc.startBotMatch({
+        chatJid: botChatJid,
+        gameType: 'connect4',
+        playerJid: p1,
+        playerName: 'Budi',
+        difficulty: 1,
+      });
+
+      assert.equal(svc.isMinigameMoveOrReply({ chatJid: botChatJid, senderJid: p1, text: '4' }), true);
+      assert.equal(svc.isMinigameMoveOrReply({ chatJid: botChatJid, senderJid: bystander, text: '4' }), false);
+
+      await svc.stop();
+    });
   });
 
   // ==========================================================================

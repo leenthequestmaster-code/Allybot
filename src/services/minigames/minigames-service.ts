@@ -815,7 +815,7 @@ export class MinigamesService {
 
     // 3. DAM / CHECKERS 8x8
     else {
-      const coords = parseCheckersMoveTokens(params.rawMove);
+      const coords = parseCheckersMoveTokens(params.rawMove, session.state.mustContinueJumpFrom);
       if (coords === null || coords.length < 2) {
         return {
           ok: false,
@@ -1118,6 +1118,12 @@ export class MinigamesService {
     const session = this.sessions.get(params.chatJid);
     if (!session) return false;
 
+    if (!params.senderJid) return false;
+    const isParticipant =
+      isSameUser(params.senderJid, session.p1Jid) ||
+      (!session.isBotMatch && isSameUser(params.senderJid, session.p2Jid));
+    if (!isParticipant) return false;
+
     const trimmed = params.text.trim();
     if (!trimmed) return false;
 
@@ -1127,6 +1133,8 @@ export class MinigamesService {
     if (session.gameType === 'tictactoe') {
       return parseTicTacToeMoveInput(trimmed) !== null;
     }
-    return parseCheckersMoveTokens(trimmed) !== null;
+    const mustContinueJumpFrom =
+      session.state.kind === 'checkers' ? session.state.mustContinueJumpFrom : null;
+    return parseCheckersMoveTokens(trimmed, mustContinueJumpFrom) !== null;
   }
 }
