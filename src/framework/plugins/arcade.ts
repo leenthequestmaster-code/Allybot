@@ -24,6 +24,7 @@ import type {
   WhatsAppPort,
 } from '../contracts.js';
 import type { GatekeeperService } from '../../services/gatekeeper-service.js';
+import { isSameJid } from '../../permissions.js';
 import {
   ArcadeService,
   type ArcadeDispatchOutput,
@@ -449,7 +450,7 @@ export const ARCADE_GAME_GUIDES: Partial<Record<ArcadeGameType, (prefix: string)
     '',
     '*Perintah Lain:*',
     `• \`${p}ww status\` — Lihat fase & daftar pemain hidup`,
-    `• \`${p}ww stop\` — Batalkan sesi aktif`,
+    `• \`${p}ww stop\` — Batalkan sesi aktif (khusus host/admin)`,
   ].join('\n'),
 };
 
@@ -481,6 +482,74 @@ export function createArcadePlugin(
       rawJidByNormalized.set(norm, norm);
     }
     return norm;
+  };
+
+  const canCancelArcadeSession = async (
+    ctx: CommandContext,
+    session: NonNullable<ReturnType<ArcadeService["getActiveSession"]>>,
+    resolvedSenderJid: string,
+    activeWhatsapp: WhatsAppPort,
+  ): Promise<boolean> => {
+    const svc = getSharedService(options);
+    const rawSender = ctx.message.senderJid ?? "";
+    const candidates = Array.from(
+      new Set(
+        [
+          rawSender,
+          resolvedSenderJid,
+          ...(gatekeeperRef && rawSender ? gatekeeperRef.getIdentityAliases(rawSender) : []),
+          ...(gatekeeperRef && resolvedSenderJid ? gatekeeperRef.getIdentityAliases(resolvedSenderJid) : []),
+        ].filter(Boolean),
+      ),
+    );
+
+    if (candidates.length === 0) return false;
+
+    // 1. Host game check
+    if (
+      candidates.some(
+        (c) =>
+          isSameJid(c, session.hostJid) ||
+          svc.resolveSessionPlayerJid(session, c) === session.hostJid,
+      )
+    ) {
+      return true;
+    }
+
+    // 2. Bot owner check
+    const ownerJids = [
+      ctx.config?.botOwnerJid,
+    ].filter((j): j is string => Boolean(j));
+    if (
+      candidates.some(
+        (c) =>
+          gatekeeperRef?.isOwner?.(c) === true ||
+          ownerJids.some((ownerJid) => isSameJid(c, ownerJid)),
+      )
+    ) {
+      return true;
+    }
+
+    // 3. Group admin / superadmin check
+    const chatJid = ctx.message.remoteJid;
+    if (chatJid.endsWith("@g.us") && typeof activeWhatsapp.getGroupMetadata === "function") {
+      try {
+        const metadata = await activeWhatsapp.getGroupMetadata(chatJid);
+        if (metadata.ownerJid && candidates.some((c) => isSameJid(metadata.ownerJid!, c))) {
+          return true;
+        }
+        const matched = metadata.participants?.find((p) =>
+          candidates.some((c) => isSameJid(p.jid, c)),
+        );
+        if (matched && (matched.role === "admin" || matched.role === "superadmin")) {
+          return true;
+        }
+      } catch {
+        return false;
+      }
+    }
+
+    return false;
   };
 
   const resolveDmRecipientJid = (jid: string): string => {
@@ -638,10 +707,17 @@ export function createArcadePlugin(
       return;
     }
 
-    // 2. Cancel active game
+    // 2. Cancel active game (host, group admin, or bot owner only)
     if (sub === 'cancel' || sub === 'batal' || sub === 'stop') {
       if (!session || session.gameType !== gameType) {
         await ctx.reply(`⚠️ Tidak ada game *${gameType}* yang sedang aktif di grup ini.`);
+        return;
+      }
+      const allowed = await canCancelArcadeSession(ctx, session, senderJid, activeWhatsapp);
+      if (!allowed) {
+        await ctx.reply(
+          `🚫 Hanya *host game* atau *admin grup* yang dapat menghentikan sesi *${gameType}* yang sedang berlangsung.`,
+        );
         return;
       }
       const cancelled = await svc.cancelSession(chatJid);

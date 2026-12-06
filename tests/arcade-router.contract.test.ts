@@ -841,3 +841,191 @@ describe('LID x PN matrix across LMS Quiz and Cash & Guns DM routing', () => {
     }
   });
 });
+
+
+describe("Stop / cancel authorization (host, group admin, bot owner)", () => {
+  async function createAuthHarness(opts?: {
+    participants?: Array<{ jid: string; role: "member" | "admin" | "superadmin" }>;
+    groupOwnerJid?: string;
+    botOwnerJid?: string;
+    aliases?: Record<string, string[]>;
+  }) {
+    const dir = mkdtempSync(join(tmpdir(), "allybot-arcade-stop-auth-"));
+    const service = new ArcadeService({ dbPath: join(dir, "arcade.sqlite"), enableAutoTimers: false });
+    const replies: string[] = [];
+
+    const whatsapp = {
+      isConnected: true,
+      onMessage: () => () => undefined,
+      onGroupParticipantUpdate: () => () => undefined,
+      onConnectionState: () => () => undefined,
+      sendText: async (_to: string, text: string) => {
+        replies.push(text);
+      },
+      getGroupMetadata: async () => ({
+        jid: GROUP,
+        subject: "Test Group",
+        ownerJid: opts?.groupOwnerJid,
+        participants: opts?.participants ?? [
+          { jid: JID.host, role: "member" },
+          { jid: JID.p2, role: "member" },
+          { jid: JID.p3, role: "admin" },
+        ],
+      }),
+    } as unknown as WhatsAppPort;
+
+    const commands = new Map<string, CommandDefinition>();
+    const config = {
+      commandPrefix: PREFIX,
+      botOwnerJid: opts?.botOwnerJid,
+    };
+    const logger = { debug() {}, info() {}, warn() {}, error() {} };
+    const gatekeeper = opts?.aliases
+      ? {
+          getIdentityAliases: (jid: string) => opts.aliases?.[jid] ?? [jid],
+          getContextPolicy: () => "full",
+          isOwner: () => false,
+        }
+      : undefined;
+    const services = {
+      has: (name: string) => name === "gatekeeper" && Boolean(gatekeeper),
+      get: (name: string) => (name === "gatekeeper" ? gatekeeper : undefined),
+    };
+
+    const plugin = createArcadePlugin(whatsapp, { service });
+    await plugin.load?.({
+      logger,
+      config,
+      events: { on: () => {}, emit: async () => {} },
+      commands: {
+        register: (def: CommandDefinition) => {
+          commands.set(def.name, def);
+          for (const a of def.aliases ?? []) commands.set(a, def);
+        },
+      },
+      services,
+    } as unknown as PluginContext);
+
+    const runRaw = async (text: string, senderJid: string, pushName = "Player") => {
+      const tokens = text.slice(PREFIX.length).trim().split(/\s+/);
+      const cmdName = tokens[0].toLowerCase();
+      const def = commands.get(cmdName);
+      assert.ok(def, `Command not registered: ${cmdName}`);
+      const before = replies.length;
+      const ctx = {
+        message: {
+          id: `msg-${++nextMessageId}`,
+          remoteJid: GROUP,
+          senderJid,
+          pushName,
+          text,
+          timestamp: Date.now(),
+          isGroup: true,
+        },
+        args: tokens.slice(1),
+        prefix: PREFIX,
+        command: def.name,
+        config,
+        logger,
+        whatsapp,
+        services,
+        reply: async (msg: string) => {
+          replies.push(msg);
+        },
+        react: async () => {},
+      } as unknown as CommandContext;
+      await def.handler(ctx);
+      return replies.slice(before);
+    };
+
+    return {
+      service,
+      runRaw,
+      cleanup: () => {
+        service.shutdown();
+        rmSync(dir, { recursive: true, force: true });
+      },
+    };
+  }
+
+  test("non-host non-admin member cannot stop/cancel/batal Werewolf", async () => {
+    const h = await createAuthHarness();
+    try {
+      await h.runRaw("!ww open", JID.host, "Andi");
+      assert.ok(h.service.getActiveSession(GROUP));
+
+      for (const cmd of ["!ww stop", "!ww cancel", "!ww batal"]) {
+        const out = await h.runRaw(cmd, JID.p2, "Budi");
+        assert.match(out.join("\n"), /Hanya \*host game\* atau \*admin grup\*/i);
+        assert.ok(h.service.getActiveSession(GROUP), `Session should remain active after ${cmd}`);
+      }
+    } finally {
+      h.cleanup();
+    }
+  });
+
+  test("host can stop Werewolf even when sending from @lid alias mapped via gatekeeper", async () => {
+    const hostLid = "999888777666@lid";
+    const h = await createAuthHarness({
+      aliases: {
+        [JID.host]: [JID.host, hostLid],
+        [hostLid]: [hostLid, JID.host],
+      },
+    });
+    try {
+      await h.runRaw("!ww open", JID.host, "Andi");
+      const out = await h.runRaw("!ww stop", hostLid, "Andi");
+      assert.match(out.join("\n"), /telah dibatalkan/i);
+      assert.equal(h.service.getActiveSession(GROUP), undefined);
+    } finally {
+      h.cleanup();
+    }
+  });
+
+  test("group admin (admin/superadmin) can stop Werewolf", async () => {
+    const h = await createAuthHarness({
+      participants: [
+        { jid: JID.host, role: "member" },
+        { jid: JID.p3, role: "admin" },
+        { jid: JID.p4, role: "superadmin" },
+      ],
+    });
+    try {
+      await h.runRaw("!ww open", JID.host, "Andi");
+      const out1 = await h.runRaw("!ww stop", JID.p3, "Citra");
+      assert.match(out1.join("\n"), /telah dibatalkan/i);
+      assert.equal(h.service.getActiveSession(GROUP), undefined);
+
+      await h.runRaw("!ww open", JID.host, "Andi");
+      const out2 = await h.runRaw("!ww cancel", JID.p4, "Dewi");
+      assert.match(out2.join("\n"), /telah dibatalkan/i);
+      assert.equal(h.service.getActiveSession(GROUP), undefined);
+    } finally {
+      h.cleanup();
+    }
+  });
+
+  test("bot owner can stop Werewolf", async () => {
+    const h = await createAuthHarness({ botOwnerJid: JID.p5 });
+    try {
+      await h.runRaw("!ww open", JID.host, "Andi");
+      const out = await h.runRaw("!ww stop", JID.p5, "Owner");
+      assert.match(out.join("\n"), /telah dibatalkan/i);
+      assert.equal(h.service.getActiveSession(GROUP), undefined);
+    } finally {
+      h.cleanup();
+    }
+  });
+
+  test("non-host non-admin member also cannot stop Uno", async () => {
+    const h = await createAuthHarness();
+    try {
+      await h.runRaw("!uno open", JID.host, "Andi");
+      const out = await h.runRaw("!uno stop", JID.p2, "Budi");
+      assert.match(out.join("\n"), /Hanya \*host game\* atau \*admin grup\*/i);
+      assert.ok(h.service.getActiveSession(GROUP));
+    } finally {
+      h.cleanup();
+    }
+  });
+});
