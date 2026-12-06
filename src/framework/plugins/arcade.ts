@@ -3,15 +3,12 @@
  * @description Official Allybot Plugin for the 7-Minigame Arcade Suite.
  * Commands registered:
  *   - !wordle (aliases: !katla)
- *   - !tarot (aliases: !arcana)
- *   - !bom (aliases: !hotpotato)
  *   - !lms (aliases: !kuislms)
  *   - !blackjack (aliases: !bj, !21)
  *   - !uno (aliases: !kartuuno)
  *   - !cashguns (aliases: !cng)
- *   - !ulartangga (aliases: !ut, !snakes)
  *   - !ludo (aliases: !ludoking)
- *   - !monopoli (aliases: !monopoly)
+ *   - !werewolf (aliases: !ww)
  *   - !arcade (aliases: !arcadelb, !arcadestats)
  *
  * Hooks `message.received` for ambient gameplay moves and secret DM answers/aiming.
@@ -39,9 +36,6 @@ import type {
   CashGunsAction,
   LmsQuizAction,
   LudoAction,
-  SnakesAndLaddersAction,
-  SpeedMonopolyAction,
-  TarotAction,
   UnoAction,
   UnoColor,
   WerewolfAction,
@@ -212,30 +206,6 @@ const WEREWOLF_SUB_ACTIONS: ReadonlyMap<string, WerewolfAction['type']> = new Ma
   ['sidang', 'OPEN_VOTE'],
 ]);
 
-const TAROT_SUB_ACTIONS: ReadonlyMap<string, TarotAction['type']> = new Map([
-  ['draw', 'DRAW'],
-  ['tarik', 'TARIK'],
-  ['read', 'READ'],
-  ['baca', 'READ'],
-]);
-
-const LADDER_SUB_ACTIONS: ReadonlyMap<string, SnakesAndLaddersAction['type']> = new Map([
-  ['roll', 'ROLL'],
-  ['kocok', 'ROLL'],
-  ['lempar', 'ROLL'],
-]);
-
-const MONOPOLY_SUB_ACTIONS: ReadonlyMap<string, SpeedMonopolyAction['type']> = new Map([
-  ['roll', 'ROLL'],
-  ['kocok', 'ROLL'],
-  ['lempar', 'ROLL'],
-  ['buy', 'BUY'],
-  ['beli', 'BUY'],
-  ['skip', 'SKIP_BUY'],
-  ['lewat', 'SKIP_BUY'],
-  ['upgrade', 'UPGRADE'],
-]);
-
 function actionOf(action: BaseGameAction): ArcadeActionResolution {
   return { kind: 'action', action };
 }
@@ -362,28 +332,13 @@ export function resolveArcadeAction(
       return resolveSimpleAction(LMS_SUB_ACTIONS, args, actor, true);
     case 'werewolf':
       return resolveSimpleAction(WEREWOLF_SUB_ACTIONS, args, actor);
-    case 'tarot':
-      return resolveSimpleAction(TAROT_SUB_ACTIONS, args, actor);
-    case 'ular_tangga':
-      return resolveSimpleAction(LADDER_SUB_ACTIONS, args, actor);
-    case 'speed_monopoly':
-      return resolveSimpleAction(MONOPOLY_SUB_ACTIONS, args, actor);
-    case 'hot_potato':
-      return { kind: 'unknown' };
   }
 }
 
 /** Per-game customConfig applied when the plugin opens a session from a chat command. */
 function buildStartConfig(
   gameType: ArcadeGameType,
-  sub: string,
-  args: readonly string[],
 ): Record<string, unknown> | undefined {
-  if (gameType === 'tarot') {
-    const count = sub === '3' || sub === 'three' ? 3 : 1;
-    const question = args.slice(1).join(' ').trim();
-    return { count, question: question || undefined };
-  }
   // Blackjack opens a lobby; hands are only dealt on `!bj deal` (START).
   if (gameType === 'blackjack') {
     return { autoStart: false };
@@ -798,7 +753,6 @@ export function createArcadePlugin(
       sub === 'deal' ||
       sub === 'main' ||
       sub === 'create' ||
-      (gameType === 'tarot' && (sub === '1' || sub === '3' || sub === 'single' || sub === 'three' || sub === 'tarik' || sub === 'draw')) ||
       (gameType === 'wordle' && /^[a-z]{5}$/i.test(sub));
 
     if (!session) {
@@ -813,8 +767,8 @@ export function createArcadePlugin(
       // Pure arcade: zero wager
       const wagerAmount = 0;
 
-      // Per-game start config (Tarot spread count, Blackjack lobby-first)
-      const customConfig = buildStartConfig(gameType, sub, ctx.args);
+      // Per-game start config (Blackjack lobby-first)
+      const customConfig = buildStartConfig(gameType);
 
       await ctx.react('🎮');
       const out = await svc.startGame({
@@ -1091,22 +1045,6 @@ export function createArcadePlugin(
         const senderJid = message.senderJid ? normalizeWhatsAppUserJid(message.senderJid) : message.remoteJid;
         const senderName = message.pushName || 'Player';
 
-        // Hot Potato `.pass @target`
-        if (session.gameType === 'hot_potato' && /^\.pass\b/i.test(rawText)) {
-          const targetRaw = message.mentionedJids?.[0];
-          if (!targetRaw) return;
-          const out = await svc.dispatchAction({
-            groupJid: message.remoteJid,
-            action: {
-              type: 'PASS',
-              playerJid: senderJid,
-              payload: { targetJid: targetRaw, playerName: senderName },
-            },
-          });
-          await dispatchOutput(null, out, activeWhatsapp, message.remoteJid);
-          return;
-        }
-
         // Wordle 5-letter guess
         if (session.gameType === 'wordle' && /^[A-Za-z]{5}$/.test(rawText)) {
           const out = await svc.dispatchAction({
@@ -1176,21 +1114,15 @@ export function createArcadePlugin(
           }
         }
 
-        // Board games roll / buy / skip
+        // Ludo ambient roll
         if (
-          (session.gameType === 'ular_tangga' ||
-            session.gameType === 'ludo' ||
-            session.gameType === 'speed_monopoly') &&
-          /^(roll|kocok|lempar|buy|beli|skip|lewat)$/i.test(rawText)
+          session.gameType === 'ludo' &&
+          /^(roll|kocok|lempar)$/i.test(rawText)
         ) {
-          let actionType = 'ROLL';
-          if (/^(buy|beli)$/i.test(rawText)) actionType = 'BUY';
-          if (/^(skip|lewat)$/i.test(rawText)) actionType = 'SKIP_BUY';
-
           const out = await svc.dispatchAction({
             groupJid: message.remoteJid,
             action: {
-              type: actionType,
+              type: 'ROLL',
               playerJid: senderJid,
               payload: { playerName: senderName },
             },

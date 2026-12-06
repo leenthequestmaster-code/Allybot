@@ -2288,6 +2288,15 @@ export class ChessService implements Service {
     if (!matchCols.has('time_control')) {
       db.exec(`ALTER TABLE chess_match_history ADD COLUMN time_control TEXT NOT NULL DEFAULT 'blitz'`)
     }
+
+    db.exec(`
+      CREATE INDEX IF NOT EXISTS idx_chess_match_history_white_jid ON chess_match_history (white_jid);
+      CREATE INDEX IF NOT EXISTS idx_chess_match_history_black_jid ON chess_match_history (black_jid);
+      CREATE INDEX IF NOT EXISTS idx_chess_match_history_created_at ON chess_match_history (created_at DESC);
+      CREATE INDEX IF NOT EXISTS idx_chess_elo_ratings_blitz_elo ON chess_elo_ratings (blitz_elo DESC);
+      CREATE INDEX IF NOT EXISTS idx_chess_elo_ratings_rapid_elo ON chess_elo_ratings (rapid_elo DESC);
+      CREATE INDEX IF NOT EXISTS idx_chess_elo_ratings_bullet_elo ON chess_elo_ratings (bullet_elo DESC);
+    `)
   }
 
   // --------------------------------------------------------------------------
@@ -2509,24 +2518,31 @@ export class ChessService implements Service {
   }
 
   /**
-   * Computes the 1-based global ranking (#1, #2, ...) for the user based on their highest category ELO.
+   * Computes the 1-based global PvP ranking (#1, #2, ...) for the user based on their highest PvP category ELO
+   * (Blitz, Rapid, Bullet, and migrated legacy ELO — intentionally excluding Puzzle ELO).
    */
   getPlayerRank(userJid: string): number {
     this.getPlayerElo(userJid)
     const allRows = this.database()
-      .prepare(`SELECT * FROM chess_elo_ratings ORDER BY blitz_elo DESC LIMIT ?`)
+      .prepare(
+        `SELECT * FROM chess_elo_ratings ORDER BY MAX(blitz_elo, rapid_elo, bullet_elo) DESC LIMIT ?`,
+      )
       .all(10000) as Record<string, unknown>[]
 
     if (!allRows || allRows.length === 0) return 1
 
-    const topScore = (r: Record<string, unknown>) =>
-      Math.max(
+    const topScore = (r: Record<string, unknown>) => {
+      const legacyElo =
+        Number(r.games_played ?? 0) === 0 && Number(r.elo ?? BASE_INITIAL_ELO) === 1200
+          ? BASE_INITIAL_ELO
+          : Number(r.elo ?? BASE_INITIAL_ELO)
+      return Math.max(
         Number(r.blitz_elo ?? BASE_INITIAL_ELO),
         Number(r.rapid_elo ?? BASE_INITIAL_ELO),
         Number(r.bullet_elo ?? BASE_INITIAL_ELO),
-        Number(r.puzzle_elo ?? BASE_INITIAL_ELO),
-        Number(r.elo ?? BASE_INITIAL_ELO),
+        legacyElo,
       )
+    }
 
     const sorted = [...allRows].sort((a, b) => {
       const diff = topScore(b) - topScore(a)

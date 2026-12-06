@@ -3,6 +3,7 @@ import { mkdtempSync, readdirSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
+import Database from 'better-sqlite3'
 import pino from 'pino'
 import {
   AsyncSemaphore,
@@ -998,6 +999,92 @@ test('W3: solvePuzzle without active session uses neutral or dynamic prefix', as
     assert.ok(!replies[0].includes('!catur'))
 
     chess.shutdown({ logger, config: { commandPrefix: '.', defaultCooldownMs: 0 }, services: null })
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('W4: getPlayerRank excludes puzzle_elo from PvP global ranking & SQLite secondary indexes exist', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'allybot-chess-w4-'))
+  try {
+    const dbPath = join(dir, 'allybot-chess.sqlite')
+    const chess = new ChessService(dbPath, logger)
+    chess.initialize({ logger, config: { commandPrefix: '!', defaultCooldownMs: 0 }, services: null })
+
+    const pPuzzleOnly = '628111111111@s.whatsapp.net'
+    const pBlitzWinner = '628222222222@s.whatsapp.net'
+    const pRapidChamp = '628333333333@s.whatsapp.net'
+
+    // 1. pPuzzleOnly solves multiple puzzles -> high puzzle_elo, PvP stays at 400
+    for (const pz of TACTICAL_PUZZLES.slice(0, 3)) {
+      chess.startPuzzle('120363000600@g.us', pPuzzleOnly, 'PuzzleGrinder', pz.id)
+      const solved = chess.solvePuzzle('120363000600@g.us', pPuzzleOnly, 'PuzzleGrinder', pz.solutionSan)
+      assert.ok(!('error' in solved) && solved.solved)
+    }
+    const puzzleProfile = chess.getPlayerElo(pPuzzleOnly, 'PuzzleGrinder')
+    assert.ok(puzzleProfile.puzzle.elo > 450, `Expected puzzle_elo > 450, got ${puzzleProfile.puzzle.elo}`)
+    assert.equal(puzzleProfile.blitz.elo, 400)
+
+    // 2. pBlitzWinner wins one Blitz match against pPuzzleOnly -> blitz_elo = 432
+    const blitzChat = '120363000601@g.us'
+    chess.createGame({
+      chatJid: blitzChat,
+      whiteJid: pBlitzWinner,
+      whiteName: 'BlitzWinner',
+      blackJid: pPuzzleOnly,
+      blackName: 'PuzzleGrinder',
+      timeControl: 'blitz',
+    })
+    playFourOpeningPlies(chess, blitzChat)
+    const blitzRes = chess.resignGame(blitzChat, 'b')
+    assert.ok(blitzRes && blitzRes.eloResult.applied)
+    assert.equal(blitzRes.eloResult.whiteAfter, 432)
+
+    // pBlitzWinner (432 Blitz) must rank #1, NOT pPuzzleOnly (higher puzzle_elo, 400 PvP)
+    assert.equal(chess.getPlayerRank(pBlitzWinner), 1)
+    assert.equal(chess.getPlayerRank(pPuzzleOnly), 2)
+
+    // 3. pRapidChamp wins two Rapid matches -> rapid_elo > 432 -> ranks #1 globally across PvP categories
+    for (const chatId of ['120363000602@g.us', '120363000603@g.us']) {
+      chess.createGame({
+        chatJid: chatId,
+        whiteJid: pRapidChamp,
+        whiteName: 'RapidChamp',
+        blackJid: pPuzzleOnly,
+        blackName: 'PuzzleGrinder',
+        timeControl: 'rapid',
+      })
+      playFourOpeningPlies(chess, chatId)
+      const res = chess.resignGame(chatId, 'b')
+      assert.ok(res && res.eloResult.applied)
+    }
+    assert.ok(chess.getPlayerElo(pRapidChamp, 'RapidChamp').rapid.elo > 432)
+    assert.equal(chess.getPlayerRank(pRapidChamp), 1)
+    assert.equal(chess.getPlayerRank(pBlitzWinner), 2)
+    assert.equal(chess.getPlayerRank(pPuzzleOnly), 3)
+
+    // 4. Verify all 6 secondary SQLite indexes were created
+    const inspectDb = new Database(dbPath, { readonly: true })
+    try {
+      const indexRows = inspectDb
+        .prepare(`SELECT name, tbl_name FROM sqlite_master WHERE type = 'index'`)
+        .all()
+      const indexNames = new Set(indexRows.map((r) => r.name))
+      for (const expectedIdx of [
+        'idx_chess_match_history_white_jid',
+        'idx_chess_match_history_black_jid',
+        'idx_chess_match_history_created_at',
+        'idx_chess_elo_ratings_blitz_elo',
+        'idx_chess_elo_ratings_rapid_elo',
+        'idx_chess_elo_ratings_bullet_elo',
+      ]) {
+        assert.ok(indexNames.has(expectedIdx), `Missing SQLite index: ${expectedIdx}`)
+      }
+    } finally {
+      inspectDb.close()
+    }
+
+    chess.shutdown({ logger, config: { commandPrefix: '!', defaultCooldownMs: 0 }, services: null })
   } finally {
     rmSync(dir, { recursive: true, force: true })
   }

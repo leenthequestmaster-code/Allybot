@@ -1,6 +1,6 @@
 // ============================================================================
-// ALLYBOT 10-MINIGAME ARCADE SERVICE (SESSION MANAGER, DM ROUTER, TIMERS & DB)
-// Coordinates Pure TypeScript GameEngines with SQLite 3, Timers, Vela Escrow & Satori PNGs
+// ALLYBOT 7-MINIGAME ARCADE SERVICE (SESSION MANAGER, DM ROUTER, TIMERS & DB)
+// Coordinates Pure TypeScript GameEngines with SQLite 3, Timers & PNG Rendering
 // ============================================================================
 
 import path from 'node:path';
@@ -16,7 +16,6 @@ import {
   createArcadeEngineRegistry,
 } from './arcade-engines.js';
 import { renderArcadeGameStatePng } from './arcade-renderer.js';
-import { VelaEscrowManager } from '../games/core/vela-escrow.js';
 import type { WhatsAppPort } from '../../framework/contracts.js';
 
 export interface ActiveArcadeSession {
@@ -71,7 +70,6 @@ export class ArcadeService {
   private db: DatabaseInstance | null = null;
   private readonly dbPath: string;
   private readonly enableAutoTimers: boolean;
-  private readonly escrowManager?: VelaEscrowManager;
   public whatsapp?: WhatsAppPort;
   private onTimeoutBroadcast?: (
     groupJid: string,
@@ -82,13 +80,11 @@ export class ArcadeService {
   constructor(options?: {
     dbPath?: string;
     enableAutoTimers?: boolean;
-    escrowManager?: VelaEscrowManager;
     whatsapp?: WhatsAppPort;
     onTimeoutBroadcast?: (groupJid: string, output: ArcadeDispatchOutput) => Promise<void>;
   }) {
     this.dbPath = options?.dbPath ?? path.join(process.cwd(), 'data', 'allybot-arcade.sqlite');
     this.enableAutoTimers = options?.enableAutoTimers ?? false;
-    this.escrowManager = options?.escrowManager;
     this.whatsapp = options?.whatsapp;
     this.onTimeoutBroadcast = options?.onTimeoutBroadcast;
   }
@@ -250,13 +246,9 @@ export class ArcadeService {
 
     const engine = this.engines[session.gameType];
     const timeoutMs =
-      session.gameType === 'hot_potato' &&
-      session.state?.status === 'playing' &&
-      typeof session.state?.fuseDurationMs === 'number'
-        ? session.state.fuseDurationMs
-        : typeof session.state?.phaseTimeoutMs === 'number' && session.state.phaseTimeoutMs > 0
-          ? session.state.phaseTimeoutMs
-          : engine.defaultTurnTimeoutMs;
+      typeof session.state?.phaseTimeoutMs === 'number' && session.state.phaseTimeoutMs > 0
+        ? session.state.phaseTimeoutMs
+        : engine.defaultTurnTimeoutMs;
 
     session.timer = setTimeout(async () => {
       const out = await this.triggerTurnTimeout(session.groupJid);
@@ -270,20 +262,6 @@ export class ArcadeService {
     const db = this.ensureDb();
     const now = Date.now();
     const s = session.state;
-    const engine = this.engines[session.gameType];
-
-    // Settle Vela escrow payout if active
-    if (this.escrowManager && winnerJids.length > 0) {
-      try {
-        await this.escrowManager.settlePayout({
-          gameId: session.gameId,
-          winnerJids,
-          gameLabel: engine.displayName,
-        });
-      } catch {
-        // Log & proceed
-      }
-    }
 
     const participantList: GamePlayer[] = [];
     if (Array.isArray(s?.players)) {
@@ -371,30 +349,6 @@ export class ArcadeService {
     const engine = this.engines[params.gameType];
     const gameId = `${params.gameType.toUpperCase()}-${Date.now().toString(36).toUpperCase()}`;
 
-    // Hold wager if Vela Escrow is active
-    if (this.escrowManager && params.wagerAmount && params.wagerAmount > 0) {
-      try {
-        await this.escrowManager.holdWager({
-          gameId,
-          groupJid: params.groupJid,
-          playerJid: hostJid,
-          amount: params.wagerAmount,
-          gameLabel: engine.displayName,
-        });
-      } catch (err: any) {
-        return {
-          handled: true,
-          groupJid: params.groupJid,
-          gameType: params.gameType,
-          result: {
-            success: false,
-            error: err.message || 'Gagal mengunci taruhan Vela.',
-            state: null,
-          },
-        };
-      }
-    }
-
     const initialState = engine.createInitialState({
       gameId,
       groupJid: params.groupJid,
@@ -421,8 +375,7 @@ export class ArcadeService {
       timer: null,
     };
 
-    const isImmediateComplete =
-      initialState.status === 'completed' || initialState.status === 'finished';
+    const isImmediateComplete = initialState.status === 'finished';
 
     if (!isImmediateComplete) {
       this.sessions.set(params.groupJid, session);
@@ -475,35 +428,6 @@ export class ArcadeService {
       ...params.action,
       playerJid: resolvedPlayerJid,
     };
-
-    // Hold wager if action is JOIN and wagerAmount > 0
-    if (
-      normalizedAction.type === 'JOIN' &&
-      this.escrowManager &&
-      session.state?.wagerAmount &&
-      session.state.wagerAmount > 0
-    ) {
-      try {
-        await this.escrowManager.holdWager({
-          gameId: session.gameId,
-          groupJid: params.groupJid,
-          playerJid: normalizedAction.playerJid,
-          amount: session.state.wagerAmount,
-          gameLabel: engine.displayName,
-        });
-      } catch (err: any) {
-        return {
-          handled: true,
-          groupJid: params.groupJid,
-          gameType: session.gameType,
-          result: {
-            success: false,
-            error: err.message || 'Gagal mengunci taruhan Vela pemain.',
-            state: session.state,
-          },
-        };
-      }
-    }
 
     const res = engine.processAction(session.state, normalizedAction as any);
     session.state = res.state;
@@ -668,21 +592,12 @@ export class ArcadeService {
     };
   }
 
-  public async cancelSession(groupJid: string, reason = 'Permainan dibatalkan'): Promise<boolean> {
+  public async cancelSession(groupJid: string): Promise<boolean> {
     const session = this.sessions.get(groupJid);
     if (!session) return false;
     this.clearSessionTimer(session);
     this.sessions.delete(groupJid);
     this.clearSessionPlayerIndex(groupJid);
-
-    // Refund wagers if active
-    if (this.escrowManager) {
-      try {
-        await this.escrowManager.refundAll(session.gameId, reason);
-      } catch {
-        // ignore
-      }
-    }
 
     return true;
   }
