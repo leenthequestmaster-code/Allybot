@@ -37,6 +37,8 @@ function serviceWithSql(queue) {
 }
 
 const GROUP = '120363400445337843@g.us'
+const OWNER_A = '6280000001678@s.whatsapp.net'
+const OWNER_B = '6280000008899@s.whatsapp.net'
 
 test('wibDateStartMs: tanggal valid -> awal hari WIB; tidak valid -> null', () => {
   assert.equal(wibDateStartMs('2026-11-30'), Date.UTC(2026, 10, 30) - 7 * 3_600_000)
@@ -154,16 +156,16 @@ test('queryDatabase group_members rows: hanya digit akhir, tanpa JID', async () 
   assert.doesNotMatch(JSON.stringify(res.rows), /@s\.whatsapp\.net|\d{5,}/)
 })
 
-test('queryDatabase user_memory_slots: tanpa sender/slotKey -> error', async () => {
+test('queryDatabase user_memory_slots: tanpa ownerJid -> error, tanpa query (T5-01)', async () => {
   const svc = serviceWithSql([])
-  const res = await svc.queryDatabase({ table: 'user_memory_slots' }, GROUP)
+  const res = await svc.queryDatabase({ table: 'user_memory_slots', where: { slotKey: 'nickname' } }, GROUP)
   assert.equal(res.ok, false)
-  assert.match(res.error, /butuh where\.sender.*atau where\.slotKey/)
+  assert.match(res.error, /hanya bisa dibaca untuk diri sendiri/)
   assert.equal(svc.sql.calls.length, 0)
 })
 
-test('queryDatabase user_memory_slots: sender digit -> hash -> slot', async () => {
-  const jid = '6280000001678@s.whatsapp.net'
+test('queryDatabase user_memory_slots: sender digit diri sendiri -> hash -> slot', async () => {
+  const jid = OWNER_A
   const expectedKey = hashMemoryKey(jid)
   const svc = serviceWithSql([
     [{ sender_jid: jid }],
@@ -173,6 +175,7 @@ test('queryDatabase user_memory_slots: sender digit -> hash -> slot', async () =
   const res = await svc.queryDatabase(
     { table: 'user_memory_slots', where: { sender: '1678' } },
     GROUP,
+    OWNER_A,
   )
   assert.equal(res.ok, true)
   assert.equal(res.totalCount, 1)
@@ -189,10 +192,104 @@ test('queryDatabase user_memory_slots: sender tidak ketemu -> 0 hasil, bukan err
   const res = await svc.queryDatabase(
     { table: 'user_memory_slots', where: { sender: '9999' } },
     GROUP,
+    OWNER_A,
   )
   assert.equal(res.ok, true)
   assert.equal(res.totalCount, 0)
   assert.equal(res.filtersApplied.senderUnresolved, '9999')
+})
+
+test('queryDatabase user_memory_slots: slotKey saja -> hanya slot sendiri (T5-01)', async () => {
+  const svc = serviceWithSql([
+    [{ total: 1 }],
+    [{ slot_key: 'nickname', slot_value: 'Rei', slot_category: 'rp_character', source: 'user' }],
+  ])
+  const res = await svc.queryDatabase(
+    { table: 'user_memory_slots', where: { slotKey: 'nickname' } },
+    GROUP,
+    OWNER_A,
+  )
+  assert.equal(res.ok, true)
+  assert.equal(res.totalCount, 1)
+  assert.equal(res.rows[0].slotKey, 'nickname')
+  assert.equal(res.rows[0].slotValue, 'Rei')
+  assert.equal(res.rows[0].digits, '1678')
+  // Klausa sender terikat ke hash peminta — bukan NULL (yang cocok semua user).
+  const slotCall = svc.sql.calls.find((c) => c.text.includes('slot_key'))
+  assert.ok(slotCall.values.includes(hashMemoryKey(OWNER_A)))
+  assert.equal(svc.sql.calls.length, 2)
+})
+
+test('queryDatabase user_memory_slots: slotKey saja dari DM -> hanya slot sendiri (T5-01)', async () => {
+  const svc = serviceWithSql([
+    [{ total: 1 }],
+    [{ slot_key: 'nickname', slot_value: 'Rei', slot_category: 'rp_character', source: 'user' }],
+  ])
+  // Di DM, groupJid = remoteJid = JID peminta sendiri (bukan grup).
+  const res = await svc.queryDatabase(
+    { table: 'user_memory_slots', where: { slotKey: 'nickname' } },
+    OWNER_A,
+    OWNER_A,
+  )
+  assert.equal(res.ok, true)
+  assert.equal(res.totalCount, 1)
+  const slotCall = svc.sql.calls.find((c) => c.text.includes('slot_key'))
+  assert.ok(slotCall.values.includes(hashMemoryKey(OWNER_A)))
+})
+
+test('queryDatabase user_memory_slots: where.sender orang lain -> ditolak, tanpa query slot (T5-01)', async () => {
+  const svc = serviceWithSql([[{ sender_jid: OWNER_B }]])
+  const res = await svc.queryDatabase(
+    { table: 'user_memory_slots', where: { sender: '8899', slotKey: 'nickname' } },
+    GROUP,
+    OWNER_A,
+  )
+  assert.equal(res.ok, false)
+  assert.match(res.error, /hanya bisa dibaca untuk diri sendiri/)
+  // Hanya lookup direktori yang jalan; query slot tidak pernah dieksekusi.
+  assert.equal(svc.sql.calls.length, 1)
+})
+
+test('queryDatabase user_memory_slots: where.sender diri sendiri -> jalan', async () => {
+  const svc = serviceWithSql([
+    [{ sender_jid: OWNER_A }],
+    [{ total: 1 }],
+    [{ slot_key: 'nickname', slot_value: 'Rei', slot_category: 'rp_character', source: 'user' }],
+  ])
+  const res = await svc.queryDatabase(
+    { table: 'user_memory_slots', where: { sender: '1678', slotKey: 'nickname' } },
+    GROUP,
+    OWNER_A,
+  )
+  assert.equal(res.ok, true)
+  assert.equal(res.totalCount, 1)
+  assert.equal(res.rows[0].slotValue, 'Rei')
+})
+
+test('queryDatabase user_memory_slots: where.sender di DM -> ditolak (T5-01)', async () => {
+  const svc = serviceWithSql([])
+  const res = await svc.queryDatabase(
+    { table: 'user_memory_slots', where: { sender: '8899', slotKey: 'nickname' } },
+    OWNER_A,
+    OWNER_A,
+  )
+  assert.equal(res.ok, false)
+  assert.match(res.error, /tidak bisa diverifikasi/)
+  assert.equal(svc.sql.calls.length, 0)
+})
+
+test('queryDatabase user_memory_slots: tanpa filter -> semua slot sendiri', async () => {
+  const svc = serviceWithSql([
+    [{ total: 2 }],
+    [
+      { slot_key: 'city', slot_value: 'Jakarta', slot_category: 'ooc', source: 'user' },
+      { slot_key: 'nickname', slot_value: 'Rei', slot_category: 'rp_character', source: 'user' },
+    ],
+  ])
+  const res = await svc.queryDatabase({ table: 'user_memory_slots' }, GROUP, OWNER_A)
+  assert.equal(res.ok, true)
+  assert.equal(res.totalCount, 2)
+  assert.equal(res.rows.length, 2)
 })
 
 test('queryDatabase: tanggal tidak valid / groupBy salah / tanpa grup -> error', async () => {

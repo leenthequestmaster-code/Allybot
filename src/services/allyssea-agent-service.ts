@@ -1636,7 +1636,7 @@ export function buildAgentToolRulesBlock(): string {
     '- Rencana per turn: di langkah pertamamu, tulis rencana 1 baris diawali `RENCANA:` (maks ~200 karakter, mis. `RENCANA: total per jam → contoh pesan → jawab`), lalu panggil tool pertama sesuai rencana. Rencana itu dibawa sebagai instruksi langkah berikut dan dibuang setelah turn — JANGAN tampilkan di jawaban akhir.',
     '- Resep komposisi (D1=`search_cross_group_archive`, D2=`archive_aggregate`, D3=`list_directory`, D4=`lookup_person`, D5=`who_mentioned` — ikuti pola ini, jangan improvisasi tool):\n' +
       AGENT_TOOL_RECIPES.map((r, i) => `  ${i + 1}. ${r}`).join('\n'),
-    '- Tanya database langsung pakai `query_database` (read-only, BUKAN SQL): tabel `staff` (primaryName, aliases, roles, digits) | `group_members` (senderName, digits, isMember, lastSeenWib) | arsip `public_group_chat_archive` / `pillar_group_chat_archive` / `group_chat_archive` (timeWib, senderName, digits, text hanya bila includeText=true) | `user_memory_slots` (slotKey, slotValue). Filter `where`: groupName (dari list_directory), sender (nama/alias/digit), pushName, dateFrom/dateTo `YYYY-MM-DD` WIB, keyword, role, slotKey, isMember. Agregasi: `agg: "count"` atau `agg: "group_by"` + `groupBy` sender/hour/day/role. Limit maks 150, `includeText` default false. Hasil selalu membawa amplop — KUTIP `totalCount` dari amplop, jangan hitung sendiri; JID/nomor lengkap tidak pernah muncul, hanya 4 digit akhir.',
+    '- Tanya database langsung pakai `query_database` (read-only, BUKAN SQL): tabel `staff` (primaryName, aliases, roles, digits) | `group_members` (senderName, digits, isMember, lastSeenWib) | arsip `public_group_chat_archive` / `pillar_group_chat_archive` / `group_chat_archive` (timeWib, senderName, digits, text hanya bila includeText=true) | `user_memory_slots` (slotKey, slotValue — HANYA milik pengirim sendiri; where.sender bila diisi harus merujuk diri sendiri). Filter `where`: groupName (dari list_directory), sender (nama/alias/digit), pushName, dateFrom/dateTo `YYYY-MM-DD` WIB, keyword, role, slotKey, isMember. Agregasi: `agg: "count"` atau `agg: "group_by"` + `groupBy` sender/hour/day/role. Limit maks 150, `includeText` default false. Hasil selalu membawa amplop — KUTIP `totalCount` dari amplop, jangan hitung sendiri; JID/nomor lengkap tidak pernah muncul, hanya 4 digit akhir.',
     '- Panggil member dengan nama utama; alias boleh disebut sebagai alias; Papa/Mama/mom bukan nama.',
     '- Bila 2 hasil tool berturut-turut kosong (tidak ditemukan / 0 hasil), BERHENTI memanggil tool dan jawab dari bukti yang ada — sebutkan yang sudah dicek dan simpulkan "tidak bisa dipastikan" bila bukti tidak cukup.',
     '- Rekap grup INI: panggil `read_group_history` (jendela waktu: default 1 jam terakhir, `hours` hingga 24) lalu rangkum dari transkrip itu; JANGAN panggil `search_cross_group_archive` untuk grup tempat kamu berada. Ingat: 50 pesan terakhir grup ini sudah ada di konteksmu; bila rapat baru saja selesai, rangkum langsung dari situ. Bila user menyebut tanggal/periode (mis. "tanggal 30", "kemarin", "30 Nov"), isi `date` dengan tanggal itu (dan `endDate` bila rentang beberapa hari) — JANGAN memanggil tanpa `date` lalu merangkum pesan terbaru sebagai tanggal yang diminta.',
@@ -2846,7 +2846,7 @@ export class AllysseaAgentService implements Service {
       }),
 
       query_database: tool({
-        description: 'Tanya database Allybot langsung dengan spesifikasi terstruktur (read-only, BUKAN SQL mentah). Tabel: `staff` (direktori: primaryName, aliases, roles, digits), `group_members` (member grup ini / grup lain via groupName), arsip `public_group_chat_archive` / `pillar_group_chat_archive` / `group_chat_archive` (pesan lama), `user_memory_slots` (slot nickname/nametag). Dipakai untuk pertanyaan hitungan ("berapa jumlah staff/CST?", "siapa paling aktif?", "berapa pesan tanggal X?"), daftar ("siapa saja member Guide?"), dan identitas pengirim ("pesan itu dikirim siapa?"). Hasil selalu membawa amplop (totalCount, from/to, partial) — KUTIP total dari amplop, jangan hitung sendiri. Tanggal pakai YYYY-MM-DD (WIB) — jangan hitung epoch sendiri. `includeText` default false (agregasi tanpa isi pesan). JID/nomor lengkap tidak pernah muncul — hanya 4 digit akhir.',
+        description: 'Tanya database Allybot langsung dengan spesifikasi terstruktur (read-only, BUKAN SQL mentah). Tabel: `staff` (direktori: primaryName, aliases, roles, digits), `group_members` (member grup ini / grup lain via groupName), arsip `public_group_chat_archive` / `pillar_group_chat_archive` / `group_chat_archive` (pesan lama), `user_memory_slots` (slot milik PENGIRIM SENDIRI saja — nickname/nametag; slot orang lain tidak bisa dibaca). Dipakai untuk pertanyaan hitungan ("berapa jumlah staff/CST?", "siapa paling aktif?", "berapa pesan tanggal X?"), daftar ("siapa saja member Guide?"), dan identitas pengirim ("pesan itu dikirim siapa?"). Hasil selalu membawa amplop (totalCount, from/to, partial) — KUTIP total dari amplop, jangan hitung sendiri. Tanggal pakai YYYY-MM-DD (WIB) — jangan hitung epoch sendiri. `includeText` default false (agregasi tanpa isi pesan). JID/nomor lengkap tidak pernah muncul — hanya 4 digit akhir.',
         inputSchema: z.object({
           table: z.enum(['public_group_chat_archive', 'pillar_group_chat_archive', 'group_chat_archive', 'group_members', 'user_memory_slots', 'staff']).describe('Tabel yang ditanya.'),
           agg: z.enum(['count', 'group_by']).optional().describe('"count" = hanya total; "group_by" = hitungan per bucket (butuh groupBy).'),
@@ -2859,7 +2859,7 @@ export class AllysseaAgentService implements Service {
             dateTo: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional().describe('Akhir rentang WIB (YYYY-MM-DD, inklusif).'),
             keyword: z.string().min(1).max(140).optional().describe('Kata kunci isi pesan (arsip).'),
             role: z.string().min(1).max(80).optional().describe('Jabatan (staff): mis. "Community Support Team", "CST", "Archon".'),
-            slotKey: z.string().min(1).max(80).optional().describe('Kunci slot (user_memory_slots): mis. "nickname".'),
+            slotKey: z.string().min(1).max(80).optional().describe('Kunci slot milik sendiri (user_memory_slots): mis. "nickname".'),
             isMember: z.boolean().optional().describe('Hanya member aktif (group_members).'),
           }).optional(),
           orderBy: z.enum(['count_desc', 'count_asc', 'date_desc', 'date_asc', 'name_asc']).optional(),
@@ -2998,7 +2998,9 @@ export class AllysseaAgentService implements Service {
             ...(limit !== undefined ? { limit } : {}),
             ...(includeText !== undefined ? { includeText } : {}),
           }
-          const result = await ltmMemory.queryDatabase(spec, groupJid)
+          // T5-01: teruskan identitas peminta — query_database tabel
+          // user_memory_slots hanya mengembalikan slot milik peminta.
+          const result = await ltmMemory.queryDatabase(spec, groupJid, senderJid)
           this.logger?.info(
             { tool: 'query_database', table, totalCount: result.totalCount, returnedCount: result.returnedCount, partial: result.partial },
             'db query',
