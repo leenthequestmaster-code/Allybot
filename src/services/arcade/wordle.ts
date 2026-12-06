@@ -265,7 +265,30 @@ export class WordleEngine implements GameEngine<WordleState, WordleAction> {
       next.players[action.playerJid]?.name ??
       formatPlayerTag(action.playerJid);
 
-    if (!next.players[action.playerJid]) {
+    const isExistingParticipant = Boolean(next.players[action.playerJid]);
+
+    if (action.type === 'GIVE_UP') {
+      const isHost = Object.keys(next.players)[0] === action.playerJid;
+      const hasGuessed = next.attempts.some((a) => a.playerJid === action.playerJid);
+      if (!isExistingParticipant || (!isHost && !hasGuessed)) {
+        return {
+          success: false,
+          error: 'Hanya host atau peserta yang sudah ikut menebak yang dapat menghentikan Wordle.',
+          state: next,
+        };
+      }
+      next.status = 'lost';
+      return {
+        success: true,
+        state: next,
+        isGameOver: true,
+        winnerJids: [],
+        broadcastMessage: `🏳️ Permainan Wordle dihentikan. Kata rahasianya adalah *${next.targetWord}*.`,
+        mentions: [action.playerJid],
+      };
+    }
+
+    if (!isExistingParticipant) {
       if (Object.keys(next.players).length >= this.maxPlayers) {
         return {
           success: false,
@@ -286,18 +309,6 @@ export class WordleEngine implements GameEngine<WordleState, WordleAction> {
         success: true,
         state: next,
         broadcastMessage: `🟩 ${formatPlayerTag(action.playerJid)} bergabung ke sesi Wordle! Ketik kata 5 huruf untuk menebak.`,
-        mentions: [action.playerJid],
-      };
-    }
-
-    if (action.type === 'GIVE_UP') {
-      next.status = 'lost';
-      return {
-        success: true,
-        state: next,
-        isGameOver: true,
-        winnerJids: [],
-        broadcastMessage: `🏳️ Permainan Wordle dihentikan. Kata rahasianya adalah *${next.targetWord}*.`,
         mentions: [action.playerJid],
       };
     }

@@ -667,4 +667,146 @@ describe('werewolf routing contract', () => {
       assert.equal(state().dayVotes[voter.jid], target.jid);
     });
   });
+
+  test('dispatchOutput notifies the group when a Werewolf DM fails to deliver', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'allybot-ww-dmfail-'));
+    const svc = new ArcadeService({ dbPath: join(dir, 'arcade.sqlite'), enableAutoTimers: false });
+    const groupMsgs: string[] = [];
+    const wa = {
+      isConnected: true,
+      onMessage: () => () => undefined,
+      onGroupParticipantUpdate: () => () => undefined,
+      onConnectionState: () => () => undefined,
+      sendText: async (to: string, text: string) => {
+        if (!to.endsWith('@g.us')) throw new Error('403 no session');
+        groupMsgs.push(text);
+      },
+    } as unknown as WhatsAppPort;
+    const cmds = new Map<string, CommandDefinition>();
+    const plugin = createArcadePlugin(wa, { service: svc });
+    await plugin.load?.({
+      logger: { debug() {}, info() {}, warn() {}, error() {} },
+      config: { commandPrefix: '!' },
+      events: { on: () => undefined },
+      commands: { register: (d: CommandDefinition) => cmds.set(d.name, d) },
+      services: { has: () => false, get: () => undefined },
+      messageGates: {},
+    } as unknown as PluginContext);
+
+    try {
+      await svc.startGame({ groupJid: GROUP, gameType: 'werewolf', hostJid: JID.host, hostName: 'Andi', renderPng: false });
+      for (const who of ['p2', 'p3', 'p4'] as const) {
+        await svc.dispatchAction({ groupJid: GROUP, renderPng: false, action: { type: 'JOIN', playerJid: JID[who], payload: { playerName: NAMES[who] } } });
+      }
+      const repliesHere: string[] = [];
+      await cmds.get('werewolf')!.handler({
+        message: { id: 'M-START', remoteJid: GROUP, senderJid: JID.host, pushName: 'Andi', text: '!ww start', timestamp: Date.now(), fromMe: false },
+        args: ['start'],
+        commandName: 'werewolf',
+        prefix: '!',
+        config: { commandPrefix: '!' },
+        logger: { debug() {}, info() {}, warn() {}, error() {} },
+        services: { has: () => false, get: () => undefined },
+        whatsapp: wa,
+        reply: async (t: string) => { repliesHere.push(t); },
+        react: async () => undefined,
+      } as unknown as CommandContext);
+      assert.ok(repliesHere.some((r) => r.includes('Gagal mengirim DM rahasia')), repliesHere.join('\n'));
+    } finally {
+      svc.shutdown();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe('LID x PN matrix across LMS Quiz and Cash & Guns DM routing', () => {
+  const LID = {
+    host: '90000111@lid',
+    p2: '90000222@lid',
+  };
+  const PN = {
+    host: '6281110001@s.whatsapp.net',
+    p2: '6281110002@s.whatsapp.net',
+  };
+
+  function makeAliasService(dir: string): ArcadeService {
+    const svc = new ArcadeService({ dbPath: join(dir, 'arcade.sqlite'), enableAutoTimers: false });
+    svc.setIdentityAliasResolver((jid) => {
+      if (jid === LID.host || jid === PN.host) return [LID.host, PN.host];
+      if (jid === LID.p2 || jid === PN.p2) return [LID.p2, PN.p2];
+      return [jid];
+    });
+    return svc;
+  }
+
+  test('normalizeWhatsAppUserJid preserves @lid domain', async () => {
+    const { normalizeWhatsAppUserJid } = await import('../src/services/arcade/arcade-service.js');
+    assert.equal(normalizeWhatsAppUserJid('90000111:4@lid'), '90000111@lid');
+    assert.equal(normalizeWhatsAppUserJid('6281110001:2@s.whatsapp.net'), '6281110001@s.whatsapp.net');
+  });
+
+  test('LMS Quiz: host joins as LID/PN across the matrix and DM answer routes accurately', async () => {
+    const cases: Array<[string, string, string, string]> = [
+      [LID.host, PN.host, LID.p2, PN.p2],
+      [PN.host, LID.host, PN.p2, LID.p2],
+      [LID.host, LID.host, LID.p2, LID.p2],
+    ];
+    for (const [hostJoin, hostDm, p2Join, p2Dm] of cases) {
+      const dir = mkdtempSync(join(tmpdir(), 'allybot-lms-lid-'));
+      const svc = makeAliasService(dir);
+      try {
+        await svc.startGame({ groupJid: GROUP, gameType: 'lms_quiz', hostJid: hostJoin, hostName: 'Andi', renderPng: false });
+        await svc.dispatchAction({ groupJid: GROUP, renderPng: false, action: { type: 'JOIN', playerJid: p2Join, payload: { playerName: 'Budi' } } });
+        const started = await svc.dispatchAction({ groupJid: GROUP, renderPng: false, action: { type: 'START', playerJid: hostJoin } });
+        assert.equal(started.result?.success, true, started.result?.error);
+        const correct = started.result!.state.currentQuestion.correctOption as string;
+        const wrong = correct === 'A' ? 'B' : 'A';
+
+        const r1 = await svc.dispatchDirectMessageAction({ senderJid: hostDm, text: correct, renderPng: false });
+        assert.equal(r1.handled, true);
+        assert.equal(r1.result?.success, true, r1.result?.error);
+
+        const r2 = await svc.dispatchDirectMessageAction({ senderJid: p2Dm, text: wrong, renderPng: false });
+        assert.equal(r2.handled, true);
+        assert.equal(r2.result?.isGameOver, true);
+        assert.equal(r2.result?.winnerJids?.[0], hostJoin);
+        assert.equal(svc.getActiveSession(GROUP), undefined);
+      } finally {
+        svc.shutdown();
+        rmSync(dir, { recursive: true, force: true });
+      }
+    }
+  });
+
+  test('Cash & Guns: LID/PN shooters aim at LID/PN targets via @digits or mentionedJids', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'allybot-cng-lid-'));
+    const svc = makeAliasService(dir);
+    try {
+      await svc.startGame({ groupJid: GROUP, gameType: 'cash_and_guns', hostJid: LID.host, hostName: 'Andi', renderPng: false });
+      await svc.dispatchAction({ groupJid: GROUP, renderPng: false, action: { type: 'JOIN', playerJid: PN.p2, payload: { playerName: 'Budi' } } });
+      await svc.dispatchAction({ groupJid: GROUP, renderPng: false, action: { type: 'START', playerJid: PN.host } });
+
+      // Host (stored as LID) sends DM from PN aiming at @<PN.p2>
+      const aim1 = await svc.dispatchDirectMessageAction({
+        senderJid: PN.host,
+        text: `aim @${PN.p2.split('@')[0]} click`,
+        renderPng: false,
+      });
+      assert.equal(aim1.handled, true);
+      assert.equal(aim1.result?.success, true, aim1.result?.error);
+
+      // P2 (stored as PN) sends DM from LID aiming at @<LID.host> via digits
+      const aim2 = await svc.dispatchDirectMessageAction({
+        senderJid: LID.p2,
+        text: `aim @${LID.host.split('@')[0]} bang`,
+        renderPng: false,
+      });
+      assert.equal(aim2.handled, true);
+      assert.equal(aim2.result?.success, true, aim2.result?.error);
+      assert.equal((svc.getActiveSession(GROUP)?.state as CashGunsState).status, 'courage');
+    } finally {
+      svc.shutdown();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
 });

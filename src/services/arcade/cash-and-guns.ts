@@ -171,7 +171,7 @@ export class CashAndGunsEngine implements GameEngine<CashGunsState, CashGunsActi
       }
 
       const target = next.players.find((t) => t.jid === aim.targetJid);
-      if (!target) continue;
+      if (!target || target.isEliminated) continue;
       const targetDecision = next.courageDecisions[target.jid] ?? 'STAND';
 
       if (targetDecision === 'DUCK') {
@@ -269,6 +269,13 @@ export class CashAndGunsEngine implements GameEngine<CashGunsState, CashGunsActi
     }
 
     if (action.type === 'START') {
+      if (action.playerJid !== next.hostJid) {
+        return {
+          success: false,
+          error: 'Hanya host lobi yang dapat memulai permainan Cash & Guns.',
+          state: next,
+        };
+      }
       if (next.status !== 'lobby') {
         return { success: false, error: 'Permainan Cash & Guns sudah berjalan.', state: next };
       }
@@ -392,9 +399,18 @@ export class CashAndGunsEngine implements GameEngine<CashGunsState, CashGunsActi
       if (!player || player.isEliminated) {
         return { success: false, error: 'Kamu bukan peserta aktif di ronde ini.', state: next };
       }
-      const rawDec = (action.payload?.decision ?? 'STAND').toUpperCase();
-      const decision: CourageChoice =
-        rawDec === 'DUCK' || rawDec === 'MENYERAH' ? 'DUCK' : 'STAND';
+      if (next.courageDecisions[action.playerJid]) {
+        return { success: false, error: 'Kamu sudah memilih keputusan Nyali (STAND/DUCK) untuk ronde ini!', state: next };
+      }
+      const rawDec = (action.payload?.decision ?? '').trim().toUpperCase();
+      let decision: CourageChoice;
+      if (rawDec === 'STAND' || rawDec === 'BERTAHAN') {
+        decision = 'STAND';
+      } else if (rawDec === 'DUCK' || rawDec === 'MENYERAH') {
+        decision = 'DUCK';
+      } else {
+        return { success: false, error: 'Pilihan Nyali tidak valid. Pilih STAND atau DUCK.', state: next };
+      }
 
       next.courageDecisions[action.playerJid] = decision;
 
@@ -441,11 +457,21 @@ export class CashAndGunsEngine implements GameEngine<CashGunsState, CashGunsActi
         }
       }
       next.status = 'courage';
+      const aimLines = alive.map((p) => {
+        const a = next.pendingAims[p.jid]!;
+        return `• ${formatPlayerTag(p.jid)} 🔫 menodong ${formatPlayerTag(a.targetJid)}`;
+      });
       return {
         success: true,
         state: next,
         mentions: alive.map((p) => p.jid),
-        broadcastMessage: `⏰ Waktu membidik habis! Pemain yang belum memilih otomatis membidik dengan peluru default. Sekarang fase *COURAGE* (STAND / DUCK)!`,
+        broadcastMessage: [
+          `⏰ Waktu membidik habis! Pemain yang belum memilih otomatis membidik dengan peluru default.`,
+          `🎯 *SEMUA PISTOL TERACUNG! (FASE NYALI — RONDE ${next.round})*`,
+          ...aimLines,
+          '',
+          `Sekarang fase *COURAGE*: pilih *STAND* atau *DUCK*!`,
+        ].join('\n'),
       };
     }
 

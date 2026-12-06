@@ -14,6 +14,7 @@ import {
   formatClockMs,
   getEloTier,
   isChessNotationOrBoardReply,
+  isSameChessJid,
   isInCheck,
   parseTimeControlMode,
   toFen,
@@ -26,7 +27,6 @@ import {
 } from '../../services/chess-service.js'
 import { GroupConfigurationService } from '../../services/group-configuration-service.js'
 import { isGroupJid } from '../validation.js'
-import { isSameJid } from '../../permissions.js'
 
 export { isChessNotationOrBoardReply }
 
@@ -341,6 +341,20 @@ export function createChessPlugin(whatsapp: WhatsAppPort, options?: { botDelayMs
       const groupConfig = context.services.has('group-configuration')
         ? context.services.get<GroupConfigurationService>('group-configuration')
         : undefined
+      const gatekeeper = context.services.has?.('gatekeeper')
+        ? (context.services.get('gatekeeper') as
+            | { getIdentityAliases?: (jid: string) => readonly string[] }
+            | undefined)
+        : undefined
+      const aliasResolver =
+        typeof gatekeeper?.getIdentityAliases === 'function'
+          ? (jid: string) => gatekeeper.getIdentityAliases!(jid)
+          : undefined
+      if (aliasResolver) {
+        chess.setIdentityAliasResolver(aliasResolver)
+      }
+      const sameJid = (left?: string | null, right?: string | null): boolean =>
+        isSameChessJid(left, right, aliasResolver)
 
       // Register background clock timeout / Move-1 AFK callback
       chess.setTimeoutCallback(async (chatJid, state, eloResult, abortedMove1) => {
@@ -393,7 +407,7 @@ export function createChessPlugin(whatsapp: WhatsAppPort, options?: { botDelayMs
         )
 
         try {
-          const { mp4Buffer, summary } = await chess.renderReviewVideoMp4(targetState)
+          const { mp4Buffer, summary } = await chess.renderReviewVideoMp4(targetState, whatsapp)
           const caption = formatReviewSummaryCaption(summary)
           if (ctx.whatsapp.sendMedia) {
             await ctx.whatsapp.sendMedia(chatJid, {
@@ -493,7 +507,7 @@ export function createChessPlugin(whatsapp: WhatsAppPort, options?: { botDelayMs
             const targetRaw =
               ctx.message.mentionedJids?.[0] || ctx.message.quotedSenderJid || senderJid
             const targetJid = jidNormalizedUser(targetRaw)
-            const fallbackName = targetJid === senderJid ? ctx.message.pushName : undefined
+            const fallbackName = sameJid(targetJid, senderJid) ? ctx.message.pushName : undefined
             const dispName = displayNameFor(whatsapp, targetJid, fallbackName)
             await ctx.react('📊')
             const cardPng = await chess.renderProfileCardPng(targetJid, dispName, whatsapp)
@@ -561,7 +575,7 @@ export function createChessPlugin(whatsapp: WhatsAppPort, options?: { botDelayMs
           if (sub === 'cancel' || sub === 'batal' || sub === 'stop' || sub === 'abort') {
             const chal = getOpenChallenge(chatJid)
             if (chal) {
-              if (!isSameJid(chal.hostJid, senderJid)) {
+              if (!sameJid(chal.hostJid, senderJid)) {
                 await ctx.reply('Hanya pembuat tantangan yang dapat membatalkan.')
                 return
               }
@@ -575,7 +589,7 @@ export function createChessPlugin(whatsapp: WhatsAppPort, options?: { botDelayMs
               await ctx.reply('Tidak ada pertandingan catur aktif untuk dibatalkan.')
               return
             }
-            if (senderJid !== active.whiteJid && senderJid !== active.blackJid) {
+            if (!sameJid(senderJid, active.whiteJid) && !sameJid(senderJid, active.blackJid)) {
               await ctx.reply('Hanya pemain dalam pertandingan yang dapat membatalkan.')
               return
             }
@@ -597,7 +611,7 @@ export function createChessPlugin(whatsapp: WhatsAppPort, options?: { botDelayMs
               return
             }
             const existingHostChal = [...openChallenges.values()].find(
-              (c) => isSameJid(c.hostJid, senderJid) && Date.now() - c.createdAt <= OPEN_CHALLENGE_TTL_MS,
+              (c) => sameJid(c.hostJid, senderJid) && Date.now() - c.createdAt <= OPEN_CHALLENGE_TTL_MS,
             )
             if (existingHostChal) {
               await ctx.reply(
@@ -654,11 +668,11 @@ export function createChessPlugin(whatsapp: WhatsAppPort, options?: { botDelayMs
               await ctx.reply('Tantangan kedaluwarsa atau tidak ada tantangan aktif.')
               return
             }
-            if (isSameJid(chal.hostJid, senderJid)) {
+            if (sameJid(chal.hostJid, senderJid)) {
               await ctx.reply('Kamu tidak bisa menerima tantanganmu sendiri!')
               return
             }
-            if (chal.targetJid && !isSameJid(chal.targetJid, senderJid)) {
+            if (chal.targetJid && !sameJid(chal.targetJid, senderJid)) {
               await ctx.reply(
                 `Hanya ${playerTag(chal.targetJid, chal.targetName ?? undefined)} yang dapat menerima tantangan ini.`,
                 mentionOpts([chal.targetJid]),
@@ -701,7 +715,7 @@ export function createChessPlugin(whatsapp: WhatsAppPort, options?: { botDelayMs
               await ctx.reply('Tantangan kedaluwarsa atau tidak ada tantangan aktif.')
               return
             }
-            if (chal.targetJid && !isSameJid(chal.targetJid, senderJid) && !isSameJid(chal.hostJid, senderJid)) {
+            if (chal.targetJid && !sameJid(chal.targetJid, senderJid) && !sameJid(chal.hostJid, senderJid)) {
               await ctx.reply('Hanya lawan yang ditantang yang dapat menolak tantangan ini.')
               return
             }
@@ -800,12 +814,12 @@ export function createChessPlugin(whatsapp: WhatsAppPort, options?: { botDelayMs
               return
             }
             const opponentJid = jidNormalizedUser(mentionedJid)
-            if (isSameJid(senderJid, opponentJid)) {
+            if (sameJid(senderJid, opponentJid)) {
               await ctx.reply('Kamu tidak bisa menantang diri sendiri.')
               return
             }
             const existingHostChal = [...openChallenges.values()].find(
-              (c) => isSameJid(c.hostJid, senderJid) && Date.now() - c.createdAt <= OPEN_CHALLENGE_TTL_MS,
+              (c) => sameJid(c.hostJid, senderJid) && Date.now() - c.createdAt <= OPEN_CHALLENGE_TTL_MS,
             )
             if (existingHostChal) {
               await ctx.reply(
@@ -909,7 +923,7 @@ export function createChessPlugin(whatsapp: WhatsAppPort, options?: { botDelayMs
               await ctx.reply(`*FEN:*\n\`${currentFen}\``)
               return
             }
-            if (senderJid !== active.whiteJid && senderJid !== active.blackJid) {
+            if (!sameJid(senderJid, active.whiteJid) && !sameJid(senderJid, active.blackJid)) {
               await ctx.reply('Hanya pemain dalam pertandingan ini yang dapat memuat posisi FEN.')
               return
             }
@@ -938,14 +952,14 @@ export function createChessPlugin(whatsapp: WhatsAppPort, options?: { botDelayMs
           }
 
           if (sub === 'menyerah' || sub === 'resign' || sub === 'nyerah') {
-            if (senderJid !== active.whiteJid && senderJid !== active.blackJid) {
+            if (!sameJid(senderJid, active.whiteJid) && !sameJid(senderJid, active.blackJid)) {
               await ctx.reply('Hanya pemain dalam pertandingan ini yang bisa menyerah.')
               return
             }
             const resignColor =
-              active.whiteJid === active.blackJid
+              sameJid(active.whiteJid, active.blackJid)
                 ? active.turn
-                : senderJid === active.whiteJid
+                : sameJid(senderJid, active.whiteJid)
                   ? 'w'
                   : 'b'
             const res = chess.resignGame(chatJid, resignColor)
@@ -961,7 +975,7 @@ export function createChessPlugin(whatsapp: WhatsAppPort, options?: { botDelayMs
           }
 
           if (sub === 'remis' || sub === 'draw' || sub === 'seri') {
-            if (senderJid !== active.whiteJid && senderJid !== active.blackJid) {
+            if (!sameJid(senderJid, active.whiteJid) && !sameJid(senderJid, active.blackJid)) {
               await ctx.reply(
                 'Hanya pemain dalam pertandingan ini yang dapat menawarkan atau menerima remis.',
               )
@@ -972,14 +986,14 @@ export function createChessPlugin(whatsapp: WhatsAppPort, options?: { botDelayMs
               return
             }
             const callerColor =
-              active.whiteJid === active.blackJid
+              sameJid(active.whiteJid, active.blackJid)
                 ? active.turn
-                : senderJid === active.whiteJid
+                : sameJid(senderJid, active.whiteJid)
                   ? 'w'
                   : 'b'
 
             if (
-              active.whiteJid === active.blackJid ||
+              sameJid(active.whiteJid, active.blackJid) ||
               (active.drawOfferedBy && active.drawOfferedBy !== callerColor)
             ) {
               const res = chess.agreeDraw(chatJid)
@@ -1007,7 +1021,7 @@ export function createChessPlugin(whatsapp: WhatsAppPort, options?: { botDelayMs
           // Treat args as move notation
           const expectedJid = active.turn === 'w' ? active.whiteJid : active.blackJid
           const expectedName = active.turn === 'w' ? active.whiteName : active.blackName
-          if (senderJid !== expectedJid) {
+          if (!sameJid(senderJid, expectedJid)) {
             await ctx.reply(
               `Giliran ${playerTag(expectedJid, expectedName)} (${active.turn === 'w' ? 'Putih' : 'Hitam'}).`,
               mentionOpts([expectedJid]),
@@ -1117,7 +1131,7 @@ export function createChessPlugin(whatsapp: WhatsAppPort, options?: { botDelayMs
           if (!targetRaw) return
           const targetJid = jidNormalizedUser(targetRaw)
           const fallbackName =
-            targetJid === (ctx.message.senderJid ? jidNormalizedUser(ctx.message.senderJid) : '')
+            sameJid(targetJid, ctx.message.senderJid ? jidNormalizedUser(ctx.message.senderJid) : '')
               ? ctx.message.pushName
               : undefined
           const displayName = displayNameFor(whatsapp, targetJid, fallbackName)
@@ -1155,7 +1169,7 @@ export function createChessPlugin(whatsapp: WhatsAppPort, options?: { botDelayMs
 
         const senderJid = jidNormalizedUser(message.senderJid)
         const expectedJid = active.turn === 'w' ? active.whiteJid : active.blackJid
-        if (senderJid !== expectedJid) return
+        if (!sameJid(senderJid, expectedJid)) return
 
         const looksLikeChessMove =
           /^(O-O(-O)?|0-0(-0)?|[KQRBNPkqrbnp]?[a-h]?[1-8]?x?[a-h][1-8](=[QRBNqrbn])?[+#!?]*|[a-h][1-8][\s\-:x]*[a-h][1-8][qrbnQRBN]?|(?:pion|kuda|gajah|menteri|ratu|benteng|raja)\s+[a-h1-8\s\-x]+)$/i.test(

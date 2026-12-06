@@ -548,26 +548,51 @@ export function createArcadePlugin(
     const mentions = (out.result.mentions ?? []).filter((j) => j && !j.startsWith('bot:'));
 
     // 1. Deliver any private Direct Messages (e.g., Werewolf roles/night prompts, Uno hands, LMS)
+    const failedDmRecipients: string[] = [];
     if (Array.isArray(out.result.directMessages)) {
       for (const dm of out.result.directMessages) {
         const dmTarget = resolveDmRecipientJid(dm.recipientJid);
         const dmBanner = loadStaticBannerAsset(dm.imageAsset);
+        let delivered = false;
         if (dmBanner && activeWhatsapp.sendMedia) {
-          await activeWhatsapp
+          delivered = await activeWhatsapp
             .sendMedia(dmTarget, {
               kind: 'image',
               data: new Uint8Array(dmBanner),
               mimeType: 'image/jpeg',
               caption: dm.text,
             })
+            .then(() => true)
             .catch(async () => {
-              await activeWhatsapp.sendText(dmTarget, dm.text).catch(() => undefined);
+              if (!activeWhatsapp.sendText) return false;
+              return await activeWhatsapp
+                .sendText(dmTarget, dm.text)
+                .then(() => true)
+                .catch(() => false);
             });
         } else if (activeWhatsapp.sendText) {
-          await activeWhatsapp.sendText(dmTarget, dm.text).catch(() => undefined);
+          delivered = await activeWhatsapp
+            .sendText(dmTarget, dm.text)
+            .then(() => true)
+            .catch(() => false);
+        }
+        if (!delivered && dm.recipientJid && !dm.recipientJid.startsWith('bot:')) {
+          failedDmRecipients.push(dmTarget);
         }
       }
     }
+
+    const notifyDmFailures = async (): Promise<void> => {
+      if (failedDmRecipients.length === 0) return;
+      const uniqueTargets = [...new Set(failedDmRecipients)];
+      const tags = uniqueTargets.map((j) => `@${j.split('@')[0]}`).join(', ');
+      const warnText = `⚠️ Gagal mengirim DM rahasia ke ${tags}. Pastikan kamu sudah pernah chat pribadi (DM) bot terlebih dahulu agar bot dapat mengirim pesan!`;
+      if (ctx) {
+        await ctx.reply(warnText, { mentions: uniqueTargets }).catch(() => undefined);
+      } else if (activeWhatsapp.sendText && targetJid.endsWith('@g.us')) {
+        await activeWhatsapp.sendText(targetJid, warnText, { mentions: uniqueTargets }).catch(() => undefined);
+      }
+    };
 
     // 2. Deliver group broadcast or error
     if (!out.result.success && out.result.error) {
@@ -583,6 +608,7 @@ export function createArcadePlugin(
 
     // Explicit empty broadcastMessage (e.g. secret DM confirmation) -> do not post to group
     if (out.result.broadcastMessage === '') {
+      await notifyDmFailures();
       return;
     }
 
@@ -597,6 +623,7 @@ export function createArcadePlugin(
         caption,
         mentions: mentions.length > 0 ? mentions : undefined,
       });
+      await notifyDmFailures();
       return;
     }
 
@@ -608,6 +635,7 @@ export function createArcadePlugin(
         caption,
         mentions: mentions.length > 0 ? mentions : undefined,
       });
+      await notifyDmFailures();
       return;
     }
 
@@ -618,6 +646,7 @@ export function createArcadePlugin(
         await activeWhatsapp.sendText(targetJid, caption, mentions.length > 0 ? { mentions } : undefined);
       }
     }
+    await notifyDmFailures();
   };
 
 

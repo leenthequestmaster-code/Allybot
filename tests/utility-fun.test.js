@@ -416,3 +416,63 @@ test('rps cancel drops the caller\u0027s challenge and frees both players', asyn
     await harness.app.stop()
   }
 })
+
+
+test('rps matches @lid and @s.whatsapp.net, blocks bot challenges, prevents multi-duels, and locks choices', async () => {
+  const harness = await createHarness()
+  try {
+    const groupJid = '120363200000000131@g.us'
+    const aliceLid = '6281200000041:3@lid'
+    const alicePn = '6281200000041@s.whatsapp.net'
+    const bobPn = '6281200000042@s.whatsapp.net'
+    const bobLid = '6281200000042:2@lid'
+    const carol = '6281200000043@s.whatsapp.net'
+
+    const [botBlock] = await harness.send('rps-bot', alicePn, groupJid, '!rps challenge @bot', [harness.core.userJid])
+    assert.match(botBlock.text, /Tidak bisa menantang bot/)
+
+    await harness.send('rps-lid-chal', aliceLid, groupJid, '!rps challenge @bob', [bobPn])
+
+    await new Promise((resolve) => setTimeout(resolve, 1_600))
+    const [multiBlock] = await harness.send('rps-multi', alicePn, groupJid, '!rps challenge @carol', [carol])
+    assert.match(multiBlock.text, /masih memiliki tantangan Suit PvP aktif/)
+
+    await new Promise((resolve) => setTimeout(resolve, 1_600))
+    const [firstPick] = await harness.send('rps-a1', alicePn, alicePn, '!rps batu')
+    assert.match(firstPick.text, /Pilihan \*batu\* dicatat/)
+
+    await new Promise((resolve) => setTimeout(resolve, 1_600))
+    const [overwriteBlock] = await harness.send('rps-a2', aliceLid, aliceLid, '!rps gunting')
+    assert.match(overwriteBlock.text, /sudah memilih \*batu\*/)
+
+    const resolution = await harness.send('rps-b1', bobLid, bobLid, '!rps kertas')
+    assert.equal(resolution.length, 4)
+    assert.match(resolution[3].text, /Challenged menang!/)
+  } finally {
+    await harness.app.stop()
+  }
+})
+
+test('rps notifies group when DM delivery fails instead of swallowing errors silently', async () => {
+  const harness = await createHarness()
+  try {
+    const groupJid = '120363200000000132@g.us'
+    const alice = '6281200000051@s.whatsapp.net'
+    const bob = '6281200000052@s.whatsapp.net'
+
+    const origSendText = harness.core.sendText.bind(harness.core)
+    harness.core.sendText = async (remoteJid, text, options) => {
+      if (remoteJid === bob) {
+        throw new Error('403 DM blocked')
+      }
+      return origSendText(remoteJid, text, options)
+    }
+
+    const outputs = await harness.send('rps-dm-fail', alice, groupJid, '!rps challenge @bob', [bob])
+    const dmWarning = outputs.find((entry) => entry.remoteJid === groupJid && /Gagal mengirim DM/.test(entry.text))
+    assert.ok(dmWarning, `expected DM failure warning in group, got ${JSON.stringify(outputs)}`)
+    assert.deepEqual(dmWarning.options?.mentions, [bob])
+  } finally {
+    await harness.app.stop()
+  }
+})

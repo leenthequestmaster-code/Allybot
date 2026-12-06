@@ -784,6 +784,23 @@ export
 // ============================================================================
 
 const avatarCache = new Map<string, { img: Image | null; expiresAt: number }>();
+const AVATAR_CACHE_MAX_SIZE = 250;
+
+function setCachedAvatar(jid: string, entry: { img: Image | null; expiresAt: number }, now: number): void {
+  if (avatarCache.size >= AVATAR_CACHE_MAX_SIZE) {
+    for (const [key, val] of avatarCache) {
+      if (val.expiresAt <= now) {
+        avatarCache.delete(key);
+      }
+    }
+    while (avatarCache.size >= AVATAR_CACHE_MAX_SIZE) {
+      const oldestKey = avatarCache.keys().next().value;
+      if (oldestKey === undefined) break;
+      avatarCache.delete(oldestKey);
+    }
+  }
+  avatarCache.set(jid, entry);
+}
 
 export async function getPlayerAvatarImage(
   whatsapp: WhatsAppPort | undefined,
@@ -792,32 +809,35 @@ export async function getPlayerAvatarImage(
   if (!jid || jid.startsWith('bot:')) return null;
   const now = Date.now();
   const cached = avatarCache.get(jid);
-  if (cached && cached.expiresAt > now) {
-    return cached.img;
+  if (cached) {
+    if (cached.expiresAt > now) {
+      return cached.img;
+    }
+    avatarCache.delete(jid);
   }
 
   if (!whatsapp?.getProfilePictureUrl) {
-    avatarCache.set(jid, { img: null, expiresAt: now + 15 * 60 * 1000 });
+    setCachedAvatar(jid, { img: null, expiresAt: now + 15 * 60 * 1000 }, now);
     return null;
   }
 
   try {
     const url = await whatsapp.getProfilePictureUrl(jid, 'preview', 3000);
     if (!url) {
-      avatarCache.set(jid, { img: null, expiresAt: now + 15 * 60 * 1000 });
+      setCachedAvatar(jid, { img: null, expiresAt: now + 15 * 60 * 1000 }, now);
       return null;
     }
     const res = await fetch(url, { signal: AbortSignal.timeout(3000) });
     if (!res.ok) {
-      avatarCache.set(jid, { img: null, expiresAt: now + 15 * 60 * 1000 });
+      setCachedAvatar(jid, { img: null, expiresAt: now + 15 * 60 * 1000 }, now);
       return null;
     }
     const buf = Buffer.from(await res.arrayBuffer());
     const img = await loadImage(buf);
-    avatarCache.set(jid, { img, expiresAt: now + 30 * 60 * 1000 });
+    setCachedAvatar(jid, { img, expiresAt: now + 30 * 60 * 1000 }, now);
     return img;
   } catch {
-    avatarCache.set(jid, { img: null, expiresAt: now + 15 * 60 * 1000 });
+    setCachedAvatar(jid, { img: null, expiresAt: now + 15 * 60 * 1000 }, now);
     return null;
   }
 }

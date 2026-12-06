@@ -151,9 +151,10 @@ export class LmsQuizEngine implements GameEngine<LmsQuizState, LmsQuizAction> {
     customConfig?: Record<string, unknown>;
   }): LmsQuizState {
     const initialSeed = resolveInitialSeed(options.customConfig, options.gameId);
-    const customQuestions = Array.isArray(options.customConfig?.questions)
-      ? (options.customConfig?.questions as LmsQuizQuestion[])
-      : DEFAULT_LMS_QUIZ_BANK;
+    const customQuestions =
+      Array.isArray(options.customConfig?.questions) && options.customConfig.questions.length > 0
+        ? (options.customConfig.questions as LmsQuizQuestion[])
+        : DEFAULT_LMS_QUIZ_BANK;
 
     const shuffled = shuffleWithSeed(customQuestions, initialSeed);
 
@@ -338,6 +339,13 @@ export class LmsQuizEngine implements GameEngine<LmsQuizState, LmsQuizAction> {
     }
 
     if (action.type === 'START') {
+      if (action.playerJid !== next.hostJid) {
+        return {
+          success: false,
+          error: 'Hanya host yang membuat lobi yang dapat memulai kuis LMS.',
+          state: next,
+        };
+      }
       if (next.status !== 'lobby') {
         return { success: false, error: 'Kuis LMS sudah berjalan.', state: next };
       }
@@ -431,6 +439,13 @@ export class LmsQuizEngine implements GameEngine<LmsQuizState, LmsQuizAction> {
     }
 
     if (action.type === 'EVALUATE') {
+      if (action.playerJid !== next.hostJid) {
+        return {
+          success: false,
+          error: 'Hanya host yang dapat mengevaluasi ronde LMS secara manual.',
+          state: next,
+        };
+      }
       return this.evaluateCurrentRound(next);
     }
 

@@ -782,3 +782,90 @@ test('11. Full-Stack Integration: ArcadeService, DM-to-Group Router, Satori PNG 
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('12. W2 Hardening: auth guards, Blackjack bet NaN/Infinity, LMS empty questions, Cash&Guns courage/timeout', () => {
+  // 1. Blackjack: START host-only + NaN/Infinity bet guards
+  const bj = new BlackjackEngine();
+  const bjLobby = bj.createInitialState({
+    gameId: 'BJ-W2',
+    groupJid: GROUP_JID,
+    host: HOST,
+    wagerAmount: Number.NaN,
+    customConfig: { autoStart: false },
+  });
+  assert.equal(bjLobby.baseWager, 100);
+  assert.equal(
+    bj.processAction(bjLobby, { type: 'JOIN', playerJid: P2.jid, payload: { playerName: P2.name, bet: Number.POSITIVE_INFINITY } }).success,
+    false,
+  );
+  const bjJoined = bj.processAction(bjLobby, { type: 'JOIN', playerJid: P2.jid, payload: { playerName: P2.name, bet: 5_000_000 } });
+  assert.equal(bjJoined.success, true);
+  assert.equal(bjJoined.state.seats[1].bet, 1_000_000);
+  const bjBadStart = bj.processAction(bjJoined.state, { type: 'START', playerJid: P2.jid });
+  assert.equal(bjBadStart.success, false);
+
+  // 2. LMS Quiz: empty custom questions fallback + START/EVALUATE host-only
+  const lms = new LmsQuizEngine();
+  const lmsState0 = lms.createInitialState({
+    gameId: 'LMS-W2',
+    groupJid: GROUP_JID,
+    host: HOST,
+    customConfig: { questions: [] },
+  });
+  assert.ok(lmsState0.questionDeck.length > 0);
+  const lmsJoin = lms.processAction(lmsState0, { type: 'JOIN', playerJid: P2.jid, payload: { playerName: P2.name } });
+  assert.equal(lms.processAction(lmsJoin.state, { type: 'START', playerJid: P2.jid }).success, false);
+  const lmsStarted = lms.processAction(lmsJoin.state, { type: 'START', playerJid: HOST.jid });
+  assert.equal(lmsStarted.success, true);
+  assert.equal(lms.processAction(lmsStarted.state, { type: 'EVALUATE', playerJid: P2.jid }).success, false);
+
+  // 3. Wordle: bystander GIVE_UP rejected; host or guesser allowed
+  const wordle = new WordleEngine();
+  const wState = wordle.createInitialState({
+    gameId: 'W-W2',
+    groupJid: GROUP_JID,
+    host: HOST,
+    customConfig: { targetWord: 'MERAH' },
+  });
+  assert.equal(wordle.processAction(wState, { type: 'GIVE_UP', playerJid: P2.jid }).success, false);
+  const wJoinedNoGuess = wordle.processAction(wState, { type: 'JOIN', playerJid: P2.jid, payload: { playerName: P2.name } });
+  assert.equal(wordle.processAction(wJoinedNoGuess.state, { type: 'GIVE_UP', playerJid: P2.jid }).success, false);
+  const wGuessed = wordle.processAction(wJoinedNoGuess.state, { type: 'GUESS', playerJid: P2.jid, payload: { word: 'CRANE' } });
+  assert.equal(wordle.processAction(wGuessed.state, { type: 'GIVE_UP', playerJid: P2.jid }).success, true);
+
+  // 4. Cash & Guns: START host-only, timeout includes aimLines, COURAGE rejects invalid & duplicate, skips eliminated target
+  const cng = new CashAndGunsEngine();
+  const c0 = cng.createInitialState({ gameId: 'CNG-W2', groupJid: GROUP_JID, host: HOST });
+  const c1 = cng.processAction(c0, { type: 'JOIN', playerJid: P2.jid, payload: { playerName: P2.name } }).state;
+  const c2 = cng.processAction(c1, { type: 'JOIN', playerJid: P3.jid, payload: { playerName: P3.name } }).state;
+  assert.equal(cng.processAction(c2, { type: 'START', playerJid: P2.jid }).success, false);
+  const cStarted = cng.processAction(c2, { type: 'START', playerJid: HOST.jid });
+  assert.equal(cStarted.success, true);
+
+  const timeoutRes = cng.handleTurnTimeout(cStarted.state);
+  assert.equal(timeoutRes.success, true);
+  assert.equal(timeoutRes.state.status, 'courage');
+  assert.match(timeoutRes.broadcastMessage ?? '', /menodong/);
+
+  // Reject invalid courage string and prevent overwrite after choosing
+  assert.equal(
+    cng.processAction(timeoutRes.state, { type: 'COURAGE', playerJid: HOST.jid, payload: { decision: 'INVALID' as any } }).success,
+    false,
+  );
+  const hostStand = cng.processAction(timeoutRes.state, { type: 'COURAGE', playerJid: HOST.jid, payload: { decision: 'STAND' } });
+  assert.equal(hostStand.success, true);
+  assert.equal(
+    cng.processAction(hostStand.state, { type: 'COURAGE', playerJid: HOST.jid, payload: { decision: 'DUCK' } }).success,
+    false,
+  );
+
+  // Eliminated target does not receive extra wounds during shootout resolution
+  const injured = structuredClone(hostStand.state);
+  injured.players[1].isEliminated = true;
+  injured.players[1].wounds = 3;
+  injured.pendingAims[HOST.jid] = { shooterJid: HOST.jid, targetJid: P2.jid, bullet: 'BANG' };
+  injured.courageDecisions[P2.jid] = 'STAND';
+  const afterP3 = cng.processAction(injured, { type: 'COURAGE', playerJid: P3.jid, payload: { decision: 'STAND' } });
+  assert.equal(afterP3.success, true);
+  assert.equal(afterP3.state.players[1].wounds, 3);
+});

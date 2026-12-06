@@ -51,8 +51,15 @@ export function normalizeWhatsAppUserJid(rawJid: string): string {
   const trimmed = (rawJid || '').trim();
   if (!trimmed) return '';
   if (trimmed.endsWith('@g.us')) return trimmed;
-  const userPart = trimmed.split('@')[0]?.split(':')[0] ?? trimmed;
-  return `${userPart}@s.whatsapp.net`;
+  const atIdx = trimmed.indexOf('@');
+  if (atIdx === -1) {
+    const userPart = trimmed.split(':')[0] ?? trimmed;
+    return `${userPart}@s.whatsapp.net`;
+  }
+  const rawUser = trimmed.slice(0, atIdx);
+  const domain = trimmed.slice(atIdx + 1) || 's.whatsapp.net';
+  const userPart = rawUser.split(':')[0] ?? rawUser;
+  return `${userPart}@${domain}`;
 }
 
 export class ArcadeService {
@@ -144,18 +151,34 @@ export class ArcadeService {
 
   public resolveSessionPlayerJid(session: ActiveArcadeSession, rawSenderJid: string): string {
     const candidates = new Set(this.collectIdentityKeys(rawSenderJid));
-    const players: GamePlayer[] = Array.isArray(session.state?.players)
-      ? session.state.players
-      : [];
-    for (const p of players) {
-      if (!p?.jid) continue;
-      if (candidates.has(p.jid) || candidates.has(normalizeWhatsAppUserJid(p.jid))) {
-        return p.jid;
+    const s = session.state;
+    const jids: string[] = [];
+    if (Array.isArray(s?.players)) {
+      for (const p of s.players) {
+        if (p?.jid) jids.push(p.jid);
+      }
+    } else if (s?.players && typeof s.players === 'object') {
+      for (const k of Object.keys(s.players)) {
+        jids.push(k);
+      }
+    }
+    if (Array.isArray(s?.seats)) {
+      for (const seat of s.seats) {
+        if (seat?.player?.jid) jids.push(seat.player.jid);
+      }
+    }
+    if (typeof s?.hostJid === 'string') {
+      jids.push(s.hostJid);
+    }
+
+    for (const storedJid of jids) {
+      if (candidates.has(storedJid) || candidates.has(normalizeWhatsAppUserJid(storedJid))) {
+        return storedJid;
       }
       if (this.identityAliasResolver) {
-        for (const alias of this.identityAliasResolver(p.jid)) {
+        for (const alias of this.identityAliasResolver(storedJid)) {
           if (candidates.has(alias) || candidates.has(normalizeWhatsAppUserJid(alias))) {
-            return p.jid;
+            return storedJid;
           }
         }
       }
@@ -447,10 +470,7 @@ export class ArcadeService {
     }
 
     const engine = this.engines[session.gameType];
-    const resolvedPlayerJid =
-      session.gameType === 'werewolf'
-        ? this.resolveSessionPlayerJid(session, params.action.playerJid)
-        : normalizeWhatsAppUserJid(params.action.playerJid);
+    const resolvedPlayerJid = this.resolveSessionPlayerJid(session, params.action.playerJid);
     const normalizedAction: BaseGameAction = {
       ...params.action,
       playerJid: resolvedPlayerJid,
@@ -520,13 +540,13 @@ export class ArcadeService {
     mentionedJids?: string[];
     renderPng?: boolean;
   }): Promise<ArcadeDispatchOutput> {
-    const playerJid = normalizeWhatsAppUserJid(params.senderJid);
-    const session = this.getActiveSessionForPlayerDm(playerJid);
+    const session = this.getActiveSessionForPlayerDm(params.senderJid);
     if (!session) {
       return { handled: false };
     }
 
     const clean = params.text.trim();
+    const resolvedPlayerJid = this.resolveSessionPlayerJid(session, params.senderJid);
 
     // 1. LMS Quiz secret DM answer: "A" | "B" | "C" | "D" or "!lms A"
     if (session.gameType === 'lms_quiz' && session.state.status === 'question_open') {
@@ -537,7 +557,7 @@ export class ArcadeService {
           renderPng: params.renderPng,
           action: {
             type: 'ANSWER',
-            playerJid,
+            playerJid: resolvedPlayerJid,
             isDirectMessage: true,
             payload: { choice: m[1].toUpperCase() },
           },
@@ -549,15 +569,28 @@ export class ArcadeService {
     if (session.gameType === 'cash_and_guns' && session.state.status === 'aiming') {
       const m = clean.match(/^(?:!?aim|bidik|tembak)\s+(?:@?(\d+))?\s*(click|bang)$/i);
       if (m) {
-        const rawTarget = params.mentionedJids?.[0] || (m[1] ? `${m[1]}@s.whatsapp.net` : '');
-        const targetJid = normalizeWhatsAppUserJid(rawTarget);
+        let targetJid = '';
+        if (params.mentionedJids?.[0]) {
+          targetJid = this.resolveSessionPlayerJid(session, params.mentionedJids[0]);
+        } else if (m[1]) {
+          const digits = m[1];
+          const players: GamePlayer[] = Array.isArray(session.state?.players) ? session.state.players : [];
+          // Prefer exact match via alias resolution across both `@s.whatsapp.net` and `@lid`
+          const matchedPlayer = players.find((p) => {
+            const keys = this.collectIdentityKeys(p.jid);
+            return keys.some((k) => k.split('@')[0] === digits);
+          });
+          targetJid = matchedPlayer
+            ? matchedPlayer.jid
+            : this.resolveSessionPlayerJid(session, `${digits}@s.whatsapp.net`);
+        }
         const bullet = m[2].toUpperCase() as 'CLICK' | 'BANG';
         return await this.dispatchAction({
           groupJid: session.groupJid,
           renderPng: params.renderPng,
           action: {
             type: 'AIM',
-            playerJid,
+            playerJid: resolvedPlayerJid,
             isDirectMessage: true,
             payload: { targetJid, bullet },
           },
@@ -567,7 +600,6 @@ export class ArcadeService {
 
     // 3. Werewolf secret DM night action: "<num>" | "kill <num>" | "terawang <num>" | "lindungi <num>" | "skip"
     if (session.gameType === 'werewolf' && session.state.status === 'night') {
-      const resolvedPlayerJid = this.resolveSessionPlayerJid(session, params.senderJid);
       if (/^(?:!?(?:ww|werewolf)\s+)?(?:skip|lewat)$/i.test(clean)) {
         return await this.dispatchAction({
           groupJid: session.groupJid,

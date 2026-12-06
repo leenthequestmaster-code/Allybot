@@ -27,6 +27,7 @@ import {
   renderConnect4BoardPng,
   renderTicTacToeBoardPng,
   renderCheckersBoardPng,
+  BOT_JID,
   MinigamesService,
 } from '../dist/services/minigames/index.js';
 import { createMinigamesPlugin } from '../dist/framework/plugins/minigames.js';
@@ -222,6 +223,17 @@ describe('Allybot Minigames Suite — Reworked & Casual Turn-Based Verification'
       assert.equal(promoRes.promoted, true);
       assert.equal(state.board[0][7], 3, 'Red Man must promote to Red King (3) at row 0');
     });
+
+    it('enforces iterative deepening time budget on Dam Level-3 AI without blocking', () => {
+      const state = createCheckersState();
+      state.turn = 2; // Bot turn with full opening branching
+      const started = Date.now();
+      const move = getCheckersBotMove(state, 3, 50);
+      const elapsedMs = Date.now() - started;
+
+      assert.ok(Array.isArray(move) && move.length >= 2, 'Bot must return a valid move sequence');
+      assert.ok(elapsedMs < 300, `Expected Checkers AI to respect tight budget, took ${elapsedMs}ms`);
+    });
   });
 
   // ==========================================================================
@@ -391,6 +403,97 @@ describe('Allybot Minigames Suite — Reworked & Casual Turn-Based Verification'
 
       assert.equal(svc.isMinigameMoveOrReply({ chatJid: botChatJid, senderJid: p1, text: '4' }), true);
       assert.equal(svc.isMinigameMoveOrReply({ chatJid: botChatJid, senderJid: bystander, text: '4' }), false);
+
+      await svc.stop();
+    });
+
+    it('expires idle sessions via TTL sweep, clears locks, and notifies group without BOT_JID mention', async () => {
+      const sentTexts = [];
+      const fakeWhatsapp = {
+        userJid: BOT_JID,
+        sendText: async (remoteJid, text, options) => {
+          sentTexts.push({ remoteJid, text, options });
+        },
+      };
+      const svc = new MinigamesService({
+        dbPath,
+        sessionTtlMs: 1000,
+        sweepIntervalMs: 60_000,
+        whatsapp: fakeWhatsapp,
+      });
+      const chatJid = '120363007@g.us';
+      const p1 = '628111111111@s.whatsapp.net';
+
+      await svc.startBotMatch({
+        chatJid,
+        gameType: 'connect4',
+        playerJid: p1,
+        playerName: 'Budi',
+        difficulty: 1,
+        whatsapp: fakeWhatsapp,
+      });
+      assert.ok(svc.getActiveSession(chatJid));
+      const lock = await svc.acquireGameLock(chatJid);
+      assert.ok(lock, 'Expected lock acquisition to succeed before TTL sweep');
+      assert.equal(await svc.acquireGameLock(chatJid), null, 'Expected second lock acquisition to be blocked');
+
+      const expired = await svc.sweepExpiredSessions(Date.now() + 2000);
+      assert.deepEqual(expired, [chatJid]);
+      assert.equal(svc.getActiveSession(chatJid), null);
+      const relock = await svc.acquireGameLock(chatJid);
+      assert.ok(relock, 'Expected lock to be released by TTL sweep');
+      await relock();
+      assert.equal(sentTexts.length, 1);
+      assert.equal(sentTexts[0].remoteJid, chatJid);
+      assert.match(sentTexts[0].text, /AFK/);
+      assert.deepEqual(sentTexts[0].options?.mentions, [p1]);
+
+      await svc.stop();
+    });
+
+    it('matches @lid and PN JIDs in resignMatch & offerOrAcceptDraw and filters BOT_JID from mentions', async () => {
+      const svc = new MinigamesService({ dbPath });
+      const chatJid = '120363008@g.us';
+      const p1 = '628111111111@s.whatsapp.net';
+      const p2 = '628222222222@s.whatsapp.net';
+
+      svc.createChallenge({
+        chatJid,
+        gameType: 'connect4',
+        challengerJid: p1,
+        challengerName: 'Budi',
+        opponentJid: p2,
+      });
+      await svc.acceptChallenge({
+        chatJid,
+        accepterJid: p2,
+        accepterName: 'Andi',
+      });
+
+      const drawRes = await svc.offerOrAcceptDraw(chatJid, '628111111111:5@lid');
+      assert.equal(drawRes.ok, true);
+      assert.equal(drawRes.code, 'DRAW_OFFERED');
+
+      const resignRes = await svc.resignMatch(chatJid, '628222222222:9@lid');
+      assert.equal(resignRes.ok, true);
+      assert.equal(resignRes.gameOver, true);
+      assert.equal(resignRes.winner, 1);
+
+      const botChatJid = '120363009@g.us';
+      const botStart = await svc.startBotMatch({
+        chatJid: botChatJid,
+        gameType: 'tictactoe',
+        playerJid: p1,
+        playerName: 'Budi',
+        difficulty: 1,
+      });
+      assert.equal(botStart.ok, true);
+      assert.equal((botStart.mentions ?? []).includes(BOT_JID), false);
+
+      const botMove = await svc.submitMove({ chatJid: botChatJid, senderJid: p1, rawMove: '5' });
+      assert.equal(botMove.ok, true);
+      assert.equal((botMove.mentions ?? []).includes(BOT_JID), false);
+      assert.equal((botMove.message ?? '').includes('@allybot'), false);
 
       await svc.stop();
     });
