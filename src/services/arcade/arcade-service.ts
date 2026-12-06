@@ -721,6 +721,27 @@ export class ArcadeService implements Service {
     return undefined;
   }
 
+  /**
+   * Predikat diam-AI untuk reply ke pesan bot selama sesi Arcade aktif.
+   *
+   * Reply ke bubble game TIDAK BOLEH membangunkan AI: balasan itu adalah
+   * lalu lintas game (atau obrolan di sekitar game), dan jawaban AI di
+   * tengah permainan membajak sesi. Router Arcade sendiri TIDAK disentuh
+   * — input game tetap mengalir lewat sana; hanya sisi AI yang diam.
+   *
+   * - Grup: diam bila ada sesi aktif di grup itu.
+   * - DM: diam bila pengirim adalah pemain di sebuah sesi aktif (mis.
+   *   kartu peran / DM malam atau vote Werewolf).
+   * - Tanpa sesi: false — reply ke bot berperilaku seperti biasa.
+   */
+  public shouldSilenceAiReply(params: { chatJid: string; senderJid?: string }): boolean {
+    if (this.sessions.has(params.chatJid)) return true;
+    if (params.senderJid && !params.chatJid.endsWith('@g.us')) {
+      return Boolean(this.getActiveSessionForPlayerDm(params.senderJid));
+    }
+    return false;
+  }
+
   public bumpSessionGeneration(
     groupJid: string,
   ): { generation: number; signal: AbortSignal } | null {

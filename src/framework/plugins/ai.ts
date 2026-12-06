@@ -818,7 +818,7 @@ export function createAiPlugin(options: AiPluginOptions = {}): Plugin {
           }
         }
 
-        // Guard: If user is replying to a chess board or playing in an active chess game, do NOT hijack with AI Chlona
+        // Guard: If user is replying to a game bubble/board or playing in an active game, do NOT hijack with AI Chlona
         if (detection.triggerKind === 'reply') {
           const quotedText = message.quotedText ?? ''
           const isQuotingChess =
@@ -850,7 +850,20 @@ export function createAiPlugin(options: AiPluginOptions = {}): Plugin {
             quotedMessageId: message.quotedMessageId,
           })
 
-          if (isQuotingChess || isPlayerInActiveGame || isQuotingMinigame || isMinigameActive) {
+          // Arcade: reply ke bubble game saat sesi aktif harus diam — AI
+          // tidak boleh membajak permainan (lihat ArcadeService.
+          // shouldSilenceAiReply). Input game sendiri tetap jalan lewat
+          // router Arcade; yang dibungkam hanya jalur AI ini.
+          const arcadeService = context.services.has('arcade')
+            ? (context.services.get('arcade') as any)
+            : undefined
+
+          const isArcadeReplySilenced = arcadeService?.shouldSilenceAiReply?.({
+            chatJid: message.remoteJid,
+            senderJid,
+          })
+
+          if (isQuotingChess || isPlayerInActiveGame || isQuotingMinigame || isMinigameActive || isArcadeReplySilenced) {
             return
           }
         }
