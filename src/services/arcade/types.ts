@@ -30,7 +30,10 @@ export interface GameActionResult<TState = unknown> {
   readonly directMessages?: Array<{
     readonly recipientJid: string;
     readonly text: string;
+    readonly imageAsset?: string;
   }>;
+  readonly bannerAsset?: string;
+  readonly skipBoardRender?: boolean;
   readonly isGameOver?: boolean;
   readonly winnerJids?: string[];
   readonly mentions?: string[];

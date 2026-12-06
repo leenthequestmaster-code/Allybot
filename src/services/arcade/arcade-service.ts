@@ -11,6 +11,8 @@ import {
   type GameActionResult,
   type GameEngine,
   type GamePlayer,
+  WEREWOLF_BANNERS,
+  buildWerewolfLobbyBroadcast,
   createArcadeEngineRegistry,
 } from './arcade-engines.js';
 import { renderArcadeGameStatePng } from './arcade-renderer.js';
@@ -64,10 +66,11 @@ export class ArcadeService {
   private readonly enableAutoTimers: boolean;
   private readonly escrowManager?: VelaEscrowManager;
   public whatsapp?: WhatsAppPort;
-  private readonly onTimeoutBroadcast?: (
+  private onTimeoutBroadcast?: (
     groupJid: string,
     output: ArcadeDispatchOutput,
   ) => Promise<void>;
+  private identityAliasResolver?: (jid: string) => string[];
 
   constructor(options?: {
     dbPath?: string;
@@ -111,6 +114,55 @@ export class ArcadeService {
     }
   }
 
+  public setTimeoutBroadcastHandler(
+    handler: (groupJid: string, output: ArcadeDispatchOutput) => Promise<void>,
+  ): void {
+    this.onTimeoutBroadcast = handler;
+  }
+
+  public setIdentityAliasResolver(resolver: (jid: string) => string[]): void {
+    this.identityAliasResolver = resolver;
+  }
+
+  private collectIdentityKeys(rawJid: string): string[] {
+    const keys = new Set<string>();
+    const push = (j: string) => {
+      const trimmed = (j || '').trim();
+      if (!trimmed) return;
+      keys.add(trimmed);
+      const norm = normalizeWhatsAppUserJid(trimmed);
+      if (norm) keys.add(norm);
+    };
+    push(rawJid);
+    if (this.identityAliasResolver) {
+      for (const alias of this.identityAliasResolver(rawJid)) {
+        push(alias);
+      }
+    }
+    return [...keys];
+  }
+
+  public resolveSessionPlayerJid(session: ActiveArcadeSession, rawSenderJid: string): string {
+    const candidates = new Set(this.collectIdentityKeys(rawSenderJid));
+    const players: GamePlayer[] = Array.isArray(session.state?.players)
+      ? session.state.players
+      : [];
+    for (const p of players) {
+      if (!p?.jid) continue;
+      if (candidates.has(p.jid) || candidates.has(normalizeWhatsAppUserJid(p.jid))) {
+        return p.jid;
+      }
+      if (this.identityAliasResolver) {
+        for (const alias of this.identityAliasResolver(p.jid)) {
+          if (candidates.has(alias) || candidates.has(normalizeWhatsAppUserJid(alias))) {
+            return p.jid;
+          }
+        }
+      }
+    }
+    return normalizeWhatsAppUserJid(rawSenderJid);
+  }
+
   public getEngine<K extends ArcadeGameType>(gameType: K): GameEngine<any, BaseGameAction> {
     return this.engines[gameType];
   }
@@ -120,10 +172,14 @@ export class ArcadeService {
   }
 
   public getActiveSessionForPlayerDm(playerJid: string): ActiveArcadeSession | undefined {
-    const norm = normalizeWhatsAppUserJid(playerJid);
-    const groupJid = this.playerGroupIndex.get(norm);
-    if (!groupJid) return undefined;
-    return this.sessions.get(groupJid);
+    for (const key of this.collectIdentityKeys(playerJid)) {
+      const groupJid = this.playerGroupIndex.get(key);
+      if (groupJid) {
+        const session = this.sessions.get(groupJid);
+        if (session) return session;
+      }
+    }
+    return undefined;
   }
 
   private indexSessionPlayers(session: ActiveArcadeSession): void {
@@ -146,7 +202,15 @@ export class ArcadeService {
       }
     }
     for (const jid of jids) {
-      if (jid) this.playerGroupIndex.set(jid, session.groupJid);
+      for (const key of this.collectIdentityKeys(jid)) {
+        this.playerGroupIndex.set(key, session.groupJid);
+      }
+    }
+  }
+
+  private clearSessionPlayerIndex(groupJid: string): void {
+    for (const [key, gJid] of this.playerGroupIndex.entries()) {
+      if (gJid === groupJid) this.playerGroupIndex.delete(key);
     }
   }
 
@@ -167,7 +231,9 @@ export class ArcadeService {
       session.state?.status === 'playing' &&
       typeof session.state?.fuseDurationMs === 'number'
         ? session.state.fuseDurationMs
-        : engine.defaultTurnTimeoutMs;
+        : typeof session.state?.phaseTimeoutMs === 'number' && session.state.phaseTimeoutMs > 0
+          ? session.state.phaseTimeoutMs
+          : engine.defaultTurnTimeoutMs;
 
     session.timer = setTimeout(async () => {
       const out = await this.triggerTurnTimeout(session.groupJid);
@@ -343,8 +409,9 @@ export class ArcadeService {
       await this.recordFinishedMatch(session, (initialState as any).winnerJids ?? [hostJid]);
     }
 
+    const skipRender = params.gameType === 'werewolf';
     const boardPng =
-      params.renderPng !== false
+      !skipRender && params.renderPng !== false
         ? await renderArcadeGameStatePng(params.gameType, initialState, this.whatsapp)
         : undefined;
 
@@ -359,7 +426,12 @@ export class ArcadeService {
         isGameOver: isImmediateComplete,
         winnerJids: (initialState as any).winnerJids ?? (isImmediateComplete ? [hostJid] : []),
         mentions: [hostJid],
-        broadcastMessage: `🎮 *${engine.displayName}* berhasil disiapkan!`,
+        bannerAsset: params.gameType === 'werewolf' ? WEREWOLF_BANNERS.start : undefined,
+        skipBoardRender: skipRender || undefined,
+        broadcastMessage:
+          params.gameType === 'werewolf'
+            ? buildWerewolfLobbyBroadcast(initialState as any)
+            : `🎮 *${engine.displayName}* berhasil disiapkan!`,
       },
     };
   }
@@ -375,9 +447,13 @@ export class ArcadeService {
     }
 
     const engine = this.engines[session.gameType];
+    const resolvedPlayerJid =
+      session.gameType === 'werewolf'
+        ? this.resolveSessionPlayerJid(session, params.action.playerJid)
+        : normalizeWhatsAppUserJid(params.action.playerJid);
     const normalizedAction: BaseGameAction = {
       ...params.action,
-      playerJid: normalizeWhatsAppUserJid(params.action.playerJid),
+      playerJid: resolvedPlayerJid,
     };
 
     // Hold wager if action is JOIN and wagerAmount > 0
@@ -417,13 +493,15 @@ export class ArcadeService {
     if (res.isGameOver) {
       this.clearSessionTimer(session);
       this.sessions.delete(params.groupJid);
+      this.clearSessionPlayerIndex(params.groupJid);
       await this.recordFinishedMatch(session, res.winnerJids ?? []);
     } else if (res.success) {
       this.scheduleSessionTimerIfNeeded(session);
     }
 
+    const skipRender = session.gameType === 'werewolf' || res.skipBoardRender === true;
     const boardPng =
-      res.success && params.renderPng !== false
+      !skipRender && res.success && params.renderPng !== false
         ? await renderArcadeGameStatePng(session.gameType, session.state, this.whatsapp)
         : undefined;
 
@@ -487,6 +565,38 @@ export class ArcadeService {
       }
     }
 
+    // 3. Werewolf secret DM night action: "<num>" | "kill <num>" | "terawang <num>" | "lindungi <num>" | "skip"
+    if (session.gameType === 'werewolf' && session.state.status === 'night') {
+      const resolvedPlayerJid = this.resolveSessionPlayerJid(session, params.senderJid);
+      if (/^(?:!?(?:ww|werewolf)s+)?(?:skip|lewat)$/i.test(clean)) {
+        return await this.dispatchAction({
+          groupJid: session.groupJid,
+          renderPng: false,
+          action: {
+            type: 'NIGHT_ACTION',
+            playerJid: resolvedPlayerJid,
+            isDirectMessage: true,
+            payload: { skip: true },
+          },
+        });
+      }
+      const m = clean.match(
+        /^(?:(?:!?(?:ww|werewolf)s+)?(?:kill|bunuh|mangsa|seer|terawang|cek|guard|lindungi|lindung|protect)s+)?#?(d{1,2})$/i,
+      );
+      if (m) {
+        return await this.dispatchAction({
+          groupJid: session.groupJid,
+          renderPng: false,
+          action: {
+            type: 'NIGHT_ACTION',
+            playerJid: resolvedPlayerJid,
+            isDirectMessage: true,
+            payload: { targetNumber: Number.parseInt(m[1], 10) },
+          },
+        });
+      }
+    }
+
     return { handled: false };
   }
 
@@ -505,13 +615,15 @@ export class ArcadeService {
 
     if (res.isGameOver) {
       this.sessions.delete(groupJid);
+      this.clearSessionPlayerIndex(groupJid);
       await this.recordFinishedMatch(session, res.winnerJids ?? []);
     } else if (res.success) {
       this.scheduleSessionTimerIfNeeded(session);
     }
 
+    const skipRender = session.gameType === 'werewolf' || res.skipBoardRender === true;
     const boardPng =
-      res.success && renderPng
+      !skipRender && res.success && renderPng
         ? await renderArcadeGameStatePng(session.gameType, session.state, this.whatsapp)
         : undefined;
 
@@ -529,6 +641,7 @@ export class ArcadeService {
     if (!session) return false;
     this.clearSessionTimer(session);
     this.sessions.delete(groupJid);
+    this.clearSessionPlayerIndex(groupJid);
 
     // Refund wagers if active
     if (this.escrowManager) {

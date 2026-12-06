@@ -21,7 +21,7 @@ Skenario: **full** — permukaan terluas yang bisa dihidupkan produksi (semua fl
 | `MENFESS_ENABLED` | `true` |
 | `REMOVEBG_API_KEY` terset | `tidak (maka !removebg hidden)` |
 
-Total: **225 command** (157 terlihat di `!menu`, 68 hidden).
+Total: **226 command** (158 terlihat di `!menu`, 68 hidden).
 
 ## Cara baca
 
@@ -29,7 +29,7 @@ Total: **225 command** (157 terlihat di `!menu`, 68 hidden).
 - Penanda `[hidden]` = command tersembunyi dari menu utama tapi tetap bisa dipakai.
 - Kolom **Akses** diturunkan dari `permission` registry: Member = tanpa permission, Admin grup = `group.admin`, Owner = `bot.owner`, Developer = `developer.mode.*`.
 - Kolom **Kondisi** = kondisi `src/index.ts` yang menghidupkan plugin pemilik command. `Selalu` = diregistrasi tanpa kondisi.
-- Kolom **Contoh** diambil dari `COMMAND_HELP_MAP` bila ada; 169 dari 225 command belum punya entri bantuan di sana dan ditandai '—' — contoh TIDAK dikarang.
+- Kolom **Contoh** diambil dari `COMMAND_HELP_MAP` bila ada; 170 dari 226 command belum punya entri bantuan di sana dan ditandai '—' — contoh TIDAK dikarang.
 
 ## Catatan penting
 
@@ -82,7 +82,7 @@ Nama-nama ini diklaim katalog lama (terakhir diubah 2026-10-10) tetapi tidak ter
 | `!syncmembers` [hidden] | Owner | Selalu | Sinkronisasi daftar member resmi dari WhatsApp socket ke memory & DB (Owner only) | — |
 | `!vps` (hostinfo, sysinfo) [hidden] | Owner | Selalu | Snapshot performa dan resource server VPS (Owner only) | — |
 
-## fun (22)
+## fun (23)
 
 | Command | Akses | Kondisi | Fungsi | Contoh |
 |---|---|---|---|---|
@@ -107,6 +107,7 @@ Nama-nama ini diklaim katalog lama (terakhir diubah 2026-10-10) tetapi tidak ter
 | `!uno` (kartuuno) | Member | BOT_PROFILE=general | Mainkan Uno 108 kartu resmi (Draw 2, Skip, Reverse, Wild) | — |
 | `!cashguns` (cng) | Member | BOT_PROFILE=general | Cash & Guns: bidik rahasia via DM, gertak bertahan/menyerah, bagi jarahan | — |
 | `!ludo` (ludoking) | Member | BOT_PROFILE=general | Ludo 4 warna (keluar base angka 6, makan pion lawan, jalur finish) | — |
+| `!werewolf` (ww) | Member | BOT_PROFILE=general | Werewolf klasik: role rahasia via DM (Werewolf, Seer, Guardian, Villager) & sidang voting | — |
 | `!arcade` (arcadelb, arcadestats) | Member | BOT_PROFILE=general | Lihat leaderboard skor dan statistik 10 Minigames Arcade | — |
 
 ## group (15)
@@ -311,4 +312,4 @@ Nama-nama ini diklaim katalog lama (terakhir diubah 2026-10-10) tetapi tidak ter
 | `!setmenfess` (menfessquota, setkuotamenfess, setmenfes) [hidden] | Owner | MENFESS_ENABLED=true, BOT_PROFILE=general | Atur kuota harian Menfess untuk pengguna tertentu (Owner only). | — |
 | `!sholat` | Member | BOT_PROFILE=general | Cek jadwal sholat hari ini atau kelola reminder grup | Format: !sholat <nama kota> |
 
-Total: 225 command terdaftar (skenario full, profil general). Regenerasi: `node scripts/generate-command-catalog.mjs`.
+Total: 226 command terdaftar (skenario full, profil general). Regenerasi: `node scripts/generate-command-catalog.mjs`.

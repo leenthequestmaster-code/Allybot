@@ -35,7 +35,7 @@ const GROUP_JID = '120363000888@g.us';
 
 test('0. Unified Registry & Contract Compliance Across All 10 Engines', () => {
   const engines = createAllArcadeEngines();
-  assert.equal(engines.length, 10);
+  assert.equal(engines.length, 11);
 
   const expectedTypes = [
     'wordle',
@@ -48,6 +48,7 @@ test('0. Unified Registry & Contract Compliance Across All 10 Engines', () => {
     'ular_tangga',
     'ludo',
     'speed_monopoly',
+    'werewolf',
   ];
   assert.deepEqual(
     engines.map((e) => e.gameType),

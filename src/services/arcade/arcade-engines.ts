@@ -14,6 +14,7 @@ export * from './cash-and-guns.js';
 export * from './ular-tangga.js';
 export * from './ludo.js';
 export * from './speed-monopoly.js';
+export * from './werewolf.js';
 
 import type { BaseGameAction, GameEngine } from './types.js';
 import { WordleEngine } from './wordle.js';
@@ -26,6 +27,7 @@ import { CashAndGunsEngine } from './cash-and-guns.js';
 import { SnakesAndLaddersEngine } from './ular-tangga.js';
 import { LudoEngine } from './ludo.js';
 import { SpeedMonopolyEngine } from './speed-monopoly.js';
+import { WerewolfEngine } from './werewolf.js';
 
 export type ArcadeGameType =
   | 'wordle'
@@ -37,7 +39,8 @@ export type ArcadeGameType =
   | 'cash_and_guns'
   | 'ular_tangga'
   | 'ludo'
-  | 'speed_monopoly';
+  | 'speed_monopoly'
+  | 'werewolf';
 
 export interface ArcadeEngineMap {
   readonly wordle: WordleEngine;
@@ -50,6 +53,7 @@ export interface ArcadeEngineMap {
   readonly ular_tangga: SnakesAndLaddersEngine;
   readonly ludo: LudoEngine;
   readonly speed_monopoly: SpeedMonopolyEngine;
+  readonly werewolf: WerewolfEngine;
 }
 
 export function createArcadeEngineRegistry(): ArcadeEngineMap {
@@ -64,6 +68,7 @@ export function createArcadeEngineRegistry(): ArcadeEngineMap {
     ular_tangga: new SnakesAndLaddersEngine(),
     ludo: new LudoEngine(),
     speed_monopoly: new SpeedMonopolyEngine(),
+    werewolf: new WerewolfEngine(),
   };
 }
 
@@ -80,5 +85,6 @@ export function createAllArcadeEngines(): GameEngine<any, BaseGameAction>[] {
     reg.ular_tangga,
     reg.ludo,
     reg.speed_monopoly,
+    reg.werewolf,
   ];
 }
