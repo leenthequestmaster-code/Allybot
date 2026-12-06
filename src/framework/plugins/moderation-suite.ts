@@ -133,6 +133,24 @@ function parseDuration(input: string): { ms: number; text: string } | undefined 
   return undefined
 }
 
+const WEREWOLF_EMERGENCY_STOP_RE = /^[!./?](?:ww|werewolf)\s+(?:stop|cancel|batal)\s*$/i
+
+function isWerewolfEmergencyStopExempt(
+  suite: GroupModerationSuiteService,
+  groupJid: string,
+  senderJid: string,
+  message: CoreMessage,
+): boolean {
+  if (message.media || message.nonTextKind || message.isForwarded) return false
+  const trimmed = message.text?.trim() ?? ''
+  if (!trimmed || !WEREWOLF_EMERGENCY_STOP_RE.test(trimmed)) return false
+  try {
+    return Boolean(suite.getMute(groupJid, senderJid)?.mutedBy.startsWith('system:werewolf:'))
+  } catch {
+    return false
+  }
+}
+
 function getSuiteService(services: ServiceRegistryLike): GroupModerationSuiteService {
   return services.get<GroupModerationSuiteService>('group-moderation-suite')
 }
@@ -169,18 +187,24 @@ export function createModerationSuitePlugin(whatsapp: WhatsAppPort): Plugin {
           return { allowed: true }
         }
         if (!muted) return { allowed: true }
+        if (isWerewolfEmergencyStopExempt(suite, group, message.senderJid, message)) {
+          return { allowed: true }
+        }
         // Best-effort delete: !mute promises every muted message is
         // deleted automatically. Without this the muted message would
         // stay visible in the group even though the bot no longer
         // answers it.
         if (whatsapp.deleteMessage) {
           try {
-            await whatsapp.deleteMessage(group, {
-              id: message.id,
-              remoteJid: group,
-              participant: message.senderJid,
-              fromMe: false,
-            })
+            await whatsapp.deleteMessage(
+              group,
+              message.rawKey ?? {
+                id: message.id,
+                remoteJid: group,
+                participant: message.senderJid,
+                fromMe: false,
+              },
+            )
           } catch (err) {
             context.logger.warn({ err, groupJid: group }, 'mute gate: failed to delete muted message')
           }
@@ -1142,14 +1166,20 @@ export function createModerationSuitePlugin(whatsapp: WhatsAppPort): Plugin {
 
         // Cek Mute
         if (suite.isMuted(group, sender)) {
+          if (isWerewolfEmergencyStopExempt(suite, group, sender, message)) {
+            return
+          }
           if (whatsapp.deleteMessage) {
             try {
-              await whatsapp.deleteMessage(group, {
-                id: message.id,
-                remoteJid: group,
-                participant: sender,
-                fromMe: false,
-              })
+              await whatsapp.deleteMessage(
+                group,
+                message.rawKey ?? {
+                  id: message.id,
+                  remoteJid: group,
+                  participant: sender,
+                  fromMe: false,
+                },
+              )
             } catch {}
           }
           return

@@ -10,6 +10,7 @@ export type CoreConnectionStatus =
   | 'failed'
 
 export type CoreMediaKind = 'image' | 'video' | 'audio' | 'document' | 'sticker'
+export type CoreNonTextKind = 'ptv' | 'poll' | 'contact' | 'location' | 'event' | 'album' | 'order' | 'interactive'
 export interface CoreMediaDescriptor {
   readonly kind: CoreMediaKind
   readonly mimeType?: string
@@ -40,6 +41,8 @@ export interface CoreMessage {
   readonly quotedSenderJid?: string
   readonly media?: CoreMediaDescriptor
   readonly quotedMedia?: CoreMediaDescriptor
+  readonly nonTextKind?: CoreNonTextKind
+  readonly isForwarded?: boolean
   readonly groupName?: string
   readonly pushName?: string
   /** Epoch timestamp in milliseconds from the message payload. */
@@ -120,6 +123,7 @@ export interface WhatsAppGroupMetadata {
   readonly subject: string
   readonly ownerJid?: string
   readonly description?: string
+  readonly announce?: boolean
   readonly participants: readonly WhatsAppGroupParticipant[]
 }
 
@@ -180,7 +184,7 @@ export interface WhatsAppPort {
       }
     }
   }): Promise<void>
-  getGroupMetadata(groupJid: string): Promise<WhatsAppGroupMetadata>
+  getGroupMetadata(groupJid: string, options?: { readonly bypassCache?: boolean }): Promise<WhatsAppGroupMetadata>
   listParticipatingGroups?(): Promise<readonly WhatsAppGroupSummary[]>
   groupParticipantsUpdate?(groupJid: string, participantJids: readonly string[], action: GroupModerationAction): Promise<readonly WhatsAppGroupParticipantActionResult[]>
   groupSettingUpdate?(groupJid: string, setting: GroupSettingValue): Promise<void>

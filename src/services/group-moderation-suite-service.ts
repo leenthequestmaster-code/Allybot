@@ -487,6 +487,35 @@ export class GroupModerationSuiteService implements Service {
     }
   }
 
+  muteForSystem(groupJid: string, targetJid: string, systemActorTag: string, durationMs: number): boolean {
+    const now = Date.now()
+    const existing = this.getMute(groupJid, targetJid)
+    if (existing && existing.expiresAt > now && !existing.mutedBy.startsWith('system:werewolf:')) {
+      return false
+    }
+    if (existing && existing.targetJid !== targetJid) {
+      this.unmute(groupJid, existing.targetJid)
+    }
+    this.mute(groupJid, targetJid, systemActorTag, durationMs)
+    return true
+  }
+
+  unmuteIfSystem(groupJid: string, targetJid: string, systemActorPrefix = 'system:werewolf:'): boolean {
+    const existing = this.getMute(groupJid, targetJid)
+    if (!existing || !existing.mutedBy.startsWith(systemActorPrefix)) {
+      return false
+    }
+    return this.unmute(groupJid, existing.targetJid)
+  }
+
+  clearSystemMutes(groupJid: string, systemActorPrefix = 'system:werewolf:'): number {
+    const escapedPrefix = systemActorPrefix.replace(/[\\%_]/g, '\\$&')
+    const result = this.db
+      .prepare("DELETE FROM group_mutes WHERE group_jid = ? AND muted_by LIKE ? ESCAPE '\\'")
+      .run(groupJid, `${escapedPrefix}%`)
+    return result.changes
+  }
+
   // --- Warn Limit ---
   setWarnLimit(groupJid: string, limit: number): void {
     const now = Date.now()

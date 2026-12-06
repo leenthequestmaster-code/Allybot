@@ -16,7 +16,8 @@ import {
   createArcadeEngineRegistry,
 } from './arcade-engines.js';
 import { renderArcadeGameStatePng } from './arcade-renderer.js';
-import type { WhatsAppPort } from '../../framework/contracts.js';
+import type { Service, ServiceContext, WhatsAppPort } from '../../framework/contracts.js';
+import type { GroupModerationSuiteService } from '../group-moderation-suite-service.js';
 
 export interface ActiveArcadeSession {
   readonly gameId: string;
@@ -27,6 +28,19 @@ export interface ActiveArcadeSession {
   createdAt: number;
   updatedAt: number;
   timer: ReturnType<typeof setTimeout> | null;
+  generation: number;
+  abortController: AbortController;
+  extraTimers: Set<ReturnType<typeof setTimeout>>;
+}
+
+export interface WerewolfGroupRecoveryRecord {
+  readonly groupJid: string;
+  readonly gameId: string;
+  readonly wasClosedBefore: boolean;
+  readonly originalAdminJids: string[];
+  readonly demotedAdminJids: string[];
+  readonly createdAt: number;
+  readonly updatedAt: number;
 }
 
 export interface ArcadeDispatchOutput {
@@ -61,16 +75,55 @@ export function normalizeWhatsAppUserJid(rawJid: string): string {
   return `${userPart}@${domain}`;
 }
 
-export class ArcadeService {
+function parseJsonStringArray(raw: unknown): string[] {
+  if (typeof raw !== 'string' || !raw.trim()) return [];
+  try {
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    return parsed.filter((item): item is string => typeof item === 'string' && item.trim().length > 0);
+  } catch {
+    return [];
+  }
+}
+
+function uniqueStrings(items: readonly string[]): string[] {
+  const out: string[] = [];
+  const seen = new Set<string>();
+  for (const raw of items) {
+    const clean = (raw || '').trim();
+    if (!clean || seen.has(clean)) continue;
+    seen.add(clean);
+    out.push(clean);
+  }
+  return out;
+}
+
+function isPermanentWhatsAppModerationError(err: unknown): boolean {
+  if (!err) return false;
+  const anyErr = err as { statusCode?: number; output?: { statusCode?: number }; message?: string };
+  const code = anyErr.statusCode ?? anyErr.output?.statusCode;
+  if (code === 401 || code === 403 || code === 404 || code === 410) return true;
+  const msg = err instanceof Error ? err.message : String(err);
+  return /\b(401|403|404|410|forbidden|not-authorized|item-not-found|not-a-participant|gone)\b/i.test(
+    msg,
+  );
+}
+
+export class ArcadeService implements Service {
   public readonly name = 'arcade';
   private readonly engines = createArcadeEngineRegistry();
   private readonly sessions = new Map<string, ActiveArcadeSession>();
   private readonly playerGroupIndex = new Map<string, string>();
   private readonly memoryStats = new Map<string, ArcadeLeaderboardEntry>();
+  private readonly werewolfRecoveryMemory = new Map<string, WerewolfGroupRecoveryRecord>();
+  private readonly inFlightWerewolfRecoveries = new Set<string>();
   private db: DatabaseInstance | null = null;
   private readonly dbPath: string;
   private readonly enableAutoTimers: boolean;
+  private werewolfPacingManaged = false;
   public whatsapp?: WhatsAppPort;
+  private moderationSuite?: GroupModerationSuiteService;
+  private unbindRecoveryConnectionListener?: () => void;
   private onTimeoutBroadcast?: (
     groupJid: string,
     output: ArcadeDispatchOutput,
@@ -81,12 +134,48 @@ export class ArcadeService {
     dbPath?: string;
     enableAutoTimers?: boolean;
     whatsapp?: WhatsAppPort;
+    moderationSuite?: GroupModerationSuiteService;
     onTimeoutBroadcast?: (groupJid: string, output: ArcadeDispatchOutput) => Promise<void>;
   }) {
     this.dbPath = options?.dbPath ?? path.join(process.cwd(), 'data', 'allybot-arcade.sqlite');
     this.enableAutoTimers = options?.enableAutoTimers ?? false;
     this.whatsapp = options?.whatsapp;
+    this.moderationSuite = options?.moderationSuite;
     this.onTimeoutBroadcast = options?.onTimeoutBroadcast;
+  }
+
+  public async initialize(context?: ServiceContext): Promise<void> {
+    this.ensureDb();
+    if (!this.moderationSuite && context?.services?.has?.('group-moderation-suite')) {
+      try {
+        this.moderationSuite = context.services.get<GroupModerationSuiteService>(
+          'group-moderation-suite',
+        );
+      } catch {
+        // Optional service; stay fail-soft if unavailable.
+      }
+    }
+    await this.recoverCrashedWerewolfGroups();
+  }
+
+  public setModerationSuite(suite?: GroupModerationSuiteService): void {
+    this.moderationSuite = suite;
+  }
+
+  public getModerationSuite(): GroupModerationSuiteService | undefined {
+    return this.moderationSuite;
+  }
+
+  public setWerewolfPacingManaged(managed: boolean): void {
+    this.werewolfPacingManaged = managed;
+  }
+
+  public isWerewolfPacingManaged(): boolean {
+    return this.werewolfPacingManaged;
+  }
+
+  public isAutoTimersEnabled(): boolean {
+    return this.enableAutoTimers;
   }
 
   private ensureDb(): DatabaseInstance | null {
@@ -109,6 +198,15 @@ export class ArcadeService {
           winner_jids TEXT NOT NULL,
           created_at INTEGER NOT NULL
         );
+        CREATE TABLE IF NOT EXISTS werewolf_group_recovery (
+          group_jid TEXT PRIMARY KEY,
+          game_id TEXT NOT NULL,
+          was_closed_before INTEGER NOT NULL DEFAULT 0,
+          original_admin_jids TEXT NOT NULL DEFAULT '[]',
+          demoted_admin_jids TEXT NOT NULL DEFAULT '[]',
+          created_at INTEGER NOT NULL,
+          updated_at INTEGER NOT NULL
+        );
       `);
       this.db = db;
       return db;
@@ -116,6 +214,428 @@ export class ArcadeService {
       return null;
     }
   }
+
+  // ==========================================================================
+  // WEREWOLF SQLITE CRASH RECOVERY & ADMIN RESTORATION
+  // ==========================================================================
+
+  public saveWerewolfRecovery(input: {
+    groupJid: string;
+    gameId: string;
+    wasClosedBefore: boolean;
+    originalAdminJids: readonly string[];
+    demotedAdminJids: readonly string[];
+  }): WerewolfGroupRecoveryRecord {
+    const now = Date.now();
+    const record: WerewolfGroupRecoveryRecord = {
+      groupJid: input.groupJid,
+      gameId: input.gameId,
+      wasClosedBefore: input.wasClosedBefore,
+      originalAdminJids: uniqueStrings(input.originalAdminJids),
+      demotedAdminJids: uniqueStrings(input.demotedAdminJids),
+      createdAt: now,
+      updatedAt: now,
+    };
+
+    this.werewolfRecoveryMemory.set(record.groupJid, record);
+    const db = this.ensureDb();
+    if (db) {
+      try {
+        db.prepare(
+          `INSERT INTO werewolf_group_recovery (
+             group_jid, game_id, was_closed_before, original_admin_jids, demoted_admin_jids, created_at, updated_at
+           )
+           VALUES (?, ?, ?, ?, ?, ?, ?)
+           ON CONFLICT(group_jid) DO UPDATE SET
+             game_id = excluded.game_id,
+             was_closed_before = excluded.was_closed_before,
+             original_admin_jids = excluded.original_admin_jids,
+             demoted_admin_jids = excluded.demoted_admin_jids,
+             updated_at = excluded.updated_at`,
+        ).run(
+          record.groupJid,
+          record.gameId,
+          record.wasClosedBefore ? 1 : 0,
+          JSON.stringify(record.originalAdminJids),
+          JSON.stringify(record.demotedAdminJids),
+          record.createdAt,
+          record.updatedAt,
+        );
+      } catch {
+        // Keep in-memory copy as fallback.
+      }
+    }
+    return record;
+  }
+
+  public getWerewolfRecovery(groupJid: string): WerewolfGroupRecoveryRecord | undefined {
+    const db = this.ensureDb();
+    if (db) {
+      try {
+        const row = db
+          .prepare(
+            `SELECT group_jid, game_id, was_closed_before, original_admin_jids, demoted_admin_jids, created_at, updated_at
+             FROM werewolf_group_recovery
+             WHERE group_jid = ?`,
+          )
+          .get(groupJid) as
+          | {
+              group_jid: string;
+              game_id: string;
+              was_closed_before: number;
+              original_admin_jids: string;
+              demoted_admin_jids: string;
+              created_at: number;
+              updated_at: number;
+            }
+          | undefined;
+        if (row) {
+          const rec: WerewolfGroupRecoveryRecord = {
+            groupJid: row.group_jid,
+            gameId: row.game_id,
+            wasClosedBefore: Boolean(row.was_closed_before),
+            originalAdminJids: parseJsonStringArray(row.original_admin_jids),
+            demotedAdminJids: parseJsonStringArray(row.demoted_admin_jids),
+            createdAt: Number(row.created_at),
+            updatedAt: Number(row.updated_at),
+          };
+          this.werewolfRecoveryMemory.set(groupJid, rec);
+          return rec;
+        }
+      } catch {
+        // Fall through to in-memory copy.
+      }
+    }
+    return this.werewolfRecoveryMemory.get(groupJid);
+  }
+
+  public addWerewolfDemotedAdmins(
+    groupJid: string,
+    newlyDemotedJids: readonly string[],
+    expectedGameId?: string,
+  ): WerewolfGroupRecoveryRecord | undefined {
+    const cleaned = uniqueStrings(newlyDemotedJids);
+    if (cleaned.length === 0) return this.getWerewolfRecovery(groupJid);
+
+    const activeSession = this.sessions.get(groupJid);
+    if (expectedGameId && (!activeSession || activeSession.gameId !== expectedGameId)) {
+      return undefined;
+    }
+
+    const existing = this.getWerewolfRecovery(groupJid);
+    if (expectedGameId && existing && existing.gameId !== expectedGameId) {
+      return undefined;
+    }
+
+    if (!existing) {
+      if (!activeSession) {
+        return undefined;
+      }
+      return this.saveWerewolfRecovery({
+        groupJid,
+        gameId: activeSession.gameId,
+        wasClosedBefore: false,
+        originalAdminJids: cleaned,
+        demotedAdminJids: cleaned,
+      });
+    }
+
+    const mergedDemoted = uniqueStrings([...existing.demotedAdminJids, ...cleaned]);
+    const mergedOriginal = uniqueStrings([...existing.originalAdminJids, ...cleaned]);
+    const now = Date.now();
+    const updated: WerewolfGroupRecoveryRecord = {
+      ...existing,
+      originalAdminJids: mergedOriginal,
+      demotedAdminJids: mergedDemoted,
+      updatedAt: now,
+    };
+
+    this.werewolfRecoveryMemory.set(groupJid, updated);
+    const db = this.ensureDb();
+    if (db) {
+      try {
+        db.prepare(
+          `UPDATE werewolf_group_recovery
+           SET original_admin_jids = ?, demoted_admin_jids = ?, updated_at = ?
+           WHERE group_jid = ?`,
+        ).run(
+          JSON.stringify(updated.originalAdminJids),
+          JSON.stringify(updated.demotedAdminJids),
+          now,
+          groupJid,
+        );
+      } catch {
+        // Keep in-memory copy updated.
+      }
+    }
+    return updated;
+  }
+
+  public listWerewolfRecoveries(): WerewolfGroupRecoveryRecord[] {
+    const db = this.ensureDb();
+    if (db) {
+      try {
+        const rows = db
+          .prepare(
+            `SELECT group_jid, game_id, was_closed_before, original_admin_jids, demoted_admin_jids, created_at, updated_at
+             FROM werewolf_group_recovery`,
+          )
+          .all() as Array<{
+          group_jid: string;
+          game_id: string;
+          was_closed_before: number;
+          original_admin_jids: string;
+          demoted_admin_jids: string;
+          created_at: number;
+          updated_at: number;
+        }>;
+        return rows.map((row) => ({
+          groupJid: row.group_jid,
+          gameId: row.game_id,
+          wasClosedBefore: Boolean(row.was_closed_before),
+          originalAdminJids: parseJsonStringArray(row.original_admin_jids),
+          demotedAdminJids: parseJsonStringArray(row.demoted_admin_jids),
+          createdAt: Number(row.created_at),
+          updatedAt: Number(row.updated_at),
+        }));
+      } catch {
+        // Fall back to memory map.
+      }
+    }
+    return Array.from(this.werewolfRecoveryMemory.values());
+  }
+
+  public deleteWerewolfRecovery(groupJid: string): void {
+    this.werewolfRecoveryMemory.delete(groupJid);
+    const db = this.ensureDb();
+    if (db) {
+      try {
+        db.prepare('DELETE FROM werewolf_group_recovery WHERE group_jid = ?').run(groupJid);
+      } catch {
+        // Ignore DB delete error.
+      }
+    }
+  }
+
+  private updateWerewolfRecoveryPartial(
+    record: WerewolfGroupRecoveryRecord,
+    updates: { wasClosedBefore: boolean; demotedAdminJids: string[] },
+  ): void {
+    const now = Date.now();
+    const next: WerewolfGroupRecoveryRecord = {
+      ...record,
+      wasClosedBefore: updates.wasClosedBefore,
+      demotedAdminJids: uniqueStrings(updates.demotedAdminJids),
+      updatedAt: now,
+    };
+    this.werewolfRecoveryMemory.set(record.groupJid, next);
+    const db = this.ensureDb();
+    if (db) {
+      try {
+        db.prepare(
+          `UPDATE werewolf_group_recovery
+           SET was_closed_before = ?, demoted_admin_jids = ?, updated_at = ?
+           WHERE group_jid = ? AND game_id = ?`,
+        ).run(
+          next.wasClosedBefore ? 1 : 0,
+          JSON.stringify(next.demotedAdminJids),
+          now,
+          next.groupJid,
+          next.gameId,
+        );
+      } catch {
+        // Keep in-memory copy updated.
+      }
+    }
+  }
+
+  public async restoreWerewolfGroup(
+    groupJid: string,
+    whatsappOverride?: WhatsAppPort,
+    opts?: { expectedGameId?: string; isCrashRecovery?: boolean },
+  ): Promise<boolean> {
+    if (this.inFlightWerewolfRecoveries.has(groupJid)) {
+      return false;
+    }
+
+    const active = this.sessions.get(groupJid);
+    if (opts?.expectedGameId && active && active.gameId !== opts.expectedGameId) {
+      return false;
+    }
+
+    const record = this.getWerewolfRecovery(groupJid);
+    if (opts?.expectedGameId && record && record.gameId !== opts.expectedGameId) {
+      return false;
+    }
+
+    const wa = whatsappOverride ?? this.whatsapp;
+    if (opts?.isCrashRecovery && (!wa || !wa.isConnected)) {
+      return false;
+    }
+
+    this.inFlightWerewolfRecoveries.add(groupJid);
+    try {
+      // 1. Always clear Werewolf dead-player system mutes
+      try {
+        this.moderationSuite?.clearSystemMutes(groupJid);
+      } catch {
+        // Fail-soft: never abort restoration on mute cleanup error.
+      }
+
+      // 2. Unlock group unless it was already closed (announcement) before the game
+      let unlockResolved = true;
+      const needsUnlock = !record || !record.wasClosedBefore;
+      if (needsUnlock) {
+        if (wa?.groupSettingUpdate) {
+          if (opts?.isCrashRecovery && !wa.isConnected) {
+            unlockResolved = false;
+          } else {
+            try {
+              await wa.groupSettingUpdate(groupJid, 'not_announcement');
+            } catch (err) {
+              unlockResolved = isPermanentWhatsAppModerationError(err);
+            }
+          }
+        } else if (opts?.isCrashRecovery) {
+          unlockResolved = false;
+        }
+      }
+
+      // 3. Re-promote temporarily demoted ordinary admins
+      let remainingDemoted: string[] = record ? [...record.demotedAdminJids] : [];
+      if (remainingDemoted.length > 0) {
+        if (wa?.groupParticipantsUpdate) {
+          if (opts?.isCrashRecovery && !wa.isConnected) {
+            // Leave remainingDemoted intact for retry once connected
+          } else {
+            try {
+              const results = await wa.groupParticipantsUpdate(
+                groupJid,
+                remainingDemoted,
+                'promote',
+              );
+              if (Array.isArray(results) && results.length > 0) {
+                const resolvedSet = new Set(
+                  results
+                    .filter((r) =>
+                      r.status === 'ok' ||
+                      r.status === '200' ||
+                      r.status === '403' ||
+                      r.status === '404',
+                    )
+                    .map((r) => r.participantJid),
+                );
+                remainingDemoted = remainingDemoted.filter((j) => !resolvedSet.has(j));
+              } else {
+                remainingDemoted = [];
+              }
+            } catch (batchErr) {
+              if (isPermanentWhatsAppModerationError(batchErr)) {
+                remainingDemoted = [];
+              } else if (remainingDemoted.length > 1) {
+                const stillPending: string[] = [];
+                for (const adminJid of remainingDemoted) {
+                  try {
+                    const res = await wa.groupParticipantsUpdate(groupJid, [adminJid], 'promote');
+                    if (
+                      Array.isArray(res) &&
+                      res.length > 0 &&
+                      res[0]?.status !== 'ok' &&
+                      res[0]?.status !== '200' &&
+                      res[0]?.status !== '403' &&
+                      res[0]?.status !== '404'
+                    ) {
+                      stillPending.push(adminJid);
+                    }
+                  } catch (singleErr) {
+                    if (!isPermanentWhatsAppModerationError(singleErr)) {
+                      stillPending.push(adminJid);
+                    }
+                  }
+                }
+                remainingDemoted = stillPending;
+              }
+            }
+          }
+        } else if (!opts?.isCrashRecovery) {
+          remainingDemoted = [];
+        }
+      }
+
+      // Guard against a brand-new session having started while WA calls were in flight
+      const latestRecord = this.getWerewolfRecovery(groupJid);
+      if (opts?.expectedGameId && latestRecord && latestRecord.gameId !== opts.expectedGameId) {
+        return false;
+      }
+
+      if (unlockResolved && remainingDemoted.length === 0) {
+        this.deleteWerewolfRecovery(groupJid);
+        return true;
+      }
+
+      if (record) {
+        this.updateWerewolfRecoveryPartial(record, {
+          wasClosedBefore: unlockResolved ? true : record.wasClosedBefore,
+          demotedAdminJids: remainingDemoted,
+        });
+      }
+      return false;
+    } finally {
+      this.inFlightWerewolfRecoveries.delete(groupJid);
+    }
+  }
+
+  public async recoverCrashedWerewolfGroups(whatsappOverride?: WhatsAppPort): Promise<number> {
+    const records = this.listWerewolfRecoveries().filter((r) => !this.sessions.has(r.groupJid));
+    if (records.length === 0) return 0;
+
+    const wa = whatsappOverride ?? this.whatsapp;
+
+    // System mutes live in SQLite and can always be cleared even before WhatsApp connects.
+    for (const rec of records) {
+      try {
+        this.moderationSuite?.clearSystemMutes(rec.groupJid);
+      } catch {
+        // Ignore.
+      }
+    }
+
+    // Strictly require a connected WhatsApp transport before touching/deleting recovery rows.
+    if (!wa) {
+      return 0;
+    }
+
+    if (!wa.isConnected) {
+      if (!this.unbindRecoveryConnectionListener) {
+        this.unbindRecoveryConnectionListener = wa.onConnectionState(async (event) => {
+          if (event.status !== 'connected') return;
+          const unbind = this.unbindRecoveryConnectionListener;
+          this.unbindRecoveryConnectionListener = undefined;
+          unbind?.();
+          await this.recoverCrashedWerewolfGroups(wa).catch(() => undefined);
+        });
+      }
+      return 0;
+    }
+
+    let recovered = 0;
+    for (const rec of records) {
+      if (this.sessions.has(rec.groupJid) || this.inFlightWerewolfRecoveries.has(rec.groupJid)) {
+        continue;
+      }
+      const ok = await this.restoreWerewolfGroup(rec.groupJid, wa, {
+        expectedGameId: rec.gameId,
+        isCrashRecovery: true,
+      });
+      if (ok) recovered += 1;
+    }
+
+    return recovered;
+  }
+
+  // ==========================================================================
+  // SESSION GENERATION, TIMERS & IDENTITY RESOLUTION
+  // ==========================================================================
 
   public setTimeoutBroadcastHandler(
     handler: (groupJid: string, output: ArcadeDispatchOutput) => Promise<void>,
@@ -201,6 +721,44 @@ export class ArcadeService {
     return undefined;
   }
 
+  public bumpSessionGeneration(
+    groupJid: string,
+  ): { generation: number; signal: AbortSignal } | null {
+    const session = this.sessions.get(groupJid);
+    if (!session) return null;
+    this.clearSessionTimer(session);
+    session.abortController.abort();
+    session.abortController = new AbortController();
+    session.generation += 1;
+    return { generation: session.generation, signal: session.abortController.signal };
+  }
+
+  public isSessionGenerationCurrent(groupJid: string, generation: number): boolean {
+    const session = this.sessions.get(groupJid);
+    return Boolean(session && session.generation === generation && !session.abortController.signal.aborted);
+  }
+
+  public registerSessionSubTimer(
+    groupJid: string,
+    delayMs: number,
+    callback: () => Promise<void> | void,
+  ): ReturnType<typeof setTimeout> | null {
+    const session = this.sessions.get(groupJid);
+    if (!session) return null;
+    const expectedGeneration = session.generation;
+    const handle = setTimeout(async () => {
+      session.extraTimers.delete(handle);
+      if (!this.isSessionGenerationCurrent(groupJid, expectedGeneration)) return;
+      try {
+        await callback();
+      } catch {
+        // Never allow unhandled timer rejections.
+      }
+    }, Math.max(0, delayMs));
+    session.extraTimers.add(handle);
+    return handle;
+  }
+
   private indexSessionPlayers(session: ActiveArcadeSession): void {
     const s = session.state;
     const jids = new Set<string>();
@@ -233,14 +791,34 @@ export class ArcadeService {
     }
   }
 
-  private clearSessionTimer(session: ActiveArcadeSession): void {
+  public clearSessionTimer(session: ActiveArcadeSession): void {
     if (session.timer) {
       clearTimeout(session.timer);
       session.timer = null;
     }
+    for (const subTimer of session.extraTimers) {
+      clearTimeout(subTimer);
+    }
+    session.extraTimers.clear();
   }
 
   private scheduleSessionTimerIfNeeded(session: ActiveArcadeSession): void {
+    // CRITICAL (#1): When Werewolf v2 pacing orchestrator is active, it owns all non-lobby
+    // phase timers (`session.extraTimers`). Check this guard BEFORE `clearSessionTimer` so
+    // player actions (`NIGHT_ACTION`, `VOTE`, `READY_TO_VOTE`, `STATUS`, `REVEAL_MAYOR`)
+    // never wipe active phase deadline sub-timers!
+    if (
+      session.gameType === 'werewolf' &&
+      this.werewolfPacingManaged &&
+      session.state?.status !== 'lobby'
+    ) {
+      if (session.timer) {
+        clearTimeout(session.timer);
+        session.timer = null;
+      }
+      return;
+    }
+
     this.clearSessionTimer(session);
     if (!this.enableAutoTimers) return;
 
@@ -250,7 +828,9 @@ export class ArcadeService {
         ? session.state.phaseTimeoutMs
         : engine.defaultTurnTimeoutMs;
 
+    const expectedGeneration = session.generation;
     session.timer = setTimeout(async () => {
+      if (!this.isSessionGenerationCurrent(session.groupJid, expectedGeneration)) return;
       const out = await this.triggerTurnTimeout(session.groupJid);
       if (out.handled && this.onTimeoutBroadcast) {
         await this.onTimeoutBroadcast(session.groupJid, out).catch(() => undefined);
@@ -373,6 +953,9 @@ export class ArcadeService {
       createdAt: Date.now(),
       updatedAt: Date.now(),
       timer: null,
+      generation: 1,
+      abortController: new AbortController(),
+      extraTimers: new Set(),
     };
 
     const isImmediateComplete = initialState.status === 'finished';
@@ -436,6 +1019,8 @@ export class ArcadeService {
 
     if (res.isGameOver) {
       this.clearSessionTimer(session);
+      session.abortController.abort();
+      session.generation += 1;
       this.sessions.delete(params.groupJid);
       this.clearSessionPlayerIndex(params.groupJid);
       await this.recordFinishedMatch(session, res.winnerJids ?? []);
@@ -522,9 +1107,14 @@ export class ArcadeService {
       }
     }
 
-    // 3. Werewolf secret DM night action: "<num>" | "kill <num>" | "terawang <num>" | "lindungi <num>" | "skip"
+    // 3. Werewolf v2 secret DM night action:
+    //    - skip / lewat / abstain
+    //    - Alpha Wolf Bloodlust double-kill: "double 3 5" | "bloodlust 3 5" | "3 5" | "#3 #5"
+    //    - Sheriff: "shoot 3" | "tembak 3" | "3"
+    //    - Tracker: "track 3" | "lacak 3" | "3"
+    //    - Wolf/Seer/Guardian/SK: "3" | "#3" | "kill 3" | "terawang 3" | "lindungi 3"
     if (session.gameType === 'werewolf' && session.state.status === 'night') {
-      if (/^(?:[!./?]?(?:ww|werewolf)\s+)?(?:skip|lewat)$/i.test(clean)) {
+      if (/^(?:[!./?]?(?:ww|werewolf)\s+)?(?:skip|lewat|abstain)$/i.test(clean)) {
         return await this.dispatchAction({
           groupJid: session.groupJid,
           renderPng: false,
@@ -536,10 +1126,10 @@ export class ArcadeService {
           },
         });
       }
-      const m = clean.match(
-        /^(?:(?:[!./?]?(?:ww|werewolf)\s+)?(?:kill|bunuh|mangsa|seer|terawang|cek|guard|lindungi|lindung|protect)\s+)?#?(\d{1,2})$/i,
+      const doubleMatch = clean.match(
+        /^(?:(?:[!./?]?(?:ww|werewolf)\s+)?(?:double|bloodlust|kill|bunuh|mangsa)\s+)?#?(\d{1,2})\s+#?(\d{1,2})$/i,
       );
-      if (m) {
+      if (doubleMatch) {
         return await this.dispatchAction({
           groupJid: session.groupJid,
           renderPng: false,
@@ -547,7 +1137,61 @@ export class ArcadeService {
             type: 'NIGHT_ACTION',
             playerJid: resolvedPlayerJid,
             isDirectMessage: true,
-            payload: { targetNumber: Number.parseInt(m[1], 10) },
+            payload: {
+              targetNumber: Number.parseInt(doubleMatch[1], 10),
+              secondTargetNumber: Number.parseInt(doubleMatch[2], 10),
+              bloodlust: true,
+            },
+          },
+        });
+      }
+      const singleMatch = clean.match(
+        /^(?:(?:[!./?]?(?:ww|werewolf)\s+)?(?:kill|bunuh|mangsa|seer|terawang|cek|guard|lindungi|lindung|protect|shoot|tembak|track|lacak|sk|serang)\s+)?#?(\d{1,2})$/i,
+      );
+      if (singleMatch) {
+        return await this.dispatchAction({
+          groupJid: session.groupJid,
+          renderPng: false,
+          action: {
+            type: 'NIGHT_ACTION',
+            playerJid: resolvedPlayerJid,
+            isDirectMessage: true,
+            payload: { targetNumber: Number.parseInt(singleMatch[1], 10) },
+          },
+        });
+      }
+    }
+
+    // 4. Werewolf v2 secret DM day voting: "3" | "#3" | "vote 3" | "pilih 3" | "skip"
+    if (session.gameType === 'werewolf' && session.state.status === 'day_vote_dm') {
+      if (
+        /^(?:(?:[!./?]?(?:ww|werewolf)\s+)?(?:vote|pilih|voting)\s+)?(?:skip|abstain|lewat)$/i.test(
+          clean,
+        )
+      ) {
+        return await this.dispatchAction({
+          groupJid: session.groupJid,
+          renderPng: false,
+          action: {
+            type: 'VOTE',
+            playerJid: resolvedPlayerJid,
+            isDirectMessage: true,
+            payload: { skip: true },
+          },
+        });
+      }
+      const voteMatch = clean.match(
+        /^(?:(?:[!./?]?(?:ww|werewolf)\s+)?(?:vote|pilih|voting)\s+)?#?(\d{1,2})$/i,
+      );
+      if (voteMatch) {
+        return await this.dispatchAction({
+          groupJid: session.groupJid,
+          renderPng: false,
+          action: {
+            type: 'VOTE',
+            playerJid: resolvedPlayerJid,
+            isDirectMessage: true,
+            payload: { targetNumber: Number.parseInt(voteMatch[1], 10) },
           },
         });
       }
@@ -570,6 +1214,8 @@ export class ArcadeService {
     session.updatedAt = Date.now();
 
     if (res.isGameOver) {
+      session.abortController.abort();
+      session.generation += 1;
       this.sessions.delete(groupJid);
       this.clearSessionPlayerIndex(groupJid);
       await this.recordFinishedMatch(session, res.winnerJids ?? []);
@@ -592,12 +1238,22 @@ export class ArcadeService {
     };
   }
 
-  public async cancelSession(groupJid: string): Promise<boolean> {
+  public async cancelSession(groupJid: string, whatsappOverride?: WhatsAppPort): Promise<boolean> {
     const session = this.sessions.get(groupJid);
     if (!session) return false;
+
+    const wasWerewolf = session.gameType === 'werewolf';
     this.clearSessionTimer(session);
+    session.abortController.abort();
+    session.generation += 1;
     this.sessions.delete(groupJid);
     this.clearSessionPlayerIndex(groupJid);
+
+    if (wasWerewolf) {
+      await this.restoreWerewolfGroup(groupJid, whatsappOverride, {
+        expectedGameId: session.gameId,
+      });
+    }
 
     return true;
   }
@@ -630,8 +1286,14 @@ export class ArcadeService {
   }
 
   public shutdown(): void {
+    const unbind = this.unbindRecoveryConnectionListener;
+    this.unbindRecoveryConnectionListener = undefined;
+    unbind?.();
+
     for (const session of this.sessions.values()) {
       this.clearSessionTimer(session);
+      session.abortController.abort();
+      session.generation += 1;
     }
     this.sessions.clear();
     this.playerGroupIndex.clear();

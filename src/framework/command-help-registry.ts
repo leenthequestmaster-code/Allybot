@@ -630,10 +630,11 @@ export const COMMAND_HELP_MAP: Readonly<Record<string, CommandHelpEntry>> = {
     type: 'C',
   },
   werewolf: {
-    summary: 'Main Werewolf klasik dengan peran rahasia lewat DM',
-    description: 'Permainan deduksi sosial di grup dengan peran Werewolf, Seer, Guardian, dan Villager serta fase malam dan sidang voting.',
-    usage: 'Format: !werewolf start | !ww join | !ww mulai | !ww vote @pemain',
-    examples: ['!ww start', '!ww join', '!ww mulai'],
+    summary: 'Main Werewolf v2 (12 peran, 3 faksi) dengan voting rahasia DM & Award Ceremony',
+    description: 'Permainan deduksi sosial Werewolf v2 untuk 5–16 pemain dengan 12 peran (Villager, Seer, Guardian, Sheriff, Mayor, Tracker, Werewolf, Alpha Wolf, Infected, Jester, Executioner, Serial Killer) dan 3 faksi (Warga Desa, Serigala, Netral). Alur meliputi prolog, kartu peran & aksi malam via DM, investigasi siang di grup, voting anonim terkunci via DM, moderasi arena (penonton dibisukan, larangan media/stiker/forward 2× peringatan = eliminasi), serta upacara penghargaan (Award Ceremony) di akhir pertandingan.',
+    usage: 'Format: !ww start (buka/mulai) | !ww join | !ww reveal | siap vote | !ww status | !ww stop',
+    examples: ['!ww start', '!ww join', '!ww reveal', '!ww stop'],
+    note: 'Bot wajib menjadi admin grup (5–16 pemain). Aksi malam dan surat suara voting dikirim secara rahasia lewat DM ke bot.',
     type: 'C',
   },
   arcade: {
