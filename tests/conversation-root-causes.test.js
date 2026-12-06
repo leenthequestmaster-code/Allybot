@@ -228,9 +228,9 @@ test('kualitatif: aturan FAKTA/INDIKATOR/INTERPRETASI/KESIMPULAN ada di blok atu
   assert.match(rules, /jangan nilai|tidak boleh keluar/)
 })
 
-test('kualitatif: resep tetap 12 dan total <= 1.600 karakter', () => {
-  assert.equal(AGENT_TOOL_RECIPES.length, 12)
+test('kualitatif: resep tetap 13 dan total <= 1.750 karakter', () => {
+  assert.equal(AGENT_TOOL_RECIPES.length, 13)
   const total = AGENT_TOOL_RECIPES.reduce((n, r) => n + r.length, 0)
-  assert.ok(total <= 1600, `total resep ${total} melebihi anggaran`)
+  assert.ok(total <= 1750, `total resep ${total} melebihi anggaran`)
   assert.ok(AGENT_TOOL_RECIPES[7].includes('kualitas CST'))
 })

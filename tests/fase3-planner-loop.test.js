@@ -145,12 +145,12 @@ test('Fase 3 telemetri: per tool — nama + sukses/gagal + hitungan + karakter h
   assert.equal(toolResultCharsOf({ a: 1 }), JSON.stringify({ a: 1 }).length)
 })
 
-test('Fase 3 prompt: 12 resep komposisi, total <= ~1.600 karakter', (t) => {
-  assert.equal(AGENT_TOOL_RECIPES.length, 12)
+test('Fase 3 prompt: 13 resep komposisi, total <= ~1.750 karakter', (t) => {
+  assert.equal(AGENT_TOOL_RECIPES.length, 13)
   const total = AGENT_TOOL_RECIPES.reduce((n, r) => n + r.length, 0)
-  t.diagnostic(`total karakter 12 resep: ${total} (anggaran <= ~1.600)`)
-  assert.ok(total <= 1600, `total resep ${total} melebihi anggaran ~1.600`)
-  assert.equal(total, 1522) // +339 dari resep 6 alias-resolve + resep 12 query_database (paket uji skala), 2026-12-05
+  t.diagnostic(`total karakter 13 resep: ${total} (anggaran <= ~1.750)`)
+  assert.ok(total <= 1750, `total resep ${total} melebihi anggaran ~1.750`)
+  assert.equal(total, 1701) // +179 dari resep 13 arsip grup sendiri (pasca-insiden 2026-12-06), di atas 1522
   // Resep memakai singkatan D1/D2/D3/D4/D5 (legendanya ada di bullet
   // resep di blok aturan tool); nama lengkap tool diperiksa di test
   // blok di bawah.
@@ -185,6 +185,11 @@ test('Fase 3 prompt: 12 resep komposisi, total <= ~1.600 karakter', (t) => {
   // tabel staff — kutip total dari amplop, jangan jumlahkan bucket.
   assert.match(AGENT_TOOL_RECIPES[11], /query_database tabel staff/)
   assert.match(AGENT_TOOL_RECIPES[11], /JANGAN jumlahkan bucket sendiri/)
+  // Resep 13 (pasca-insiden 2026-12-06): rekap grup sendiri yang lebih
+  // lama dari 24 jam lewat query_database arsip + tanggal — bukan
+  // read_group_history yang hanya menjangkau 24 jam terakhir.
+  assert.match(AGENT_TOOL_RECIPES[12], /query_database arsip/)
+  assert.match(AGENT_TOOL_RECIPES[12], /read_group_history hanya menjangkau 24 jam terakhir/)
 })
 
 test('Fase 3 prompt: blok aturan tool memuat resep + rencana + cap baru', () => {
@@ -192,7 +197,7 @@ test('Fase 3 prompt: blok aturan tool memuat resep + rencana + cap baru', () => 
   assert.match(block, /ATURAN WAJIB PEMANGGILAN TOOL/)
   // Legenda singkatan D1/D2/D3/D4/D5 memakai nama tool persis skema.
   assert.match(block, /D1=`search_cross_group_archive`, D2=`archive_aggregate`, D3=`list_directory`, D4=`lookup_person`, D5=`who_mentioned`/)
-  // Semua 12 resep ada di prompt (bukan hanya di konstanta).
+  // Semua 13 resep ada di prompt (bukan hanya di konstanta).
   for (const recipe of AGENT_TOOL_RECIPES) {
     assert.ok(block.includes(recipe), `resep hilang dari prompt: ${recipe.slice(0, 40)}`)
   }

@@ -1267,6 +1267,9 @@ export class AllybotMemoryService implements Service {
    * `groupJid` = grup yang ditanya (grup ini atau hasil resolve groupName
    * oleh pemanggil); wajib untuk arsip + group_members. Tabel virtual
    * `staff` tidak sampai ke sini. Semua hasil membawa amplop bukti.
+   * Tabel arsip di-route server-side dari tier groupJid (archiveTableFor)
+   * — pilihan tabel model diabaikan untuk arsip; koreksi tercatat di
+   * filtersApplied (tableRequested/tableCorrected).
    * `ownerJid` = JID peminta; WAJIB untuk tabel `user_memory_slots`
    * (T5-01): slot memori hanya dibaca untuk diri sendiri.
    */
@@ -1288,9 +1291,28 @@ export class AllybotMemoryService implements Service {
     if (where.role) filtersApplied.role = where.role
     if (where.slotKey) filtersApplied.slotKey = where.slotKey
     if (where.isMember !== undefined) filtersApplied.isMember = where.isMember
+    // Tabel arsip dikenali eksplisit — 'group_chat_archive' (legacy) TIDAK
+    // berakhiran '_group_chat_archive', jadi endsWith saja melewatkannya
+    // dan query legacy jatuh ke cabang user_memory_slots (insiden
+    // 2026-12-06: throw `column "sender_key" does not exist`).
+    const isArchive = spec.table === 'group_chat_archive' || spec.table.endsWith('_group_chat_archive')
+    const scopeGroupJid = groupJid ?? null
+    // Tabel arsip dipilih server-side dari tier grup (archiveTableFor) —
+    // pilihan tabel model TIDAK dipercaya: model pernah memilih tabel
+    // legacy (beku 30 Nov 2026) / publik untuk grup staff sehingga hasil
+    // 0 baris padahal arsip ada di tabel pillar (insiden 2026-12-06).
+    // Koreksi dicatat di amplop supaya model + log bisa melihatnya.
+    const effectiveTable = isArchive && scopeGroupJid
+      ? this.archiveTableFor(scopeGroupJid).replace('allybot_memory.', '')
+      : spec.table
+    if (isArchive && scopeGroupJid && effectiveTable !== spec.table) {
+      filtersApplied.table = effectiveTable
+      filtersApplied.tableRequested = spec.table
+      filtersApplied.tableCorrected = true
+    }
     const fail = (error: string): QueryDatabaseResult => ({
       ok: false,
-      table: spec.table,
+      table: effectiveTable,
       filtersApplied,
       fromWib: null,
       toWib: null,
@@ -1299,7 +1321,7 @@ export class AllybotMemoryService implements Service {
       partial: false,
       error,
     })
-    const tbl = QUERY_DATABASE_TABLES[spec.table]
+    const tbl = isArchive && scopeGroupJid ? this.archiveTableFor(scopeGroupJid) : QUERY_DATABASE_TABLES[spec.table]
     if (!tbl) return fail(`tabel tidak diizinkan: ${String(spec.table)}`)
     if (!this.sql) return fail('database tidak tersedia')
     // Tanggal WIB -> epoch, server-side (model tidak pernah menghitung epoch).
@@ -1315,8 +1337,6 @@ export class AllybotMemoryService implements Service {
       toMs = start + 24 * 3_600_000
     }
     if (fromMs !== null && toMs !== null && toMs <= fromMs) return fail('dateTo harus setelah dateFrom')
-    const isArchive = spec.table.endsWith('_group_chat_archive')
-    const scopeGroupJid = groupJid ?? null
     if (isArchive && !scopeGroupJid) return fail('arsip butuh grup — isi groupName atau tanya dari dalam grup')
     if (spec.table === 'group_members' && !scopeGroupJid) return fail('group_members butuh grup — isi groupName atau tanya dari dalam grup')
     // Pola filter pengirim: nama -> push_name ILIKE; digit -> ekor sender_jid.
@@ -1350,7 +1370,7 @@ export class AllybotMemoryService implements Service {
       const total = Number(countRows[0]?.total ?? 0)
       const fromWib = countRows[0]?.from_ms == null ? null : formatWibMs(Number(countRows[0].from_ms))
       const toWib = countRows[0]?.to_ms == null ? null : formatWibMs(Number(countRows[0].to_ms))
-      const base = { ok: true, table: spec.table, filtersApplied, fromWib, toWib, totalCount: total }
+      const base = { ok: true, table: effectiveTable, filtersApplied, fromWib, toWib, totalCount: total }
       if (spec.agg === 'count') return { ...base, returnedCount: 0, partial: false }
       if (spec.agg === 'group_by') {
         const limitPlusOne = limit + 1
