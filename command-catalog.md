@@ -21,7 +21,7 @@ Skenario: **full** — permukaan terluas yang bisa dihidupkan produksi (semua fl
 | `MENFESS_ENABLED` | `true` |
 | `REMOVEBG_API_KEY` terset | `tidak (maka !removebg hidden)` |
 
-Total: **226 command** (158 terlihat di `!menu`, 68 hidden).
+Total: **227 command** (159 terlihat di `!menu`, 68 hidden).
 
 ## Cara baca
 
@@ -29,7 +29,7 @@ Total: **226 command** (158 terlihat di `!menu`, 68 hidden).
 - Penanda `[hidden]` = command tersembunyi dari menu utama tapi tetap bisa dipakai.
 - Kolom **Akses** diturunkan dari `permission` registry: Member = tanpa permission, Admin grup = `group.admin`, Owner = `bot.owner`, Developer = `developer.mode.*`.
 - Kolom **Kondisi** = kondisi `src/index.ts` yang menghidupkan plugin pemilik command. `Selalu` = diregistrasi tanpa kondisi.
-- Kolom **Contoh** diambil dari `COMMAND_HELP_MAP` bila ada; 147 dari 226 command belum punya entri bantuan di sana dan ditandai '—' — contoh TIDAK dikarang.
+- Kolom **Contoh** diambil dari `COMMAND_HELP_MAP` bila ada; 147 dari 227 command belum punya entri bantuan di sana dan ditandai '—' — contoh TIDAK dikarang.
 
 ## Catatan penting
 
@@ -82,7 +82,7 @@ Nama-nama ini diklaim katalog lama (terakhir diubah 2026-10-10) tetapi tidak ter
 | `!syncmembers` [hidden] | Owner | Selalu | Sinkronisasi daftar member resmi dari WhatsApp socket ke memory & DB (Owner only) | — |
 | `!vps` (hostinfo, sysinfo) [hidden] | Owner | Selalu | Snapshot performa dan resource server VPS (Owner only) | — |
 
-## fun (23)
+## fun (24)
 
 | Command | Akses | Kondisi | Fungsi | Contoh |
 |---|---|---|---|---|
@@ -101,6 +101,7 @@ Nama-nama ini diklaim katalog lama (terakhir diubah 2026-10-10) tetapi tidak ter
 | `!dare` (tantangan) [hidden] | Member | Selalu | Dapatkan tantangan ringan yang aman | Cukup ketik !dare. |
 | `!rps` (suit) | Member | Selalu | Main batu gunting kertas PvP (Private Chat) | Format: !rps challenge @pemain (di grup) lalu !rps <batu\|gunting\|kertas> (di PM) |
 | `!8ball` | Member | Selalu | Jawab pertanyaan dengan permainan delapan bola | Format: !8ball <pertanyaan> |
+| `!potret` | Member | Selalu | Lihat satu potret Chlona | Cukup ketik !potret. |
 | `!wordle` (katla) | Member | BOT_PROFILE=general | Tebak kata 5 huruf KBBI dalam 6 kesempatan (hijau/kuning/abu) | Format: !wordle start \| !wordle <kata 5 huruf> |
 | `!lms` (kuislms, lastman) | Member | BOT_PROFILE=general | Kuis eliminasi massal: jawab rahasia via DM, yang salah gugur | Format: !lms start \| !lms join \| !lms mulai |
 | `!blackjack` (21, bj) | Member | BOT_PROFILE=general | Mainkan Blackjack 21 kasino vs Dealer AI (hit, stand, double) | Format: !blackjack start \| !bj join \| !bj deal \| !bj <hit\|stand\|double> |
@@ -312,4 +313,4 @@ Nama-nama ini diklaim katalog lama (terakhir diubah 2026-10-10) tetapi tidak ter
 | `!setmenfess` (menfessquota, setkuotamenfess, setmenfes) [hidden] | Owner | MENFESS_ENABLED=true, BOT_PROFILE=general | Atur kuota harian Menfess untuk pengguna tertentu (Owner only). | — |
 | `!sholat` | Member | BOT_PROFILE=general | Cek jadwal sholat hari ini atau kelola reminder grup | Format: !sholat <nama kota> |
 
-Total: 226 command terdaftar (skenario full, profil general). Regenerasi: `node scripts/generate-command-catalog.mjs`.
+Total: 227 command terdaftar (skenario full, profil general). Regenerasi: `node scripts/generate-command-catalog.mjs`.

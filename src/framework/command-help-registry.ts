@@ -580,6 +580,13 @@ export const COMMAND_HELP_MAP: Readonly<Record<string, CommandHelpEntry>> = {
     examples: ['!8ball apakah hari ini bakal hujan?'],
     type: 'C',
   },
+  potret: {
+    summary: 'Lihat satu potret Chlona',
+    description: 'Tampilkan satu potret Chlona dari perpustakaan visual yang sudah dikurasi, dipilih acak tanpa pengulangan berurutan.',
+    usage: 'Cukup ketik !potret.',
+    examples: ['!potret'],
+    type: 'N',
+  },
   wordle: {
     summary: 'Tebak kata baku 5 huruf KBBI dalam 6 percobaan',
     description: 'Permainan tebak kata 5 huruf bahasa Indonesia dengan petunjuk warna hijau, kuning, dan abu-abu pada papan visual.',

@@ -48,7 +48,7 @@ test('utility module split preserves canonical command registration parity', () 
   const registry = createRegistry(fakeWhatsapp())
   assert.deepEqual(registry.list().map((command) => command.name), [
     'commands', 'searchcmd', 'about', 'version', 'support',
-    'time', 'date', 'donasi', 'setdonasi', 'label', 'random', 'choose', 'flip', 'roll', 'truth', 'dare', 'rps', '8ball',
+    'time', 'date', 'donasi', 'setdonasi', 'label', 'random', 'choose', 'flip', 'roll', 'truth', 'dare', 'rps', '8ball', 'potret',
   ])
   assert.deepEqual(registry.get('dice')?.aliases, ['dice'])
   assert.deepEqual(registry.get('suit')?.aliases, ['suit'])

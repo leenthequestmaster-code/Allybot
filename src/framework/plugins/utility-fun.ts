@@ -1,4 +1,9 @@
 import { randomInt, createHash } from 'node:crypto'
+import {
+  getChlonaPortraitPicker,
+  loadChlonaPortrait,
+  pickChlonaCaption,
+} from '../../services/chlona-visual-service.js'
 import type { CommandContext, PluginContext } from '../contracts.js'
 
 const FUN_COOLDOWN_MS = 1_500
@@ -614,6 +619,40 @@ export function registerUtilityFunCommands(context: PluginContext): void {
         return
       }
       await commandContext.reply(`🎱 *${question}*\n${randomChoice(EIGHT_BALL_ANSWERS)}`)
+    },
+  })
+
+  context.commands.register({
+    name: 'potret',
+    description: 'Lihat satu potret Chlona',
+    category: 'fun',
+    menuOrder: 18,
+    cooldownMs: FUN_COOLDOWN_MS,
+    handler: async (commandContext) => {
+      const whatsapp = commandContext.whatsapp
+      // Jangan ekstrak metodenya (this hilang) — panggil sebagai metode.
+      if (!whatsapp.sendMedia) {
+        await commandContext.reply('Maaf, aku lagi nggak bisa kirim foto sekarang.')
+        return
+      }
+      try {
+        const picker = await getChlonaPortraitPicker()
+        const portrait = picker.next()
+        if (!portrait) {
+          await commandContext.reply('Maaf, potretku lagi nggak ketemu. Coba lagi nanti, ya.')
+          return
+        }
+        const photo = await loadChlonaPortrait(portrait)
+        await whatsapp.sendMedia(commandContext.message.remoteJid, {
+          kind: 'image',
+          data: photo.data,
+          mimeType: photo.mimeType,
+          caption: pickChlonaCaption(),
+        })
+      } catch (err) {
+        commandContext.logger?.warn?.({ err }, 'Gagal mengirim potret Chlona')
+        await commandContext.reply('Maaf, potretku gagal kekirim. Coba lagi sebentar, ya.')
+      }
     },
   })
 }

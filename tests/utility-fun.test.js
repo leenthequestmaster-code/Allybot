@@ -20,6 +20,7 @@ class FakeCore {
   onGroupParticipantUpdate(listener) { this.groupParticipantListeners.add(listener); return () => this.groupParticipantListeners.delete(listener) }
   onConnectionState(listener) { this.connections.add(listener); return () => this.connections.delete(listener) }
   async sendText(remoteJid, text, options) { this.sent.push({ remoteJid, text, options }) }
+  async sendMedia(remoteJid, payload) { this.sent.push({ remoteJid, media: payload }) }
   async start() {}
   async close() {}
   async emitMessage(message) {
@@ -67,7 +68,7 @@ test('utility-fun registers the fun command surface with aliases and category', 
   const harness = await createHarness()
   try {
     const names = harness.app.commands.list().map((command) => command.name)
-    for (const name of ['random', 'choose', 'flip', 'roll', 'truth', 'dare', 'rps', '8ball']) {
+    for (const name of ['random', 'choose', 'flip', 'roll', 'truth', 'dare', 'rps', '8ball', 'potret']) {
       assert.equal(names.includes(name), true, `missing fun command ${name}`)
     }
     assert.equal(harness.app.commands.get('dice')?.name, 'roll')
@@ -496,5 +497,25 @@ test('choose and 8ball sanitize markdown asterisks and newlines and support dyna
     assert.doesNotMatch(rpsHelp.text, /\*\*Private Chat/)
   } finally {
     await app.stop()
+  }
+})
+
+test('potret mengirim satu potret kurasi dengan caption', async () => {
+  const harness = await createHarness()
+  try {
+    const [first] = await harness.send('potret-1', nextSender(), '120363200000000201@g.us', '!potret')
+    assert.ok(first.media, 'expected a media reply')
+    assert.equal(first.media.kind, 'image')
+    assert.ok(first.media.mimeType.startsWith('image/'))
+    assert.ok(first.media.data.length > 0)
+    assert.ok(typeof first.media.caption === 'string' && first.media.caption.length > 0)
+    const [second] = await harness.send('potret-2', nextSender(), '120363200000000202@g.us', '!potret')
+    assert.ok(second.media, 'expected a second media reply')
+    assert.ok(
+      !Buffer.from(second.media.data).equals(Buffer.from(first.media.data)),
+      'expected two different portraits',
+    )
+  } finally {
+    await harness.app.stop()
   }
 })
