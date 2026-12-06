@@ -10,6 +10,7 @@ export type CoreConnectionStatus =
   | 'failed'
 
 export type CoreMediaKind = 'image' | 'video' | 'audio' | 'document' | 'sticker'
+export type CoreNonTextKind = 'ptv' | 'poll' | 'contact' | 'location' | 'event' | 'album' | 'order' | 'interactive'
 export interface CoreMediaDescriptor {
   readonly kind: CoreMediaKind
   readonly mimeType?: string
@@ -40,6 +41,8 @@ export interface CoreMessage {
   readonly quotedSenderJid?: string
   readonly media?: CoreMediaDescriptor
   readonly quotedMedia?: CoreMediaDescriptor
+  readonly nonTextKind?: CoreNonTextKind
+  readonly isForwarded?: boolean
   readonly groupName?: string
   readonly pushName?: string
   /** Epoch timestamp in milliseconds from the message payload. */

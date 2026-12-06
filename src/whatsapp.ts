@@ -33,6 +33,7 @@ import type {
   CoreMessage,
   CoreMediaDescriptor,
   CoreMediaKind,
+  CoreNonTextKind,
   GroupParticipantRole,
   WhatsAppGroupMetadata,
   WhatsAppGroupSummary,
@@ -66,6 +67,22 @@ const MEDIA_DESCRIPTOR_KEYS: readonly [CoreMediaKind, string][] = [
   ['audio', 'audioMessage'],
   ['document', 'documentMessage'],
   ['sticker', 'stickerMessage'],
+]
+const NON_TEXT_KIND_KEYS: readonly [CoreNonTextKind, string][] = [
+  ['ptv', 'ptvMessage'],
+  ['poll', 'pollCreationMessage'],
+  ['poll', 'pollCreationMessageV2'],
+  ['poll', 'pollCreationMessageV3'],
+  ['contact', 'contactMessage'],
+  ['contact', 'contactsArrayMessage'],
+  ['location', 'locationMessage'],
+  ['location', 'liveLocationMessage'],
+  ['event', 'eventMessage'],
+  ['album', 'albumMessage'],
+  ['order', 'orderMessage'],
+  ['interactive', 'interactiveMessage'],
+  ['interactive', 'buttonsMessage'],
+  ['interactive', 'listMessage'],
 ]
 const MEDIA_DOWNLOAD_MAX_BYTES = 25 * 1024 * 1024
 const MEDIA_DOWNLOAD_TIMEOUT_MS = 20_000
@@ -156,6 +173,18 @@ function mediaDescriptorFromContent(content: WAMessage['message'] | null | undef
   return undefined
 }
 
+function nonTextKindFromContent(content: WAMessage['message'] | null | undefined): CoreNonTextKind | undefined {
+  const unwrapped = deepUnwrapMessageContent(content)
+  if (!unwrapped) return undefined
+  for (const [kind, key] of NON_TEXT_KIND_KEYS) {
+    const candidate = unwrapped[key]
+    if (candidate && typeof candidate === 'object') {
+      return kind
+    }
+  }
+  return undefined
+}
+
 const PROFILE_PICTURE_TIMEOUT_MS = 5_000
 const PROFILE_PICTURE_CACHE_TTL_MS = 5 * 60_000
 
@@ -214,16 +243,27 @@ export function extractButtonId(message: WAMessage): string | undefined {
   }
 }
 
-function extractContextInfo(message: WAMessage) {
-  const normalized = normalizeMessageContent(message.message) ?? message.message
-  return (
+function extractContextInfo(message: WAMessage): proto.IContextInfo | null | undefined {
+  const unwrapped = deepUnwrapMessageContent(message.message)
+  const normalized = (unwrapped ?? normalizeMessageContent(message.message) ?? message.message) as
+    | (proto.IMessage & Record<string, unknown>)
+    | null
+    | undefined
+  const known =
     normalized?.extendedTextMessage?.contextInfo ??
     normalized?.imageMessage?.contextInfo ??
     normalized?.videoMessage?.contextInfo ??
     normalized?.audioMessage?.contextInfo ??
     normalized?.documentMessage?.contextInfo ??
     normalized?.stickerMessage?.contextInfo
-  )
+  if (known) return known
+  if (normalized) {
+    for (const [, key] of NON_TEXT_KIND_KEYS) {
+      const candidate = normalized[key] as { contextInfo?: proto.IContextInfo | null } | undefined
+      if (candidate?.contextInfo) return candidate.contextInfo
+    }
+  }
+  return undefined
 }
 
 function extractMentionedJids(message: WAMessage): readonly string[] {
@@ -1598,6 +1638,10 @@ export class WhatsAppConnection implements WhatsAppPort, NativeQuickReplyTranspo
       const quotedMessageId = contextInfo?.stanzaId
       const media = mediaDescriptorFromContent(message.message)
       const quotedMedia = mediaDescriptorFromContent(contextInfo?.quotedMessage, true)
+      const nonTextKind = nonTextKindFromContent(message.message)
+      const isForwarded =
+        contextInfo?.isForwarded === true ||
+        (typeof contextInfo?.forwardingScore === 'number' && contextInfo.forwardingScore > 0)
       const rawQuotedSenderJid = contextInfo?.participant
       const quotedSenderJid = rawQuotedSenderJid
         ? await normalizeContactJid(rawQuotedSenderJid, this.resolvePnForLid)
@@ -1630,6 +1674,8 @@ export class WhatsAppConnection implements WhatsAppPort, NativeQuickReplyTranspo
         ...(quotedSenderJid ? { quotedSenderJid } : {}),
         ...(media ? { media } : {}),
         ...(quotedMedia ? { quotedMedia } : {}),
+        ...(nonTextKind ? { nonTextKind } : {}),
+        ...(isForwarded ? { isForwarded: true } : {}),
         ...(groupName ? { groupName } : {}),
         timestamp,
         receivedAt,
