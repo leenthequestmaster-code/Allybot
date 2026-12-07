@@ -96,6 +96,38 @@ export function cleanTextForSpeech(text: string): string {
     .trim()
 }
 
+/**
+ * Short notice sent together with a voice note when the audio was served by the
+ * backup voice (Fish Audio unavailable). Human wording only — no internal names
+ * (no "Fish", "Google", "API", "fallback") and no technical detail.
+ */
+export const VOICE_FALLBACK_NOTICE =
+  'Suara utamaku sedang tidak tersedia, jadi pesan suara ini pakai suara cadangan dulu ya~ 🎙️'
+
+/**
+ * Truncate text for TTS at the last sentence boundary before `maxLength`
+ * (a sentence-ending `.` / `!` / `?` / `…` followed by whitespace or end of
+ * string), so a voice note never ends mid-sentence. Falls back to the last
+ * word boundary, and only then to a hard cut. Text within the limit is
+ * returned unchanged.
+ */
+export function truncateSpeechText(text: string, maxLength = 500): string {
+  if (text.length <= maxLength) return text
+  const head = text.slice(0, maxLength)
+  for (let i = head.length - 1; i >= 0; i--) {
+    const ch = head[i]
+    if (
+      (ch === '.' || ch === '!' || ch === '?' || ch === '…') &&
+      (i === head.length - 1 || /\s/.test(head[i + 1]))
+    ) {
+      return head.slice(0, i + 1).trimEnd()
+    }
+  }
+  const lastSpace = head.lastIndexOf(' ')
+  if (lastSpace > 0) return head.slice(0, lastSpace)
+  return head
+}
+
 
 /**
  * Economy mutation and sensitive commands that MUST be typed manually with a prefix
@@ -730,7 +762,7 @@ export function createAiPlugin(options: AiPluginOptions = {}): Plugin {
               try {
                 if (commandContext.sendPresence) await commandContext.sendPresence('recording')
                 const cleanSpeech = cleanTextForSpeech(formattedReply)
-                const speech = await synthesizeNaturalSpeech(cleanSpeech.slice(0, 500))
+                const speech = await synthesizeNaturalSpeech(truncateSpeechText(cleanSpeech), { logger: commandContext.logger })
                 await commandContext.whatsapp.sendMedia(commandContext.message.remoteJid, {
                   kind: 'audio',
                   data: speech.audioData,
@@ -739,6 +771,11 @@ export function createAiPlugin(options: AiPluginOptions = {}): Plugin {
                   durationSeconds: speech.durationSeconds,
                   ptt: true,
                 })
+                if (speech.provider === 'google') {
+                  try {
+                    await commandContext.reply(VOICE_FALLBACK_NOTICE)
+                  } catch {}
+                }
                 voiceReplySent = true
               } catch (err) {
                 commandContext.logger.warn({ err }, 'failed generating voice reply for !ai')
@@ -1078,7 +1115,7 @@ export function createAiPlugin(options: AiPluginOptions = {}): Plugin {
             try {
               await sendPresence('recording')
               const cleanSpeech = cleanTextForSpeech(formattedReply)
-              const speech = await synthesizeNaturalSpeech(cleanSpeech.slice(0, 500))
+              const speech = await synthesizeNaturalSpeech(truncateSpeechText(cleanSpeech), { logger: context.logger })
               await whatsapp.sendMedia(message.remoteJid, {
                 kind: 'audio',
                 data: speech.audioData,
@@ -1087,6 +1124,9 @@ export function createAiPlugin(options: AiPluginOptions = {}): Plugin {
                 durationSeconds: speech.durationSeconds,
                 ptt: true,
               })
+              if (speech.provider === 'google') {
+                await whatsapp.sendText(message.remoteJid, VOICE_FALLBACK_NOTICE).catch(() => {})
+              }
               voiceReplySent = true
             } catch (err) {
               context.logger.warn({ err }, 'failed generating voice reply for mention')
@@ -1211,7 +1251,7 @@ export function createAiPlugin(options: AiPluginOptions = {}): Plugin {
             return
           }
           try {
-            const speech = await synthesizeNaturalSpeech(text)
+            const speech = await synthesizeNaturalSpeech(text, { logger: commandContext.logger })
             if (commandContext.whatsapp.sendMedia) {
               await commandContext.whatsapp.sendMedia(commandContext.message.remoteJid, {
                 kind: 'audio',
@@ -1221,6 +1261,11 @@ export function createAiPlugin(options: AiPluginOptions = {}): Plugin {
                 durationSeconds: speech.durationSeconds,
                 ptt: true,
               })
+              if (speech.provider === 'google') {
+                try {
+                  await commandContext.reply(VOICE_FALLBACK_NOTICE)
+                } catch {}
+              }
             } else {
               await commandContext.reply('Pesan suara belum bisa kekirim nih, coba lagi nanti ya~ 🎙️')
             }
