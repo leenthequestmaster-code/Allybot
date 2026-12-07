@@ -14,6 +14,7 @@ import {
   WEREWOLF_BANNERS,
   buildWerewolfLobbyBroadcast,
   createArcadeEngineRegistry,
+  formatCashGunsTargetList,
 } from './arcade-engines.js';
 import { renderArcadeGameStatePng } from './arcade-renderer.js';
 import type { Service, ServiceContext, WhatsAppPort } from '../../framework/contracts.js';
@@ -133,15 +134,14 @@ function cashGunsAimHint(state: unknown, shooterJid: string, detail?: string): s
   const players: GamePlayer[] = Array.isArray((state as { players?: unknown })?.players)
     ? ((state as { players: GamePlayer[] }).players ?? [])
     : [];
-  const opponents = players.filter((pl) => pl.jid !== shooterJid && !pl.isEliminated);
-  const example = opponents[0]?.name?.replace(/[`\n\r]/g, '') || 'Budi';
-  const targets = opponents.map((pl) => pl.name || pl.jid.split('@')[0]).join(', ') || '—';
+  const firstOpponentIdx = players.findIndex((pl) => pl.jid !== shooterJid && !pl.isEliminated);
+  const example = firstOpponentIdx >= 0 ? `${firstOpponentIdx + 1}` : '2';
   const status = (state as { status?: string })?.status;
   const phaseNote =
     status && status !== 'aiming' ? `Sekarang bukan fase membidik (fase: ${status}). ` : '';
   return (
-    `${phaseNote}🔫 Format bidikan: \`aim @${example} click\` atau \`aim @${example} bang\`` +
-    `${detail ? ` — ${detail}` : ''}\nTarget di ronde ini: ${targets}. Boleh pakai nama atau nomor HP target.`
+    `${phaseNote}🔫 Balas nomor target + peluru — contoh: \`${example} click\` atau \`${example} bang\`` +
+    `${detail ? ` — ${detail}` : ''}\n🎯 Target:\n${formatCashGunsTargetList(players, shooterJid) || '—'}`
   );
 }
 
@@ -1154,11 +1154,30 @@ export class ArcadeService implements Service {
     if (mentionedJids?.[0]) {
       return { kind: 'action', targetJid: this.resolveSessionPlayerJid(session, mentionedJids[0]), bullet };
     }
-    if (!targetText) return hint('tulis target bidikan (nama atau nomor HP).');
+    if (!targetText) return hint('tulis nomor target (contoh: `2 click`).');
 
     const bare = targetText.replace(/^@+/, '').replace(/[.,!?:;]+$/g, '').trim();
 
-    // 2. Nomor HP: cocokkan lewat alias LID/PN seperti sebelumnya.
+    // 2. Nomor urut target ala Werewolf (#1..#N, urut gabung, 1-based, stabil):
+    //    "3 click" / "#3 bang" / "aim 3 click". Angka 1-2 digit tidak mungkin
+    //    nomor HP, jadi tidak bentrok dengan pencocokan nomor HP di bawah.
+    const seatMatch = bare.match(/^#?(\d{1,2})$/);
+    if (seatMatch) {
+      const seat = Number.parseInt(seatMatch[1], 10);
+      if (seat < 1 || seat > players.length) {
+        return hint(`nomor ${seat} di luar jangkauan (1–${players.length}).`);
+      }
+      const seated = players[seat - 1];
+      if (seated.isEliminated) {
+        return hint(`#${seat} ${seated.name} sudah gugur.`);
+      }
+      if (seated.jid === shooterJid) {
+        return hint('tidak bisa membidik diri sendiri.');
+      }
+      return { kind: 'action', targetJid: seated.jid, bullet };
+    }
+
+    // 3. Nomor HP: cocokkan lewat alias LID/PN seperti sebelumnya.
     if (/^\d+$/.test(bare)) {
       const matchedPlayer = players.find((pl) => {
         const keys = this.collectIdentityKeys(pl.jid);
@@ -1170,7 +1189,7 @@ export class ArcadeService implements Service {
       return { kind: 'action', targetJid, bullet };
     }
 
-    // 3. Nama pemain: persis (case-insensitive), lalu awalan unik, lalu substring unik.
+    // 4. Nama pemain: persis (case-insensitive), lalu awalan unik, lalu substring unik.
     const needle = bare.toLowerCase();
     const byName = (pred: (name: string) => boolean): GamePlayer[] =>
       players.filter((pl) => pred((pl.name ?? '').toLowerCase()));
@@ -1217,11 +1236,11 @@ export class ArcadeService implements Service {
       }
     }
 
-    // 2. Cash & Guns secret DM aim: "aim @<nama/nomor> click|bang"
-    //    Target boleh nama pemain (yang diketahui manusia) atau nomor HP,
-    //    dan boleh datang dari mentionedJids terstruktur — bukan cuma @digit
-    //    di teks. Upaya membidik yang tidak bisa diparse dibalas petunjuk
-    //    format, bukan ditelan diam-diam tanpa kabar.
+    // 2. Cash & Guns secret DM aim: "<nomor> click|bang" ala Werewolf
+    //    ("3 click", "#3 bang", "aim 3 click"); format lama "aim @<nama>
+    //    click|bang" tetap diterima sebagai fallback (lihat parseCashGunsAim).
+    //    Upaya membidik yang tidak bisa diparse dibalas petunjuk format +
+    //    daftar target bernomor, bukan ditelan diam-diam tanpa kabar.
     if (session.gameType === 'cash_and_guns' && isCashGunsAimAttempt(clean)) {
       const parsed = this.parseCashGunsAim(session, resolvedPlayerJid, clean, params.mentionedJids);
       if (parsed.kind === 'hint') {

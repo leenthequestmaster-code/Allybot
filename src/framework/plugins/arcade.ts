@@ -230,6 +230,13 @@ export function isArcadeMoveOrDm(
   if (session.gameType === 'blackjack' && /^(hit|stand|double)$/i.test(text)) {
     return true;
   }
+  if (
+    session.gameType === 'cash_and_guns' &&
+    (session.state as { status?: string })?.status === 'courage' &&
+    /^(stand|duck)$/i.test(text)
+  ) {
+    return true;
+  }
   if (session.gameType === 'ludo' && /^(roll|kocok|lempar)$/i.test(text)) {
     return true;
   }
@@ -576,8 +583,8 @@ export const ARCADE_GAME_GUIDES: Partial<Record<ArcadeGameType, (prefix: string)
     '',
     '*Ronde:*',
     `1. Lobi: \`${p}cng start\` | Gabung: \`${p}cng join\` | Mulai: \`${p}cng mulai\``,
-    `2. *Fase Bidik (di DM)*: ketik \`aim @Budi click\` atau \`aim @Budi bang\` (target boleh nama atau nomor HP)`,
-    `3. *Fase Nyali (di grup)*: pilih \`${p}cng stand\` (tahan) atau \`${p}cng duck\` (tiarap)`,
+    `2. *Fase Bidik (di DM)*: balas nomor target + peluru — contoh \`2 click\` atau \`2 bang\` (daftar target bernomor dikirim tiap ronde)`,
+    `3. *Fase Nyali (di grup)*: ketik \`stand\` (tahan) atau \`duck\` (tiarap) saja — tanpa \`cng\``,
     '',
     'Kena 3 peluru BANG = gugur. Yang bertahan membagi jarahan.',
   ].join('\n'),
@@ -2866,6 +2873,35 @@ export function createArcadePlugin(
         // 2. In-Group Ambient Game Actions
         const session = svc.getActiveSession(message.remoteJid);
         if (!session) return;
+
+        // Cash & Guns courage: `stand` / `duck` polos di grup (boleh diawali
+        // `!`), hanya saat sesi CNG aktif di fase nyali — disamakan dengan
+        // pola kata-polos Blackjack (scoped per gameType + status). Pesan
+        // berprefix dilewati di bawah, jadi `!stand`/`!duck` harus ditangani
+        // di sini, sebelum prefix-skip. (`!stand`/`!duck` tidak memicu saran
+        // typo: tidak ada perintah terdaftar yang mirip — diverifikasi.)
+        const courageMatch = rawText.match(/^[!./?]?(stand|duck)$/i);
+        if (
+          session.gameType === 'cash_and_guns' &&
+          (session.state as { status?: string })?.status === 'courage' &&
+          courageMatch
+        ) {
+          const out = await svc.dispatchAction({
+            groupJid: message.remoteJid,
+            action: {
+              type: 'COURAGE',
+              playerJid: message.senderJid
+                ? normalizeWhatsAppUserJid(message.senderJid)
+                : message.remoteJid,
+              payload: {
+                playerName: message.pushName || 'Player',
+                decision: courageMatch[1].toUpperCase() as 'STAND' | 'DUCK',
+              },
+            },
+          });
+          await dispatchOutput(null, out, activeWhatsapp, message.remoteJid);
+          return;
+        }
 
         // Skip standard prefixed commands
         const prefix = context.config?.commandPrefix || '!';
