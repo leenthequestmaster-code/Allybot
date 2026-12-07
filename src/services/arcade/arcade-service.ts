@@ -145,6 +145,30 @@ function cashGunsAimHint(state: unknown, shooterJid: string, detail?: string): s
   );
 }
 
+/**
+ * Pesan awal Wordle: cara main + arti warna + format tebakan + sisa tebakan.
+ *
+ * Panduan yang sama juga ada di ARCADE_GAME_GUIDES.wordle (arcade.ts) tapi
+ * hanya tampil saat pemain mengetik `!wordle` / `help` — pemain baru yang
+ * langsung `!wordle start` tidak pernah melihatnya. Karena itu pesan awal
+ * sesi membawa sendiri instruksi singkatnya (tetap 5 huruf, 6 tebakan).
+ */
+function buildWordleStartBroadcast(displayName: string, maxAttempts: number): string {
+  return [
+    `🎮 *${displayName}* berhasil disiapkan!`,
+    '',
+    `Tebak kata rahasia 5 huruf dalam ${maxAttempts} kesempatan.`,
+    '',
+    '🟩 Hijau: huruf & posisi tepat',
+    '🟨 Kuning: huruf ada di kata, posisi salah',
+    '⬛ Abu: huruf tidak ada di kata',
+    '',
+    'Cara menebak: ketik langsung kata 5 huruf, atau `!wordle <kata>` — contoh: `!wordle rumah`.',
+    `Sisa tebakan: *${maxAttempts}/${maxAttempts}*.`,
+  ].join('\n');
+}
+
+
 export class ArcadeService implements Service {
   public readonly name = 'arcade';
   private readonly engines = createArcadeEngineRegistry();
@@ -1044,6 +1068,11 @@ export class ArcadeService implements Service {
         broadcastMessage:
           params.gameType === 'werewolf'
             ? buildWerewolfLobbyBroadcast(initialState as any)
+            : params.gameType === 'wordle'
+              ? buildWordleStartBroadcast(
+                  engine.displayName,
+                  (initialState as { maxAttempts?: number }).maxAttempts ?? 6,
+                )
             : `🎮 *${engine.displayName}* berhasil disiapkan!`,
       },
     };

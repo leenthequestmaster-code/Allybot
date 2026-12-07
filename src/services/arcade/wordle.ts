@@ -431,6 +431,7 @@ export class WordleEngine implements GameEngine<WordleState, WordleAction> {
         '',
         ...boardHistoryLines,
         '',
+        '🟩 tepat • 🟨 ada, posisi salah • ⬛ tidak ada',
         `Sisa kesempatan: *${next.maxAttempts - attemptNumber}* percobaan.`,
       ].join('\n'),
     };

@@ -587,6 +587,28 @@ describe('arcade plugin router contract', () => {
       assert.equal(state.attempts.length, 1);
       assert.equal(state.attempts[0].word, 'CRANE');
     });
+
+    test('`!wordle start` menampilkan cara main + arti warna + format tebakan + sisa tebakan', async () => {
+      const out = await h.run('!wordle start', 'host');
+      const text = out.join('\n');
+      // Cara main + arti warna (dulu: hanya "berhasil disiapkan!" tanpa instruksi).
+      assert.match(text, /Tebak kata rahasia 5 huruf/);
+      assert.match(text, /🟩 Hijau: huruf & posisi tepat/);
+      assert.match(text, /🟨 Kuning: huruf ada di kata, posisi salah/);
+      assert.match(text, /⬛ Abu: huruf tidak ada di kata/);
+      // Format perintah tebakan + sisa tebakan.
+      assert.match(text, /ketik langsung kata 5 huruf/);
+      assert.match(text, /!wordle <kata>/);
+      assert.match(text, /Sisa tebakan: \*6\/6\*/);
+    });
+
+    test('feedback tebakan menampilkan legenda warna + sisa tebakan', async () => {
+      await openGame(h, 'wordle', { targetWord: 'MERAH' });
+      const out = await h.run('!wordle crane', 'host');
+      const text = out.join('\n');
+      assert.match(text, /🟩 tepat • 🟨 ada, posisi salah • ⬛ tidak ada/);
+      assert.match(text, /Sisa kesempatan: \*5\* percobaan/);
+    });
   });
 
   describe('cross-game safety', () => {
