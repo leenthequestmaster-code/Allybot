@@ -12,7 +12,12 @@
 import assert from 'node:assert/strict';
 import { test } from 'vitest';
 import { Canvas, loadImage } from 'skia-canvas';
-import { LudoEngine, LUDO_FINISH_STEP } from '../src/services/arcade/index.js';
+import {
+  LudoEngine,
+  LUDO_FINISH_STEP,
+  LUDO_SAFE_GLOBAL_SQUARES,
+  LUDO_TRACK_CELL_COORDS,
+} from '../src/services/arcade/index.js';
 import { renderLudoSkiaPng } from '../src/services/arcade/arcade-renderer.js';
 import type { LudoState } from '../src/services/arcade/index.js';
 
@@ -58,10 +63,10 @@ function colorDistance(a: Rgb, b: Rgb): number {
   return Math.sqrt((a[0] - b[0]) ** 2 + (a[1] - b[1]) ** 2 + (a[2] - b[2]) ** 2);
 }
 
-/** Pixel inside the pawn disc: centre + (0,-9) — above the 14px label glyph. */
+/** Pixel inside the pawn disc: centre + (-10,0) — left of the 14px label glyph. */
 function fillPoint(col: number, row: number): [number, number] {
   const [cx, cy] = cellCenter(col, row);
-  return [cx, cy - 9];
+  return [cx - 10, cy];
 }
 
 /** Pixel inside the white halo ring: centre + (16,0) — outside the r=14 disc. */
@@ -89,13 +94,13 @@ function assertHaloVisible(png: PngPixels, col: number, row: number, cellBg: Rgb
  * Mid-game state, 4 players x 4 tokens. Expected cells are hand-computed from the
  * standard 15x15 Ludo board (independent of the renderer's own track table):
  *   RED    t0 step 10 -> global 10 -> (6,0)   | t1 step 51 -> (1,7) home
- *          t2 step -1 -> base slot 0          | t3 step 56 -> finish (6,7)
+ *          t2 step -1 -> base slot 2          | t3 step 56 -> finish (6,7)
  *   GREEN  t0 step 5  -> global 18 -> (9,6)   | t1 step 52 -> (7,2) home
- *          t2 step -1 -> base slot 1          | t3 step 20 -> global 33 -> (8,11)
- *   YELLOW t0 step 30 -> global 4  -> (5,6)   | t1 step 53 -> (12,7) home
+ *          t2 step -1 -> base slot 2          | t3 step 20 -> global 33 -> (8,11)
+ *   YELLOW t0 step 30 -> global 4  -> (5,6)   | t1 step 53 -> (11,7) home
  *          t2 step -1 -> base slot 2          | t3 step 56 -> finish (8,7)
  *   BLUE   t0 step 40 -> global 27 -> (12,8)  | t1 step 54 -> (7,10) home
- *          t2 step -1 -> base slot 3          | t3 step 15 -> global 2 -> (3,6)
+ *          t2 step -1 -> base slot 2          | t3 step 15 -> global 2 -> (3,6)
  */
 function buildMidGameState(): LudoState {
   const engine = new LudoEngine();
@@ -145,27 +150,59 @@ test('Ludo renderer: white halo makes pawns visible on same-colour home-stretch 
   const png = await readPng(await renderLudoSkiaPng(buildMidGameState()));
   assertHaloVisible(png, 1, 7, RGB.RED, 'RED home stretch');
   assertHaloVisible(png, 7, 2, RGB.GREEN, 'GREEN home stretch');
-  assertHaloVisible(png, 12, 7, RGB.YELLOW, 'YELLOW home stretch');
+  assertHaloVisible(png, 11, 7, RGB.YELLOW, 'YELLOW home stretch');
   assertHaloVisible(png, 7, 10, RGB.BLUE, 'BLUE home stretch');
   // The fill alone is camouflaged on these cells by design — the halo is the fix.
   assertPawnFill(png, 1, 7, RGB.RED, 'RED home stretch fill');
   assertPawnFill(png, 7, 2, RGB.GREEN, 'GREEN home stretch fill');
-  assertPawnFill(png, 12, 7, RGB.YELLOW, 'YELLOW home stretch fill');
+  assertPawnFill(png, 11, 7, RGB.YELLOW, 'YELLOW home stretch fill');
   assertPawnFill(png, 7, 10, RGB.BLUE, 'BLUE home stretch fill');
 });
 
 test('Ludo renderer: pawns sit inside their base circles with a visible halo', async () => {
   const png = await readPng(await renderLudoSkiaPng(buildMidGameState()));
-  // Base slot centres (drawBase circles): RED (1.5,1.5), GREEN (12.5,1.5),
-  // YELLOW (10.5,12.5), BLUE (3.5,12.5).
-  assertPawnFill(png, 1.5, 1.5, RGB.RED, 'RED base slot 0');
-  assertHaloVisible(png, 1.5, 1.5, RGB.RED, 'RED base slot 0');
-  assertPawnFill(png, 12.5, 1.5, RGB.GREEN, 'GREEN base slot 1');
-  assertHaloVisible(png, 12.5, 1.5, RGB.GREEN, 'GREEN base slot 1');
+  // Every player's t2 (tokenIndex 2) sits in slot 2 of its base:
+  // RED (1.5,3.5), GREEN (10.5,3.5), YELLOW (10.5,12.5), BLUE (1.5,12.5).
+  assertPawnFill(png, 1.5, 3.5, RGB.RED, 'RED base slot 2');
+  assertHaloVisible(png, 1.5, 3.5, RGB.RED, 'RED base slot 2');
+  assertPawnFill(png, 10.5, 3.5, RGB.GREEN, 'GREEN base slot 2');
+  assertHaloVisible(png, 10.5, 3.5, RGB.GREEN, 'GREEN base slot 2');
   assertPawnFill(png, 10.5, 12.5, RGB.YELLOW, 'YELLOW base slot 2');
   assertHaloVisible(png, 10.5, 12.5, RGB.YELLOW, 'YELLOW base slot 2');
-  assertPawnFill(png, 3.5, 12.5, RGB.BLUE, 'BLUE base slot 3');
-  assertHaloVisible(png, 3.5, 12.5, RGB.BLUE, 'BLUE base slot 3');
+  assertPawnFill(png, 1.5, 12.5, RGB.BLUE, 'BLUE base slot 2');
+  assertHaloVisible(png, 1.5, 12.5, RGB.BLUE, 'BLUE base slot 2');
+});
+
+test('Ludo renderer: at game start all 16 base slots are filled', async () => {
+  const engine = new LudoEngine();
+  let state = engine.createInitialState({ gameId: 'ludo-base-test', groupJid: GROUP_JID, host: HOST });
+  for (const p of [P2, P3, P4]) {
+    state = engine.processAction(state, { type: 'JOIN', playerJid: p.jid, payload: { playerName: p.name } }).state;
+  }
+  // No START: every token is still at step -1, one per base slot.
+  const png = await readPng(await renderLudoSkiaPng(state));
+  const slots: Array<{ col: number; row: number; color: Rgb }> = [
+    { col: 1.5, row: 1.5, color: RGB.RED },
+    { col: 3.5, row: 1.5, color: RGB.RED },
+    { col: 1.5, row: 3.5, color: RGB.RED },
+    { col: 3.5, row: 3.5, color: RGB.RED },
+    { col: 10.5, row: 1.5, color: RGB.GREEN },
+    { col: 12.5, row: 1.5, color: RGB.GREEN },
+    { col: 10.5, row: 3.5, color: RGB.GREEN },
+    { col: 12.5, row: 3.5, color: RGB.GREEN },
+    { col: 10.5, row: 10.5, color: RGB.YELLOW },
+    { col: 12.5, row: 10.5, color: RGB.YELLOW },
+    { col: 10.5, row: 12.5, color: RGB.YELLOW },
+    { col: 12.5, row: 12.5, color: RGB.YELLOW },
+    { col: 1.5, row: 10.5, color: RGB.BLUE },
+    { col: 3.5, row: 10.5, color: RGB.BLUE },
+    { col: 1.5, row: 12.5, color: RGB.BLUE },
+    { col: 3.5, row: 12.5, color: RGB.BLUE },
+  ];
+  for (const s of slots) {
+    assertPawnFill(png, s.col, s.row, s.color, `base slot (${s.col},${s.row})`);
+    assertHaloVisible(png, s.col, s.row, s.color, `base slot (${s.col},${s.row})`);
+  }
 });
 
 test('Ludo renderer: finished pawns sit in the centre triangles with a visible halo', async () => {
@@ -187,8 +224,8 @@ test('Ludo renderer: two pawns stacked on one safe square are both drawn', async
   state.tokens[HOST.jid][1].step = 8;
   const png = await readPng(await renderLudoSkiaPng(state));
   const [cx, cy] = cellCenter(6, 2);
-  assert.deepEqual(pixelAt(png, cx - 10, cy - 9), [...RGB.RED], 'stacked pawn 1');
-  assert.deepEqual(pixelAt(png, cx + 10, cy - 9), [...RGB.RED], 'stacked pawn 2');
+  assert.deepEqual(pixelAt(png, cx - 20, cy), [...RGB.RED], 'stacked pawn 1');
+  assert.deepEqual(pixelAt(png, cx, cy), [...RGB.RED], 'stacked pawn 2');
 });
 
 test('Ludo renderer smoke: lobby with 2 players renders a non-empty PNG', async () => {
@@ -198,6 +235,36 @@ test('Ludo renderer smoke: lobby with 2 players renders a non-empty PNG', async 
   const buf = await renderLudoSkiaPng(state);
   assert.ok(Buffer.isBuffer(buf) && buf.length > 1000, 'lobby PNG should be a non-empty buffer');
   assert.deepEqual([...buf.subarray(0, 4)], [0x89, 0x50, 0x4e, 0x47], 'PNG signature');
+});
+
+test('LUDO_TRACK_CELL_COORDS: 52 entries, start/home anchors, adjacency, full coverage', () => {
+  const TRACK = LUDO_TRACK_CELL_COORDS;
+  assert.equal(TRACK.length, 52);
+  assert.equal(new Set(TRACK.map(([c, r]) => `${c},${r}`)).size, 52);
+  // Start squares (engine offsets 0/13/26/39 + painted extra cells).
+  assert.deepEqual(TRACK[0], [1, 6]);
+  assert.deepEqual(TRACK[13], [8, 1]);
+  assert.deepEqual(TRACK[26], [13, 8]);
+  assert.deepEqual(TRACK[39], [6, 13]);
+  // Last track cell before each home stretch.
+  assert.deepEqual(TRACK[50], [0, 7]);
+  assert.deepEqual(TRACK[11], [7, 0]);
+  assert.deepEqual(TRACK[24], [14, 7]);
+  assert.deepEqual(TRACK[37], [7, 14]);
+  // Safe squares all land on track cells.
+  for (const s of LUDO_SAFE_GLOBAL_SQUARES) assert.ok(TRACK[s]);
+  // Consecutive squares are adjacent (Chebyshev distance 1); exactly four
+  // diagonal turns at the arm junctions.
+  let diagonals = 0;
+  for (let i = 0; i < 52; i++) {
+    const [c1, r1] = TRACK[i];
+    const [c2, r2] = TRACK[(i + 1) % 52];
+    const dc = Math.abs(c1 - c2);
+    const dr = Math.abs(r1 - r2);
+    assert.ok(dc <= 1 && dr <= 1 && (dc !== 0 || dr !== 0), `squares ${i}->${(i + 1) % 52} must be adjacent`);
+    if (dc === 1 && dr === 1) diagonals++;
+  }
+  assert.equal(diagonals, 4);
 });
 
 test('Ludo renderer smoke: finished game renders a non-empty PNG', async () => {
