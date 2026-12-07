@@ -469,6 +469,39 @@ test('6c. UnoEngine: PASS_TURN & timeout send turn DM to the next player', () =>
   assert.doesNotMatch(p2HandDm?.text ?? '', /GILIRAN KAMU/);
 });
 
+test('6d. UnoEngine (U5): no unoCalled field; playing down to 1 card still announces UNO! automatically', () => {
+  const engine = new UnoEngine();
+  let state = engine.createInitialState({
+    gameId: 'uno-4',
+    groupJid: GROUP_JID,
+    host: HOST,
+    customConfig: { seed: 11 },
+  });
+  state = engine.processAction(state, {
+    type: 'JOIN',
+    playerJid: P2.jid,
+    payload: { playerName: P2.name },
+  }).state;
+  state = engine.processAction(state, { type: 'START', playerJid: HOST.jid }).state;
+  // U5: the removed CALL_UNO bookkeeping leaves no trace on the state.
+  assert.equal('unoCalled' in state, false);
+  // Rig HOST's hand to 2 cards, first one matching the starter card's color.
+  const top = state.discardPile[state.discardPile.length - 1];
+  state.hands[HOST.jid] = [
+    { id: 'X-1', color: top.color, value: '0', label: 'X-0' },
+    { id: 'X-2', color: 'red', value: '9', label: 'R-9' },
+  ];
+  const played = engine.processAction(state, {
+    type: 'PLAY_CARD',
+    playerJid: HOST.jid,
+    payload: { cardIndex: 0 },
+  });
+  assert.equal(played.success, true);
+  assert.equal(played.state.hands[HOST.jid].length, 1);
+  assert.match(played.broadcastMessage ?? '', /— \*UNO!\*/);
+  assert.equal('unoCalled' in played.state, false);
+});
+
 test('7. CashAndGunsEngine: Secret DM Aiming, Stand/Duck Courage Phase, Click/Bang Wounds & Loot Split', () => {
   const engine = new CashAndGunsEngine();
   let state = engine.createInitialState({

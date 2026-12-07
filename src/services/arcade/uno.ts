@@ -43,13 +43,12 @@ export interface UnoState {
   currentTurnIndex: number;
   direction: 1 | -1;
   hasDrawnThisTurn: boolean;
-  unoCalled: Record<string, boolean>;
   winnerJid?: string;
   wagerAmount: number;
 }
 
 export interface UnoAction extends BaseGameAction {
-  readonly type: 'JOIN' | 'START' | 'PLAY_CARD' | 'DRAW_CARD' | 'PASS_TURN' | 'CALL_UNO' | 'SHOW_HAND';
+  readonly type: 'JOIN' | 'START' | 'PLAY_CARD' | 'DRAW_CARD' | 'PASS_TURN' | 'SHOW_HAND';
   readonly payload?: {
     readonly playerName?: string;
     readonly cardId?: string;
@@ -163,7 +162,6 @@ export class UnoEngine implements GameEngine<UnoState, UnoAction> {
       currentTurnIndex: 0,
       direction: 1,
       hasDrawnThisTurn: false,
-      unoCalled: {},
       wagerAmount: options.wagerAmount ?? 0,
     };
   }
@@ -263,7 +261,6 @@ export class UnoEngine implements GameEngine<UnoState, UnoAction> {
       next.status = 'playing';
       for (const p of next.players) {
         next.hands[p.jid] = this.drawFromPile(next, 7);
-        next.unoCalled[p.jid] = false;
       }
 
       // Flip initial starter card (ensure it is a colored card)
@@ -307,23 +304,6 @@ export class UnoEngine implements GameEngine<UnoState, UnoAction> {
       };
     }
 
-    if (action.type === 'CALL_UNO') {
-      const hand = next.hands[action.playerJid] ?? [];
-      if (hand.length > 2) {
-        return {
-          success: false,
-          error: 'Teriakan UNO! hanya bisa dilakukan saat kartumu tersisa 1 atau 2 lembar.',
-          state: next,
-        };
-      }
-      next.unoCalled[action.playerJid] = true;
-      return {
-        success: true,
-        state: next,
-        mentions: [action.playerJid],
-        broadcastMessage: `📢 *UNO!* ${formatPlayerTag(action.playerJid)} menyisakan ${hand.length} kartu!`,
-      };
-    }
 
     // U3: `!uno kartu` / `!uno hand` — kirim ulang DM tangan. Tidak butuh
     // giliran; di DM dibalas diam-diam (broadcast kosong), di grup disertai
@@ -370,7 +350,6 @@ export class UnoEngine implements GameEngine<UnoState, UnoAction> {
       const drawn = this.drawFromPile(next, 1);
       playerHand.push(...drawn);
       next.hasDrawnThisTurn = true;
-      next.unoCalled[action.playerJid] = false;
 
       return {
         success: true,
