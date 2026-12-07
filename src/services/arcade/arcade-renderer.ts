@@ -15,10 +15,16 @@ import type {
   CashGunsState,
   LmsQuizState,
   LudoState,
+  LudoToken,
   UnoState,
   WordleState,
 } from './arcade-engines.js';
-import { evaluateBlackjackHand } from './arcade-engines.js';
+import {
+  evaluateBlackjackHand,
+  getLudoGlobalTrackSquare,
+  LUDO_FINISH_STEP,
+  LUDO_TRACK_CELL_COORDS,
+} from './arcade-engines.js';
 
 let cachedRegularFont: Buffer | null = null;
 let cachedBoldFont: Buffer | null = null;
@@ -1427,42 +1433,126 @@ export async function renderLudoSkiaPng(
     ctx.fillText('★', ox + (c + 0.5) * cellSize, oy + (r + 0.5) * cellSize);
   }
 
-  // Draw Pawns
-  function drawPawn(gx: number, gy: number, colorHex: string, label: string) {
-    const px = ox + (gx + 0.5) * cellSize;
-    const py = oy + (gy + 0.5) * cellSize;
+  // Draw Pawns — one per token, at the token's real position, with a white
+  // halo so the pawn stays visible on any cell (including the same-colour
+  // home-stretch cells and base circles that used to camouflage it).
+  // Label is the token number (1-4): the pawn colour already identifies the
+  // owner, and numbers match the engine's "Pion #1..#4" move options.
+  function drawPawnPx(px: number, py: number, colorHex: string, label: string, radius = 14): void {
     ctx.save();
+    ctx.shadowColor = 'transparent';
+    ctx.shadowBlur = 0;
+    ctx.shadowOffsetY = 0;
+    ctx.beginPath();
+    ctx.arc(px, py, radius + 3, 0, Math.PI * 2);
+    ctx.fillStyle = '#ffffff';
+    ctx.fill();
+
     ctx.shadowColor = 'rgba(0,0,0,0.5)';
     ctx.shadowBlur = 6;
     ctx.shadowOffsetY = 3;
-
     ctx.beginPath();
-    ctx.arc(px, py, 15, 0, Math.PI * 2);
+    ctx.arc(px, py, radius, 0, Math.PI * 2);
     ctx.fillStyle = colorHex;
     ctx.fill();
+    // No shadow for the ring: the stroke's shadow would be painted over the
+    // already-drawn fill and darken the pawn interior.
+    ctx.shadowColor = 'transparent';
+    ctx.shadowBlur = 0;
+    ctx.shadowOffsetY = 0;
     ctx.lineWidth = 2.5;
     ctx.strokeStyle = '#ffffff';
     ctx.stroke();
 
     ctx.fillStyle = '#ffffff';
-    ctx.font = 'bold 12px sans-serif';
+    ctx.font = 'bold 14px sans-serif';
     ctx.fillText(label, px, py);
     ctx.restore();
   }
 
-  // Draw active player pawns
-  const startPawnCoords: Record<string, [number, number]> = {
-    RED: [1, 6],
-    GREEN: [8, 1],
-    YELLOW: [13, 8],
-    BLUE: [6, 13],
+  function drawPawn(gx: number, gy: number, colorHex: string, label: string): void {
+    drawPawnPx(ox + (gx + 0.5) * cellSize, oy + (gy + 0.5) * cellSize, colorHex, label);
+  }
+
+  // Home-stretch cells per colour, step 51..55 in order (index = step - 51).
+  // Must match the "Colored Home Stretches" painting above.
+  const HOME_STRETCH_CELLS: Record<string, ReadonlyArray<readonly [number, number]>> = {
+    RED: [[1, 7], [2, 7], [3, 7], [4, 7], [5, 7]],
+    GREEN: [[7, 1], [7, 2], [7, 3], [7, 4], [7, 5]],
+    YELLOW: [[13, 7], [12, 7], [11, 7], [10, 7], [9, 7]],
+    BLUE: [[7, 13], [7, 12], [7, 11], [7, 10], [7, 9]],
   };
 
+  // Base slot centres (the drawBase circles), in drawPawn grid coords:
+  // the circles sit at cell corners, i.e. half-integer coords.
+  const BASE_SLOT_CELLS: Record<string, ReadonlyArray<readonly [number, number]>> = {
+    RED: [[1.5, 1.5], [3.5, 1.5], [1.5, 3.5], [3.5, 3.5]],
+    GREEN: [[10.5, 1.5], [12.5, 1.5], [10.5, 3.5], [12.5, 3.5]],
+    YELLOW: [[10.5, 10.5], [12.5, 10.5], [10.5, 12.5], [12.5, 12.5]],
+    BLUE: [[1.5, 10.5], [3.5, 10.5], [1.5, 12.5], [3.5, 12.5]],
+  };
+
+  // Finish-triangle centroids (cell centres): RED (6,7), GREEN (7,6),
+  // YELLOW (8,7), BLUE (7,8).
+  const FINISH_CELLS: Record<string, readonly [number, number]> = {
+    RED: [6, 7],
+    GREEN: [7, 6],
+    YELLOW: [8, 7],
+    BLUE: [7, 8],
+  };
+
+  function tokenGridCell(token: LudoToken): readonly [number, number] | null {
+    if (token.step === -1) {
+      const slots = BASE_SLOT_CELLS[token.color] ?? BASE_SLOT_CELLS.RED;
+      return slots[token.tokenIndex % slots.length] ?? null;
+    }
+    if (token.step >= 0 && token.step <= 50) {
+      const global = getLudoGlobalTrackSquare(token.color, token.step);
+      if (global === null) return null;
+      return LUDO_TRACK_CELL_COORDS[global] ?? null;
+    }
+    if (token.step >= 51 && token.step <= 55) {
+      const stretch = HOME_STRETCH_CELLS[token.color];
+      return stretch?.[token.step - 51] ?? null;
+    }
+    if (token.step === LUDO_FINISH_STEP) return FINISH_CELLS[token.color] ?? null;
+    return null;
+  }
+
+  // Stacking offsets for tokens sharing one cell (e.g. several on a safe
+  // square): small shifts so every pawn stays visible; smaller pawns when
+  // 3+ share a cell.
+  function stackOffsets(n: number): ReadonlyArray<readonly [number, number]> {
+    if (n <= 1) return [[0, 0]];
+    if (n === 2) return [[-10, 0], [10, 0]];
+    if (n === 3) return [[-10, -8], [10, -8], [0, 10]];
+    if (n === 4) return [[-9, -9], [9, -9], [-9, 9], [9, 9]];
+    return Array.from({ length: n }, (_, i) => [(i % 3 - 1) * 11, (Math.floor(i / 3) - 1) * 11] as const);
+  }
+
+  // Draw every token from state.tokens, grouped by target cell.
+  const pawnsByCell = new Map<string, { px: number; py: number; hex: string; label: string }[]>();
   for (const p of state.players) {
     const cKey = state.playerColors[p.jid] || 'RED';
-    const hex = colors[cKey] || '#dc2626';
-    const coords = startPawnCoords[cKey] || [1, 6];
-    drawPawn(coords[0], coords[1], hex, p.name.slice(0, 2).toUpperCase());
+    const fallbackHex = colors[cKey] || '#dc2626';
+    for (const token of state.tokens[p.jid] ?? []) {
+      const cell = tokenGridCell(token);
+      if (!cell) continue;
+      const px = ox + (cell[0] + 0.5) * cellSize;
+      const py = oy + (cell[1] + 0.5) * cellSize;
+      const key = `${cell[0]},${cell[1]}`;
+      const group = pawnsByCell.get(key) ?? [];
+      group.push({ px, py, hex: colors[token.color] ?? fallbackHex, label: String(token.tokenIndex + 1) });
+      pawnsByCell.set(key, group);
+    }
+  }
+  for (const group of pawnsByCell.values()) {
+    const radius = group.length <= 2 ? 14 : group.length <= 4 ? 11 : 9;
+    const offsets = stackOffsets(group.length);
+    group.forEach((pawn, i) => {
+      const [dx, dy] = offsets[i] ?? [0, 0];
+      drawPawnPx(pawn.px + dx, pawn.py + dy, pawn.hex, pawn.label, radius);
+    });
   }
 
   return await canvas.toBuffer('png');
