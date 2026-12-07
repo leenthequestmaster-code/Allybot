@@ -246,7 +246,7 @@ async function main(): Promise<void> {
   framework.registerPlugin(createSentryPlugin(sentry))
   framework.registerPlugin(technicalPlugin)
   if (config.AI_ENABLED) {
-    framework.registerPlugin(createAiPlugin({ whatsapp, fallbackEnabled: config.AI_FALLBACK_ENABLED }))
+    framework.registerPlugin(createAiPlugin({ whatsapp, fallbackEnabled: config.AI_FALLBACK_ENABLED, speechDirectorEnabled: config.SPEECH_DIRECTOR_ENABLED }))
     framework.registerPlugin(createRekapPlugin(whatsapp, { fallbackEnabled: config.AI_FALLBACK_ENABLED }))
   }
   framework.registerPlugin(developerModePlugin)

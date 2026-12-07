@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
 import test from 'node:test'
 import { VOICE_FALLBACK_NOTICE, cleanTextForSpeech, isVoiceResponseRequested, truncateSpeechText } from '../dist/framework/plugins/ai.js'
 
@@ -79,4 +80,14 @@ test('6. VOICE_FALLBACK_NOTICE is short, human, and names no internal provider',
   for (const banned of ['fish', 'google', 'api', 'fallback']) {
     assert.ok(!VOICE_FALLBACK_NOTICE.toLowerCase().includes(banned), `notice must not mention "${banned}"`)
   }
+})
+
+test('7. speech director is wired into AI voice-note replies only, never into !tts', () => {
+  // Wiring guard: the director must run for the two AI VN replies (!ai +
+  // mention/ambient) and never for user-literal !tts.
+  const aiSrc = readFileSync(new URL('../src/framework/plugins/ai.ts', import.meta.url), 'utf8')
+  const calls = aiSrc.match(/directSpeechScript\(/g) ?? []
+  assert.equal(calls.length, 2, `expected exactly 2 directSpeechScript call sites (the two AI VN replies), got ${calls.length}`)
+  const ttsRegion = aiSrc.slice(aiSrc.indexOf("name: 'tts'"))
+  assert.equal(ttsRegion.includes('directSpeechScript('), false, '!tts must stay literal and never call the director')
 })

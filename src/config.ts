@@ -50,6 +50,7 @@ const envSchema = z.object({
   AI_ENABLED: booleanFromEnv.default(false),
   AI_FALLBACK_ENABLED: booleanFromEnv.default(false),
   AGENT_TOOL_ROUTER_ENABLED: booleanFromEnv.default(true),
+  SPEECH_DIRECTOR_ENABLED: booleanFromEnv.default(true),
   AI_BASE_URL: z.string().url().optional(),
   AI_MODEL: z.string().min(1).max(200).optional(),
   AI_FALLBACK_MODEL: z.string().min(1).max(200).optional(),

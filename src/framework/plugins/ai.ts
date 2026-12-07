@@ -1,5 +1,6 @@
 import { transcribeAudioBuffer } from "../../services/stt-service.js"
 import { synthesizeNaturalSpeech } from "../../services/voice-service.js"
+import { directSpeechScript, isSpeechDirectorEnabled } from "../../services/speech-director.js"
 import type {
   CommandContext,
   CommandDefinition,
@@ -470,6 +471,8 @@ export interface AiPluginOptions {
   readonly whatsapp?: WhatsAppPort
   readonly persona?: PersonaProfile
   readonly humanTypingDelayMs?: number
+  /** Kill-switch speech director (default true); false = teks polos ke Fish. */
+  readonly speechDirectorEnabled?: boolean
 }
 
 export function createAiPlugin(options: AiPluginOptions = {}): Plugin {
@@ -762,7 +765,19 @@ export function createAiPlugin(options: AiPluginOptions = {}): Plugin {
               try {
                 if (commandContext.sendPresence) await commandContext.sendPresence('recording')
                 const cleanSpeech = cleanTextForSpeech(formattedReply)
-                const speech = await synthesizeNaturalSpeech(truncateSpeechText(cleanSpeech), { logger: commandContext.logger })
+                // Speech director: balasan AI diarahkan dulu menjadi naskah
+                // bertag Fish S3 (emosi/tempo/jeda/tawa ala Chlona) sebelum
+                // sintesis. `handler` di sini adalah jalur AI yang sama
+                // (createAiHandler, G1: ikut limit harian). !tts tidak
+                // memanggil director — teks user tetap literal.
+                const plainSpeech = truncateSpeechText(cleanSpeech)
+                const directedSpeech = await directSpeechScript(plainSpeech, {
+                  isDM: !isGroupJid(commandContext.message.remoteJid),
+                  generate: handler,
+                  enabled: options.speechDirectorEnabled ?? isSpeechDirectorEnabled(),
+                  logger: commandContext.logger,
+                })
+                const speech = await synthesizeNaturalSpeech(directedSpeech, { logger: commandContext.logger })
                 await commandContext.whatsapp.sendMedia(commandContext.message.remoteJid, {
                   kind: 'audio',
                   data: speech.audioData,
@@ -1115,7 +1130,16 @@ export function createAiPlugin(options: AiPluginOptions = {}): Plugin {
             try {
               await sendPresence('recording')
               const cleanSpeech = cleanTextForSpeech(formattedReply)
-              const speech = await synthesizeNaturalSpeech(truncateSpeechText(cleanSpeech), { logger: context.logger })
+              // Speech director (lihat handler !ai di atas): hanya untuk
+              // voice note balasan AI. !tts tetap literal.
+              const plainSpeech = truncateSpeechText(cleanSpeech)
+              const directedSpeech = await directSpeechScript(plainSpeech, {
+                isDM: !isGroupJid(message.remoteJid),
+                generate: handler,
+                enabled: options.speechDirectorEnabled ?? isSpeechDirectorEnabled(),
+                logger: context.logger,
+              })
+              const speech = await synthesizeNaturalSpeech(directedSpeech, { logger: context.logger })
               await whatsapp.sendMedia(message.remoteJid, {
                 kind: 'audio',
                 data: speech.audioData,
