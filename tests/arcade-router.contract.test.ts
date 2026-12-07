@@ -449,6 +449,113 @@ describe('arcade plugin router contract', () => {
     });
   });
 
+
+  describe('Cash & Guns DM aim — format pemain sungguhan', () => {
+    async function reachAiming(): Promise<void> {
+      await openGame(h, 'cash_and_guns');
+      await engineJoin(h, 'p2');
+      await engineStart(h);
+      assert.equal(sessionState<CashGunsState>(h).status, 'aiming');
+    }
+
+    test('DM "aim @Budi click" (target nama, tanpa mentionedJids) diterima', async () => {
+      await reachAiming();
+      const out = await h.service.dispatchDirectMessageAction({
+        senderJid: JID.host,
+        text: 'aim @Budi click',
+        renderPng: false,
+      });
+      assert.equal(out.handled, true);
+      assert.equal(out.result?.success, true, out.result?.error);
+      assert.equal(sessionState<CashGunsState>(h).pendingAims[JID.host]?.targetJid, JID.p2);
+      assert.equal(sessionState<CashGunsState>(h).pendingAims[JID.host]?.bullet, 'CLICK');
+    });
+
+    test('DM "aim Budi bang" (nama polos tanpa @) diterima', async () => {
+      await reachAiming();
+      const out = await h.service.dispatchDirectMessageAction({
+        senderJid: JID.host,
+        text: 'aim Budi bang',
+        renderPng: false,
+      });
+      assert.equal(out.handled, true);
+      assert.equal(out.result?.success, true, out.result?.error);
+      assert.equal(sessionState<CashGunsState>(h).pendingAims[JID.host]?.bullet, 'BANG');
+    });
+
+    test('DM ".aim @6281110002 click" (prefix titik seperti LMS) diterima', async () => {
+      await reachAiming();
+      const out = await h.service.dispatchDirectMessageAction({
+        senderJid: JID.host,
+        text: '.aim @6281110002 click',
+        renderPng: false,
+      });
+      assert.equal(out.handled, true);
+      assert.equal(out.result?.success, true, out.result?.error);
+    });
+
+    test('DM "aim @Budi click" + mentionedJids memakai mention terstruktur', async () => {
+      await reachAiming();
+      const out = await h.service.dispatchDirectMessageAction({
+        senderJid: JID.host,
+        text: 'aim @Budi click',
+        mentionedJids: [JID.p2],
+        renderPng: false,
+      });
+      assert.equal(out.handled, true);
+      assert.equal(out.result?.success, true, out.result?.error);
+      assert.equal(sessionState<CashGunsState>(h).pendingAims[JID.host]?.targetJid, JID.p2);
+    });
+
+    test('DM bidikan tanpa peluru dibalas petunjuk format, bukan ditelan diam-diam', async () => {
+      await reachAiming();
+      const out = await h.service.dispatchDirectMessageAction({
+        senderJid: JID.host,
+        text: 'aim @Budi',
+        renderPng: false,
+      });
+      assert.equal(out.handled, true);
+      assert.equal(out.result?.success, false);
+      assert.match(out.result?.error ?? '', /aim @Budi click/);
+    });
+
+    test('DM bidikan ke nama yang tidak ada dibalas daftar target valid', async () => {
+      await reachAiming();
+      const out = await h.service.dispatchDirectMessageAction({
+        senderJid: JID.host,
+        text: 'aim @Zorro click',
+        renderPng: false,
+      });
+      assert.equal(out.handled, true);
+      assert.equal(out.result?.success, false);
+      assert.match(out.result?.error ?? '', /Budi/);
+    });
+
+    test('DM "halo bot" yang tidak mirip bidikan tetap tidak ditelan', async () => {
+      await reachAiming();
+      const out = await h.service.dispatchDirectMessageAction({
+        senderJid: JID.host,
+        text: 'halo bot',
+        renderPng: false,
+      });
+      assert.equal(out.handled, false);
+    });
+
+    test('alur penuh via plugin hook DM: aim pakai nama -> courage -> stand/duck', async () => {
+      await reachAiming();
+      await h.dmMessage('aim @Budi click', 'host');
+      await h.dmMessage('aim @Andi bang', 'p2');
+      assert.equal(sessionState<CashGunsState>(h).status, 'courage');
+      assert.ok(
+        h.dms.some(([, text]) => /Bidikan ke .* dikunci/.test(text)),
+        `expected aim confirmation DM, got: ${JSON.stringify(h.dms)}`,
+      );
+      await h.run('!cng stand', 'host');
+      await h.run('!cng duck', 'p2');
+      assert.notEqual(sessionState<CashGunsState>(h).status, 'courage');
+    });
+  });
+
   describe('!wordle', () => {
     test('bare 5-letter word and `tebak|guess <word>` map to GUESS with the right word', async () => {
       await openGame(h, 'wordle', { targetWord: 'MERAH' });
@@ -479,6 +586,28 @@ describe('arcade plugin router contract', () => {
       const state = sessionState<WordleState>(h);
       assert.equal(state.attempts.length, 1);
       assert.equal(state.attempts[0].word, 'CRANE');
+    });
+
+    test('`!wordle start` menampilkan cara main + arti warna + format tebakan + sisa tebakan', async () => {
+      const out = await h.run('!wordle start', 'host');
+      const text = out.join('\n');
+      // Cara main + arti warna (dulu: hanya "berhasil disiapkan!" tanpa instruksi).
+      assert.match(text, /Tebak kata rahasia 5 huruf/);
+      assert.match(text, /🟩 Hijau: huruf & posisi tepat/);
+      assert.match(text, /🟨 Kuning: huruf ada di kata, posisi salah/);
+      assert.match(text, /⬛ Abu: huruf tidak ada di kata/);
+      // Format perintah tebakan + sisa tebakan.
+      assert.match(text, /ketik langsung kata 5 huruf/);
+      assert.match(text, /!wordle <kata>/);
+      assert.match(text, /Sisa tebakan: \*6\/6\*/);
+    });
+
+    test('feedback tebakan menampilkan legenda warna + sisa tebakan', async () => {
+      await openGame(h, 'wordle', { targetWord: 'MERAH' });
+      const out = await h.run('!wordle crane', 'host');
+      const text = out.join('\n');
+      assert.match(text, /🟩 tepat • 🟨 ada, posisi salah • ⬛ tidak ada/);
+      assert.match(text, /Sisa kesempatan: \*5\* percobaan/);
     });
   });
 

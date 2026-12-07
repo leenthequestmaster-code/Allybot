@@ -12,7 +12,13 @@ import {
 } from './types.js';
 
 // ============================================================================
-// 5. BLACKJACK ENGINE (52 KARTU STANDAR, DEALER HIT S/D 17, PAYOUT 3:2)
+// 5. BLACKJACK ENGINE (SHOE 6 DEK / 312 KARTU, DEALER STAND ON ALL 17,
+//    BLACKJACK BAYAR 3:2, DEALER NATURAL DI-PEEK SAAT DEAL)
+// Aturan yang SENGAJA disederhanakan (keputusan desain, bukan bug):
+// - Tanpa split: satu tangan per kursi, UI chat tidak mendukung tangan ganda.
+// - Tanpa insurance: dealer natural langsung di-peek & diselesaikan saat deal,
+//   jadi tidak ada jendela taruhan insurance sebelum giliran pemain.
+// - Tanpa surrender: late surrender bukan aturan universal; pemain cukup stand.
 // ============================================================================
 
 export type StandardSuit = '♠' | '♥' | '♦' | '♣';
@@ -45,6 +51,7 @@ export interface BlackjackState {
   hostJid: string;
   baseWager: number;
   shoe: PlayingCard[];
+  shoeIsCustom: boolean; // true bila shoe diinjeksikan via customConfig (tes)
   dealerCards: PlayingCard[];
   dealerHoleRevealed: boolean;
   seats: BlackjackPlayerSlot[];
@@ -73,6 +80,76 @@ export function buildStandardDeck52(): PlayingCard[] {
     }
   }
   return deck;
+}
+
+// Shoe kasino standar: 6 dek (312 kartu). Satu dek 52 kartu terlalu cepat habis
+// di meja 7 kursi dan memaksa kocok ulang di tengah tangan (kartu yang sudah
+// keluar bisa muncul dua kali di tangan yang sama).
+export const BLACKJACK_SHOE_DECKS = 6;
+export const BLACKJACK_SHOE_CARDS = 312;
+// Cut-card: kocok shoe baru bila sisa di bawah jumlah ini — hanya antar tangan.
+export const BLACKJACK_SHOE_RESHUFFLE_AT = 52;
+
+export function buildBlackjackShoe(): PlayingCard[] {
+  const shoe: PlayingCard[] = [];
+  for (let d = 0; d < BLACKJACK_SHOE_DECKS; d++) {
+    shoe.push(...buildStandardDeck52());
+  }
+  return shoe;
+}
+
+// Total tangan yang bisa dibaca pemain: bedakan soft (ace masih bernilai 11)
+// dari hard, karena keputusan hit/stand bergantung padanya.
+export function formatBlackjackHandTotal(cards: readonly PlayingCard[]): string {
+  const h = evaluateBlackjackHand(cards);
+  if (h.isBust) return `${h.total} (Bust)`;
+  if (h.isBlackjack) return '21 (Blackjack!)';
+  return h.isSoft ? `${h.total} (Soft)` : `${h.total}`;
+}
+
+// Label hasil akhir untuk teks (dengan emoji); versi polos untuk gambar ada di
+// formatBlackjackOutcomeShortLabel.
+export function formatBlackjackOutcomeLabel(
+  outcome: BlackjackHandOutcome,
+  netDelta: number,
+): string {
+  const signed = netDelta > 0 ? `+${netDelta}` : netDelta < 0 ? `${netDelta}` : '±0';
+  switch (outcome) {
+    case 'blackjack_3_2':
+      return `🃏 BLACKJACK 3:2 ${signed}`;
+    case 'win':
+      return `✅ MENANG ${signed}`;
+    case 'push':
+      return `🤝 PUSH ${signed}`;
+    case 'lose':
+      return `❌ KALAH ${signed}`;
+    case 'bust':
+      return `💥 BUST ${signed}`;
+    default:
+      return '⏳ MASIH MAIN';
+  }
+}
+
+// Label hasil akhir tanpa emoji (font canvas tidak selalu punya glyph emoji).
+export function formatBlackjackOutcomeShortLabel(
+  outcome: BlackjackHandOutcome,
+  netDelta: number,
+): string {
+  const signed = netDelta > 0 ? `+${netDelta}` : netDelta < 0 ? `${netDelta}` : '±0';
+  switch (outcome) {
+    case 'blackjack_3_2':
+      return `BLACKJACK 3:2 ${signed}`;
+    case 'win':
+      return `MENANG ${signed}`;
+    case 'push':
+      return `PUSH ${signed}`;
+    case 'lose':
+      return `KALAH ${signed}`;
+    case 'bust':
+      return `BUST ${signed}`;
+    default:
+      return 'MASIH MAIN';
+  }
 }
 
 export function evaluateBlackjackHand(cards: readonly PlayingCard[]): {
@@ -138,10 +215,12 @@ export class BlackjackEngine implements GameEngine<BlackjackState, BlackjackActi
 
     let shoe: PlayingCard[];
     let nextSeed = initialSeed;
+    let shoeIsCustom = false;
     if (customShoe && customShoe.length >= 10) {
       shoe = customShoe;
+      shoeIsCustom = true;
     } else {
-      const shuffled = shuffleWithSeed(buildStandardDeck52(), initialSeed);
+      const shuffled = shuffleWithSeed(buildBlackjackShoe(), initialSeed);
       shoe = shuffled.items;
       nextSeed = shuffled.nextSeed;
     }
@@ -165,6 +244,7 @@ export class BlackjackEngine implements GameEngine<BlackjackState, BlackjackActi
       hostJid: options.host.jid,
       baseWager,
       shoe,
+      shoeIsCustom,
       dealerCards: [],
       dealerHoleRevealed: false,
       seats: [hostSeat],
@@ -181,7 +261,9 @@ export class BlackjackEngine implements GameEngine<BlackjackState, BlackjackActi
 
   private drawCard(state: BlackjackState): PlayingCard {
     if (state.shoe.length === 0) {
-      const reshuffled = shuffleWithSeed(buildStandardDeck52(), state.seed);
+      // Pengaman terakhir saja: shoe 6 dek praktis tidak mungkin habis di tengah
+      // satu tangan. Bila terjadi (mis. shoe kustom pendek di tes), kocok baru.
+      const reshuffled = shuffleWithSeed(buildBlackjackShoe(), state.seed);
       state.shoe = reshuffled.items;
       state.seed = reshuffled.nextSeed;
     }
@@ -192,6 +274,15 @@ export class BlackjackEngine implements GameEngine<BlackjackState, BlackjackActi
     state.status = 'player_turns';
     state.dealerCards = [];
     state.dealerHoleRevealed = false;
+
+    // Shoe dikocok ulang HANYA antar tangan (cut-card): bila sisa < 52 kartu,
+    // kocok shoe 6 dek baru sebelum deal — tidak pernah di tengah tangan, supaya
+    // kartu yang sudah keluar tidak bisa muncul dua kali di tangan yang sama.
+    if (!state.shoeIsCustom && state.shoe.length < BLACKJACK_SHOE_RESHUFFLE_AT) {
+      const reshuffled = shuffleWithSeed(buildBlackjackShoe(), state.seed);
+      state.shoe = reshuffled.items;
+      state.seed = reshuffled.nextSeed;
+    }
 
     for (const seat of state.seats) {
       seat.cards = [this.drawCard(state)];
@@ -209,6 +300,16 @@ export class BlackjackEngine implements GameEngine<BlackjackState, BlackjackActi
     }
     state.dealerCards.push(this.drawCard(state));
 
+    // Dealer peek: natural dealer (A + 10/J/Q/K) langsung mengakhiri tangan.
+    // Tanpa peek, pemain sempat hit/stand/double melawan tangan yang sudah
+    // pasti — dan double melawan natural kalah 2x taruhan, padahal di aturan
+    // sungguhan pemain tidak pernah sempat double (AS) atau hanya kalah
+    // taruhan awal (Eropa, original-bet-only).
+    if (evaluateBlackjackHand(state.dealerCards).isBlackjack) {
+      this.resolveDealerAndSettle(state);
+      return;
+    }
+
     // Find first seat that still needs to act
     const firstPlaying = state.seats.findIndex((s) => s.status === 'playing');
     if (firstPlaying === -1) {
@@ -221,7 +322,7 @@ export class BlackjackEngine implements GameEngine<BlackjackState, BlackjackActi
   private resolveDealerAndSettle(state: BlackjackState): void {
     state.dealerHoleRevealed = true;
     const anyLiveContender = state.seats.some(
-      (s) => s.status === 'stood' || s.status === 'doubled' || s.status === 'blackjack',
+      (s) => s.status === 'stood' || s.status === 'doubled',
     );
 
     // Dealer AI hits until total >= 17 if at least one non-bust contender exists
@@ -248,7 +349,7 @@ export class BlackjackEngine implements GameEngine<BlackjackState, BlackjackActi
         } else {
           // Authentic 3:2 Blackjack payout
           seat.outcome = 'blackjack_3_2';
-          seat.netDelta = Math.floor(seat.bet * 1.5);
+          seat.netDelta = Math.round(seat.bet * 1.5);
           seat.totalPayout = seat.bet + seat.netDelta;
           winners.push(seat.player.jid);
         }
@@ -291,34 +392,42 @@ export class BlackjackEngine implements GameEngine<BlackjackState, BlackjackActi
 
   private formatTableSummary(state: BlackjackState): string {
     const dealerVisible = state.dealerHoleRevealed
-      ? `${state.dealerCards.map((c) => c.code).join(' ')} (${evaluateBlackjackHand(state.dealerCards).total})`
-      : `${state.dealerCards[0]?.code ?? '??'} [🂠]`;
+      ? `${state.dealerCards.map((c) => c.code).join(' ')} = ${formatBlackjackHandTotal(state.dealerCards)}`
+      : state.dealerCards[0]
+        ? `${state.dealerCards[0].code} [🂠] — kartu atas ${evaluateBlackjackHand([state.dealerCards[0]]).total}`
+        : '?? [🂠]';
 
     const lines: string[] = [
-      `🃏 *MEJA BLACKJACK 21*`,
+      `🃏 *MEJA BLACKJACK 21* — Blackjack bayar 3:2, dealer stand di 17`,
       `Bandar (Dealer): *${dealerVisible}*`,
       '',
     ];
 
     for (let i = 0; i < state.seats.length; i++) {
       const s = state.seats[i];
-      const h = evaluateBlackjackHand(s.cards);
       const turnArrow = state.status === 'player_turns' && i === state.activeSeatIndex ? '👉 ' : '';
       const outcomeBadge =
         state.status === 'finished'
-          ? ` — *${s.outcome.toUpperCase()}* (${s.netDelta >= 0 ? '+' : ''}${s.netDelta})`
-          : '';
+          ? ` — ${formatBlackjackOutcomeLabel(s.outcome, s.netDelta)}`
+          : s.status === 'blackjack'
+            ? ' — 🃏 BLACKJACK!'
+            : s.status === 'bust'
+              ? ' — 💥 BUST'
+              : '';
       lines.push(
-        `${turnArrow}${formatPlayerTag(s.player.jid)}: ${s.cards.map((c) => c.code).join(' ')} = *${h.total}* [Poin: ${s.bet}]${outcomeBadge}`,
+        `${turnArrow}${formatPlayerTag(s.player.jid)}: ${s.cards.map((c) => c.code).join(' ')} = *${formatBlackjackHandTotal(s.cards)}* [Taruhan: ${s.bet}]${outcomeBadge}`,
       );
     }
 
     if (state.status === 'player_turns') {
       const current = state.seats[state.activeSeatIndex];
       if (current) {
+        const dealerUp = state.dealerCards[0]
+          ? evaluateBlackjackHand([state.dealerCards[0]]).total
+          : 0;
         lines.push(
           '',
-          `Giliran ${formatPlayerTag(current.player.jid)}: Ketik *hit*, *stand*, atau *double*!`,
+          `Giliran ${formatPlayerTag(current.player.jid)} (${formatBlackjackHandTotal(current.cards)} vs dealer ${dealerUp}): ketik *hit*, *stand*, atau *double*!`,
         );
       }
     }

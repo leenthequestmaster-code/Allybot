@@ -207,10 +207,7 @@ export function isArcadeMoveOrDm(
     if (dmSession.gameType === 'lms_quiz' && /^(?:[!./?]?(?:lms|jawab|answer)\s+)?[A-Da-d]$/.test(text)) {
       return true;
     }
-    if (
-      dmSession.gameType === 'cash_and_guns' &&
-      /^(?:[!./?]?(?:aim|bidik|tembak))\s+/i.test(text)
-    ) {
+    if (dmSession.gameType === 'cash_and_guns' && /\b(?:aim|bidik|tembak|click|bang)\b/i.test(text)) {
       return true;
     }
     if (dmSession.gameType === 'werewolf') {
@@ -542,7 +539,7 @@ export const ARCADE_GAME_GUIDES: Partial<Record<ArcadeGameType, (prefix: string)
   blackjack: (p) => [
     '🃏 *BLACKJACK 21 (VS DEALER AI)*',
     '',
-    'Dekati angka 21 tanpa lewat (Bust). Dealer hit s/d 17.',
+    'Dekati 21 tanpa lewat (bust). Blackjack bayar 3:2, dealer stand di 17.',
     '',
     '*Cara Main:*',
     `1. Buka meja: \`${p}bj start\``,
@@ -552,7 +549,9 @@ export const ARCADE_GAME_GUIDES: Partial<Record<ArcadeGameType, (prefix: string)
     '*Aksi Saat Giliranmu:*',
     `• \`${p}bj hit\` (atau ketik \`hit\`) — Ambil 1 kartu`,
     `• \`${p}bj stand\` (atau ketik \`stand\`) — Tahan kartu`,
-    `• \`${p}bj double\` (atau ketik \`double\`) — Gandakan poin & ambil 1 kartu terakhir`,
+    `• \`${p}bj double\` (atau ketik \`double\`) — Gandakan taruhan & ambil 1 kartu terakhir`,
+    '',
+    'Aturan meja: shoe 6 dek, dealer peek natural, tanpa split / insurance / surrender.',
   ].join('\n'),
 
   uno: (p) => [
@@ -577,7 +576,7 @@ export const ARCADE_GAME_GUIDES: Partial<Record<ArcadeGameType, (prefix: string)
     '',
     '*Ronde:*',
     `1. Lobi: \`${p}cng start\` | Gabung: \`${p}cng join\` | Mulai: \`${p}cng mulai\``,
-    `2. *Fase Bidik (di DM)*: ketik \`aim @target click\` atau \`aim @target bang\``,
+    `2. *Fase Bidik (di DM)*: ketik \`aim @Budi click\` atau \`aim @Budi bang\` (target boleh nama atau nomor HP)`,
     `3. *Fase Nyali (di grup)*: pilih \`${p}cng stand\` (tahan) atau \`${p}cng duck\` (tiarap)`,
     '',
     'Kena 3 peluru BANG = gugur. Yang bertahan membagi jarahan.',

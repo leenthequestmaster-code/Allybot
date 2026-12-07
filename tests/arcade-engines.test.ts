@@ -111,6 +111,34 @@ test('1. WordleEngine: 5-Letter KBBI Dictionary, Duplicate-Letter Evaluation & 6
   assert.equal(g2.state.status, 'won');
 });
 
+test('1b. WordleEngine: feedback tebakan menjelaskan arti warna + sisa tebakan', () => {
+  const engine = new WordleEngine();
+  const state = engine.createInitialState({
+    gameId: 'wd-ux',
+    groupJid: GROUP_JID,
+    host: HOST,
+    customConfig: { targetWord: 'CATUR' },
+  });
+
+  // Tebakan pertama yang tidak menang: feedback harus bisa dibaca pemain baru
+  // tanpa perlu mengetik `!wordle help` dulu.
+  const g1 = engine.processAction(state, {
+    type: 'GUESS',
+    playerJid: HOST.jid,
+    payload: { word: 'CAMAT' },
+  });
+  assert.equal(g1.success, true);
+  assert.equal(g1.isGameOver, false);
+  const msg = g1.broadcastMessage ?? '';
+  // Legenda warna 🟩/🟨/⬛ (dulu: hanya baris emoji tanpa penjelasan).
+  assert.match(msg, /🟩.*tepat/);
+  assert.match(msg, /🟨.*posisi salah/);
+  assert.match(msg, /⬛.*tidak ada/);
+  // Sisa tebakan tampil jelas: 1 dari 6 sudah dipakai.
+  assert.match(msg, /Percobaan 1\/6/);
+  assert.match(msg, /Sisa kesempatan: \*5\* percobaan/);
+});
+
 test('4. LmsQuizEngine: Secret DM Answers Enforcement, Mercy Rule & Knockout Victory', () => {
   const engine = new LmsQuizEngine();
   let state = engine.createInitialState({
