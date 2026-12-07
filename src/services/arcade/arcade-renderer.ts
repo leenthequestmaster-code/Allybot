@@ -21,6 +21,8 @@ import type {
 } from './arcade-engines.js';
 import {
   evaluateBlackjackHand,
+  formatBlackjackHandTotal,
+  formatBlackjackOutcomeShortLabel,
   getLudoGlobalTrackSquare,
   LUDO_FINISH_STEP,
   LUDO_TRACK_CELL_COORDS,
@@ -879,83 +881,155 @@ export async function renderBlackjackSkiaPng(
     ctx.rotate(Math.PI);
     ctx.font = 'bold 15px sans-serif';
     ctx.textAlign = 'left';
-    ctx.fillText(rank, 0, 0);
+    ctx.fillText(rank, 0, 12);
     ctx.font = '13px sans-serif';
-    ctx.fillText(suit, 1, 14);
+    ctx.fillText(suit, 1, 26);
     ctx.restore();
 
     ctx.restore();
   }
 
-  // Dealer Section
+  // Dealer Section — kartu atas + nilainya selalu terlihat; total penuh hanya
+  // setelah hole card dibuka (natural dealer sudah diselesaikan engine saat deal).
+  const dealerUp = state.dealerCards[0];
+  const dealerHeader =
+    state.dealerCards.length === 0
+      ? 'DEALER — belum dibagikan'
+      : state.dealerHoleRevealed
+        ? `DEALER — ${formatBlackjackHandTotal(state.dealerCards)}`
+        : dealerUp
+          ? `DEALER — Kartu atas ${dealerUp.code} (${evaluateBlackjackHand([dealerUp]).total})`
+          : 'DEALER';
   ctx.save();
-  ctx.font = 'bold 12px sans-serif';
-  ctx.fillStyle = '#e5e7eb';
+  ctx.font = 'bold 13px sans-serif';
+  ctx.fillStyle = '#f8fafc';
   ctx.textAlign = 'center';
-  const dealerEval = evaluateBlackjackHand(state.dealerCards);
-  const dealerTotal = state.dealerHoleRevealed ? String(dealerEval.total) : '?';
-  ctx.fillText(`DEALER (Total: ${dealerTotal})`, 420, 50);
+  ctx.fillText(dealerHeader, 420, 50);
+  ctx.restore();
 
-  const startDx = 420 - (state.dealerCards.length * 28);
+  const dealerStartX = 420 - ((state.dealerCards.length - 1) * 36 + 70) / 2;
   for (let i = 0; i < state.dealerCards.length; i++) {
     const c = state.dealerCards[i];
     const isHidden = !state.dealerHoleRevealed && i === 1;
-    drawPlayingCard(startDx + i * 36, 62, c.rank, c.suit, isHidden);
+    drawPlayingCard(dealerStartX + i * 36, 62, c.rank, c.suit, isHidden);
   }
-  ctx.restore();
 
-  // Players Layout (Arc betting circles)
+  // Players — satu baris, posisi dihitung dari jumlah kursi (maks 7) supaya
+  // tidak ada dua kursi menumpuk; total tiap tangan tampil di pil DI BAWAH
+  // kartu, bukan di tengah lingkaran yang tertutup kartu.
   const seatCount = state.seats.length;
-  const seatPositions = [
-    { x: 420, y: 390 }, // Center
-    { x: 220, y: 360 }, // Left 1
-    { x: 620, y: 360 }, // Right 1
-    { x: 90,  y: 330 }, // Left 2
-    { x: 750, y: 330 }, // Right 2
-  ];
+  const seatGap = seatCount > 1 ? (840 - 160) / (seatCount - 1) : 0;
+  const seatX = (idx: number) => (seatCount > 1 ? 80 + idx * seatGap : 420);
 
   for (let idx = 0; idx < seatCount; idx++) {
     const seat = state.seats[idx];
-    const pos = seatPositions[idx % seatPositions.length];
+    const posX = seatX(idx);
     const h = evaluateBlackjackHand(seat.cards);
     const isCurrent = state.status === 'player_turns' && idx === state.activeSeatIndex;
+    const totalLabel =
+      seat.cards.length === 0 ? 'Belum dibagikan' : formatBlackjackHandTotal(seat.cards);
 
-    // Betting circle
-    ctx.save();
-    ctx.beginPath();
-    ctx.arc(pos.x, pos.y, 44, 0, Math.PI * 2);
-    ctx.lineWidth = isCurrent ? 3 : 2;
-    ctx.strokeStyle = isCurrent ? '#facc15' : 'rgba(212, 175, 55, 0.5)';
-    ctx.stroke();
-
-    ctx.font = 'bold 11px sans-serif';
-    ctx.fillStyle = isCurrent ? '#facc15' : 'rgba(255, 255, 255, 0.4)';
-    ctx.textAlign = 'center';
-    ctx.fillText(h.isBlackjack ? 'BJ' : String(h.total), pos.x, pos.y + 4);
-    ctx.restore();
-
-    // Cards
-    const startCx = pos.x - 35 - ((seat.cards.length - 1) * 15);
+    // Cards (fanned, centered on the seat)
+    const cardStep = 30;
+    const startCx = posX - ((seat.cards.length - 1) * cardStep + 70) / 2;
     for (let cIdx = 0; cIdx < seat.cards.length; cIdx++) {
       const c = seat.cards[cIdx];
-      drawPlayingCard(startCx + cIdx * 28, pos.y - 70, c.rank, c.suit);
+      drawPlayingCard(startCx + cIdx * cardStep, 250, c.rank, c.suit);
     }
 
-    // Name & Status
+    // Name (truncated so neighbours never collide)
+    const shortName =
+      seat.player.name.length > 14 ? `${seat.player.name.slice(0, 13)}…` : seat.player.name;
     ctx.font = 'bold 13px sans-serif';
     ctx.fillStyle = isCurrent ? '#facc15' : '#ffffff';
     ctx.textAlign = 'center';
-    const tag = isCurrent ? `👉 ${seat.player.name}` : seat.player.name;
-    ctx.fillText(tag, pos.x, pos.y + 60);
+    ctx.fillText(isCurrent ? `👉 ${shortName}` : shortName, posX, 380);
 
-    const statusBadge =
+    // Total pill — always visible below the cards
+    ctx.font = 'bold 12px sans-serif';
+    const pillW = Math.min(160, ctx.measureText(totalLabel).width + 22);
+    const pillX = posX - pillW / 2;
+    const pillY = 390;
+    ctx.save();
+    ctx.beginPath();
+    ctx.roundRect(pillX, pillY, pillW, 26, 13);
+    ctx.fillStyle = 'rgba(2, 20, 10, 0.85)';
+    ctx.fill();
+    ctx.lineWidth = isCurrent ? 2.5 : 1.5;
+    ctx.strokeStyle = isCurrent
+      ? '#facc15'
+      : h.isBlackjack
+        ? '#4ade80'
+        : h.isBust
+          ? '#f87171'
+          : 'rgba(212, 175, 55, 0.7)';
+    ctx.stroke();
+    ctx.fillStyle = h.isBlackjack ? '#4ade80' : h.isBust ? '#f87171' : '#f8fafc';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(totalLabel, posX, pillY + 13);
+    ctx.restore();
+
+    // Status + wager (human labels, never raw enum names)
+    const statusText =
       state.status === 'finished'
-        ? seat.outcome.toUpperCase()
-        : seat.status.toUpperCase();
-    ctx.font = '11px sans-serif';
-    ctx.fillStyle = seat.outcome === 'win' || seat.outcome === 'blackjack_3_2' ? '#4ade80' : seat.outcome === 'bust' || seat.outcome === 'lose' ? '#f87171' : '#9ca3af';
-    ctx.fillText(`${statusBadge} [Poin: ${seat.bet}]`, pos.x, pos.y + 76);
+        ? formatBlackjackOutcomeShortLabel(seat.outcome, seat.netDelta)
+        : seat.status === 'blackjack'
+          ? 'BLACKJACK!'
+          : seat.status === 'bust'
+            ? 'BUST'
+            : seat.status === 'stood'
+              ? 'STAND'
+              : seat.status === 'doubled'
+                ? 'DOUBLE'
+                : isCurrent
+                  ? 'GILIRANMU!'
+                  : 'MENUNGGU';
+    ctx.font = '10px sans-serif';
+    ctx.fillStyle =
+      state.status === 'finished' && (seat.outcome === 'win' || seat.outcome === 'blackjack_3_2')
+        ? '#4ade80'
+        : state.status === 'finished' && (seat.outcome === 'bust' || seat.outcome === 'lose')
+          ? '#f87171'
+          : '#e5e7eb';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'alphabetic';
+    ctx.fillText(statusText, posX, pillY + 44);
+    ctx.fillStyle = '#9ca3af';
+    ctx.fillText(`Taruhan ${seat.bet}`, posX, pillY + 60);
   }
+
+  // Bottom directive — whose turn it is, or the final result
+  const footerText =
+    state.status === 'player_turns' && state.seats[state.activeSeatIndex]
+      ? (() => {
+          const cur = state.seats[state.activeSeatIndex];
+          const up = state.dealerCards[0]
+            ? evaluateBlackjackHand([state.dealerCards[0]]).total
+            : '?';
+          return `Giliran ${cur.player.name}: ${formatBlackjackHandTotal(cur.cards)} vs dealer ${up} — ketik hit, stand, atau double`;
+        })()
+      : state.status === 'finished'
+        ? state.seats
+            .map((s) => `${s.player.name}: ${formatBlackjackOutcomeShortLabel(s.outcome, s.netDelta)}`)
+            .join('  •  ')
+            .slice(0, 110)
+        : 'Meja dibuka — ketik !bj join untuk duduk, lalu !bj deal untuk membagikan kartu';
+  ctx.save();
+  ctx.beginPath();
+  ctx.roundRect(40, 500, width - 80, 40, 8);
+  ctx.fillStyle = 'rgba(15, 23, 42, 0.92)';
+  ctx.fill();
+  ctx.lineWidth = 1.5;
+  ctx.strokeStyle = '#d4af37';
+  ctx.stroke();
+  ctx.font = 'bold 13px sans-serif';
+  ctx.fillStyle = '#f8fafc';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillText(footerText, width / 2, 520);
+  ctx.restore();
+
 
   return await canvas.toBuffer('png');
 }
