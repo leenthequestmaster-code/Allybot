@@ -155,6 +155,7 @@ async function main(): Promise<void> {
       archiveTokenBudget: config.AI_ARCHIVE_BUDGET_TOKENS,
       dailyUsageLimitTokens: config.AI_DAILY_USAGE_LIMIT_TOKENS,
       dailyUsageDbPath: config.DATABASE_PATH,
+      toolRouterEnabled: config.AGENT_TOOL_ROUTER_ENABLED,
       logger,
     }),
   )
