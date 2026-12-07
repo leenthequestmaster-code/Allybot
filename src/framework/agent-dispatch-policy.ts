@@ -46,6 +46,7 @@ export const AGENT_DISPATCH_BLOCKED_COMMANDS = new Set([
   'setgroup', 'setsafety', 'modaction', 'groupmode', 'vps', 'restart', 'auth',
   'shadowban', 'silence', 'broadcast', 'remoteleave', 'say', 'addjid', 'deljid',
   'ai', 'chlona', 'ally', 'tanya',
+  'vn', 'voicenote', // !vn = turn AI yang sama dengan !ai — tidak boleh di-dispatch bersarang
   'diag', 'health', // diagnostik internal (daftar service/node/uptime) — bukan untuk AI
 ])
 
@@ -69,6 +70,7 @@ export const AGENT_DISPATCH_EXCLUDED_COMMANDS = new Set([
   'report', 'lapor',
   'appeal',
   'ai', 'ally', 'tanya',
+  'vn', 'voicenote', // !vn = turn AI yang sama dengan !ai
 ])
 
 // R-A03: kategori yang tidak boleh di-dispatch agent (diperiksa terhadap

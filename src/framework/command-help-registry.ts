@@ -246,6 +246,13 @@ export const COMMAND_HELP_MAP: Readonly<Record<string, CommandHelpEntry>> = {
     examples: ['!ai buatkan pantun ulang tahun untuk ayah', '!ai jelaskan cara kerja fotosintesis'],
     type: 'R',
   },
+  vn: {
+    summary: 'Tanya Chlona, jawabannya dikirim sebagai pesan suara',
+    description: 'Sama seperti !ai, tapi balasan Chlona dikirim sebagai voice note.',
+    usage: 'Format: !vn <pertanyaan atau instruksi>',
+    examples: ['!vn ceritakan dongeng singkat sebelum tidur'],
+    type: 'R',
+  },
   tts: {
     summary: 'Ubah pesan tulisan menjadi suara rekaman audio',
     description: 'Konversi naskah tulisan menjadi ucapan suara bahasa Indonesia yang ramah dan jelas.',

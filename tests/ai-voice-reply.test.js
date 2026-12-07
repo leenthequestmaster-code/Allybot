@@ -83,11 +83,17 @@ test('6. VOICE_FALLBACK_NOTICE is short, human, and names no internal provider',
 })
 
 test('7. speech director is wired into AI voice-note replies only, never into !tts', () => {
-  // Wiring guard: the director must run for the two AI VN replies (!ai +
-  // mention/ambient) and never for user-literal !tts.
+  // Wiring guard: the director must run for every AI VN reply (!ai, !vn,
+  // mention/ambient) through the single shared helper, and never for
+  // user-literal !tts.
   const aiSrc = readFileSync(new URL('../src/framework/plugins/ai.ts', import.meta.url), 'utf8')
   const calls = aiSrc.match(/directSpeechScript\(/g) ?? []
-  assert.equal(calls.length, 2, `expected exactly 2 directSpeechScript call sites (the two AI VN replies), got ${calls.length}`)
+  assert.equal(calls.length, 1, `expected exactly 1 directSpeechScript call site (inside deliverAiVoiceReply), got ${calls.length}`)
+  assert.ok(aiSrc.includes('const deliverAiVoiceReply'), 'expected the shared deliverAiVoiceReply helper')
+  const helperCalls = aiSrc.match(/deliverAiVoiceReply\(\{/g) ?? []
+  assert.equal(helperCalls.length, 3, `expected 3 deliverAiVoiceReply call sites (!ai/!vn text turn, !vn vision, mention), got ${helperCalls.length}`)
+  assert.ok(aiSrc.includes("name: 'vn'"), 'expected the !vn command registration')
   const ttsRegion = aiSrc.slice(aiSrc.indexOf("name: 'tts'"))
   assert.equal(ttsRegion.includes('directSpeechScript('), false, '!tts must stay literal and never call the director')
+  assert.equal(ttsRegion.includes('deliverAiVoiceReply'), false, '!tts must never go through the AI voice helper')
 })

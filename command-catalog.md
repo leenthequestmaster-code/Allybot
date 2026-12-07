@@ -21,7 +21,7 @@ Skenario: **full** — permukaan terluas yang bisa dihidupkan produksi (semua fl
 | `MENFESS_ENABLED` | `true` |
 | `REMOVEBG_API_KEY` terset | `tidak (maka !removebg hidden)` |
 
-Total: **227 command** (159 terlihat di `!menu`, 68 hidden).
+Total: **228 command** (160 terlihat di `!menu`, 68 hidden).
 
 ## Cara baca
 
@@ -29,7 +29,7 @@ Total: **227 command** (159 terlihat di `!menu`, 68 hidden).
 - Penanda `[hidden]` = command tersembunyi dari menu utama tapi tetap bisa dipakai.
 - Kolom **Akses** diturunkan dari `permission` registry: Member = tanpa permission, Admin grup = `group.admin`, Owner = `bot.owner`, Developer = `developer.mode.*`.
 - Kolom **Kondisi** = kondisi `src/index.ts` yang menghidupkan plugin pemilik command. `Selalu` = diregistrasi tanpa kondisi.
-- Kolom **Contoh** diambil dari `COMMAND_HELP_MAP` bila ada; 147 dari 227 command belum punya entri bantuan di sana dan ditandai '—' — contoh TIDAK dikarang.
+- Kolom **Contoh** diambil dari `COMMAND_HELP_MAP` bila ada; 147 dari 228 command belum punya entri bantuan di sana dan ditandai '—' — contoh TIDAK dikarang.
 
 ## Catatan penting
 
@@ -209,7 +209,7 @@ Nama-nama ini diklaim katalog lama (terakhir diubah 2026-10-10) tetapi tidak ter
 | `!menu` (bantuan, help, m) [hidden] | Member | Selalu | Tampilkan menu kategori, pencarian, atau bantuan perintah | — |
 | `!clearcache` (cacheclear) [hidden] | Owner | Selalu | Clear ephemeral runtime caches without touching auth or databases | — |
 
-## tools (85)
+## tools (86)
 
 | Command | Akses | Kondisi | Fungsi | Contoh |
 |---|---|---|---|---|
@@ -219,6 +219,7 @@ Nama-nama ini diklaim katalog lama (terakhir diubah 2026-10-10) tetapi tidak ter
 | `!image` (gambar) | Member | BOT_PROFILE=general | Cari gambar dengan filter aman | Format: !image <nama gambar yang dicari> |
 | `!rekap` (rangkum, summary, tldr) | Member | AI_ENABLED=true | Rangkum obrolan grup dengan AI (bisa tanggal tertentu: !rekap 50 30-11) | — |
 | `!translate` (terjemah, trans) [hidden] | Member | AI_ENABLED=true | Terjemahkan teks yang kamu kirim secara langsung | — |
+| `!vn` (voicenote) | Member | AI_ENABLED=true | Tanya Chlona, jawabannya dikirim sebagai pesan suara | Format: !vn <pertanyaan atau instruksi> |
 | `!summarize` (ringkas) [hidden] | Member | AI_ENABLED=true | Ringkas teks yang kamu kirim secara langsung | — |
 | `!aidetection` (aidetect, deteksiai) [hidden] | Member | AI_ENABLED=true | Deteksi teks AI via reply message atau teks input | — |
 | `!botprofile` (bprofile) | Member | Selalu | Show the safe public Allybot profile | Cukup ketik !botprofile. |
@@ -313,4 +314,4 @@ Nama-nama ini diklaim katalog lama (terakhir diubah 2026-10-10) tetapi tidak ter
 | `!setmenfess` (menfessquota, setkuotamenfess, setmenfes) [hidden] | Owner | MENFESS_ENABLED=true, BOT_PROFILE=general | Atur kuota harian Menfess untuk pengguna tertentu (Owner only). | — |
 | `!sholat` | Member | BOT_PROFILE=general | Cek jadwal sholat hari ini atau kelola reminder grup | Format: !sholat <nama kota> |
 
-Total: 227 command terdaftar (skenario full, profil general). Regenerasi: `node scripts/generate-command-catalog.mjs`.
+Total: 228 command terdaftar (skenario full, profil general). Regenerasi: `node scripts/generate-command-catalog.mjs`.
