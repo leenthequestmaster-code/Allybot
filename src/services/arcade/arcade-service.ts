@@ -8,12 +8,16 @@ import { initSqliteDatabase, type DatabaseInstance } from '../../storage-helpers
 import {
   type ArcadeGameType,
   type BaseGameAction,
+  type CashGunsState,
   type GameActionResult,
   type GameEngine,
   type GamePlayer,
   WEREWOLF_BANNERS,
   buildWerewolfLobbyBroadcast,
+  cashGunsPlayerByNumber,
+  cashGunsPlayerNumber,
   createArcadeEngineRegistry,
+  formatCashGunsAimList,
   formatCashGunsTargetList,
 } from './arcade-engines.js';
 import { renderArcadeGameStatePng } from './arcade-renderer.js';
@@ -143,6 +147,32 @@ function cashGunsAimHint(state: unknown, shooterJid: string, detail?: string): s
     `${phaseNote}🔫 Balas nomor target + peluru — contoh: \`${example} click\` atau \`${example} bang\`` +
     `${detail ? ` — ${detail}` : ''}\n🎯 Target:\n${formatCashGunsTargetList(players, shooterJid) || '—'}`
   );
+}
+
+type CashGunsGodfatherParse =
+  | { readonly kind: 'skip' }
+  | { readonly kind: 'redirect'; readonly shooterJid: string; readonly newTargetJid: string }
+  | { readonly kind: 'hint'; readonly error: string };
+
+function cashGunsGodfatherHint(state: unknown, detail?: string): string {
+  const players: GamePlayer[] = Array.isArray((state as { players?: unknown })?.players)
+    ? ((state as { players: GamePlayer[] }).players ?? [])
+    : [];
+  const godfatherJid = (state as { godfatherJid?: string })?.godfatherJid;
+  const godfather = players.find((pl) => pl.jid === godfatherJid);
+  const who = godfather
+    ? `#${cashGunsPlayerNumber(players, godfather.jid)} ${godfather.name}`
+    : 'Godfather ronde ini';
+  const lines = [
+    `👑 *HAK ISTIMEWA GODFATHER* — ${who} boleh memerintahkan SATU penembak mengalihkan bidikannya.`,
+  ];
+  if (detail) lines.push(detail);
+  lines.push('');
+  if (players.length > 0) lines.push(formatCashGunsAimList(state as CashGunsState), '');
+  lines.push(
+    'Balas `arahkan <nomor penembak> ke <nomor target baru>` (contoh: `arahkan 2 ke 4`) atau `skip`.',
+  );
+  return lines.join('\n');
 }
 
 /**
@@ -1205,6 +1235,36 @@ export class ArcadeService implements Service {
     return hint(`target "${bare}" tidak ditemukan.`);
   }
 
+  private parseCashGunsGodfather(
+    session: ActiveArcadeSession,
+    senderJid: string,
+    text: string,
+  ): CashGunsGodfatherParse {
+    const state = session.state as unknown as CashGunsState | undefined;
+    const players: GamePlayer[] = Array.isArray(state?.players) ? state.players : [];
+    const hint = (detail?: string): CashGunsGodfatherParse => ({
+      kind: 'hint',
+      error: cashGunsGodfatherHint(state, detail),
+    });
+    const godfatherJid = state?.godfatherJid;
+    if (!godfatherJid || senderJid !== godfatherJid) {
+      const godfather = players.find((p) => p.jid === godfatherJid);
+      const who = godfather
+        ? `#${cashGunsPlayerNumber(players, godfather.jid)} ${godfather.name}`
+        : 'Godfather ronde ini';
+      return hint(`Hanya 👑 ${who} yang bisa memakai Hak Istimewa.`);
+    }
+    const rest = text.trim().replace(/^[!./?]\s*/, '');
+    if (/^(?:skip|lewat|abstain)$/i.test(rest)) return { kind: 'skip' };
+    const m = rest.match(/^(?:arahkan|alihkan|redirect)\s+#?(\d{1,2})\s+(?:ke\s+)?#?(\d{1,2})$/i);
+    if (!m) return hint('Format: `arahkan <nomor penembak> ke <nomor target baru>` atau `skip`.');
+    const shooter = cashGunsPlayerByNumber(players, Number(m[1]));
+    const newTarget = cashGunsPlayerByNumber(players, Number(m[2]));
+    if (!shooter) return hint(`Nomor penembak #${m[1]} tidak ada.`);
+    if (!newTarget) return hint(`Nomor target #${m[2]} tidak ada.`);
+    return { kind: 'redirect', shooterJid: shooter.jid, newTargetJid: newTarget.jid };
+  }
+
   public async dispatchDirectMessageAction(params: {
     senderJid: string;
     text: string;
@@ -1236,6 +1296,46 @@ export class ArcadeService implements Service {
       }
     }
 
+    // 2a. Cash & Guns godfather privilege (DM, status 'godfather'):
+    //     "arahkan <nomor penembak> ke <nomor target baru>" | "skip" / "lewat"
+    if (session.gameType === 'cash_and_guns' && session.state.status === 'godfather') {
+      const parsed = this.parseCashGunsGodfather(session, resolvedPlayerJid, clean);
+      if (parsed.kind === 'hint') {
+        return {
+          handled: true,
+          groupJid: session.groupJid,
+          gameType: session.gameType,
+          result: { success: false, error: parsed.error, state: session.state },
+        };
+      }
+      if (parsed.kind === 'skip') {
+        return await this.dispatchAction({
+          groupJid: session.groupJid,
+          renderPng: params.renderPng,
+          action: {
+            type: 'GODFATHER_SKIP',
+            playerJid: resolvedPlayerJid,
+            isDirectMessage: true,
+          },
+        });
+      }
+      return await this.dispatchAction({
+        groupJid: session.groupJid,
+        renderPng: params.renderPng,
+        action: {
+          type: 'GODFATHER_REDIRECT',
+          playerJid: resolvedPlayerJid,
+          isDirectMessage: true,
+          payload: { shooterJid: parsed.shooterJid, newTargetJid: parsed.newTargetJid },
+        },
+      });
+    }
+
+    // 2. Cash & Guns secret DM aim: "aim @<nama/nomor> click|bang"
+    //    Target boleh nama pemain (yang diketahui manusia) atau nomor HP,
+    //    dan boleh datang dari mentionedJids terstruktur — bukan cuma @digit
+    //    di teks. Upaya membidik yang tidak bisa diparse dibalas petunjuk
+    //    format, bukan ditelan diam-diam tanpa kabar.
     // 2. Cash & Guns secret DM aim: "<nomor> click|bang" ala Werewolf
     //    ("3 click", "#3 bang", "aim 3 click"); format lama "aim @<nama>
     //    click|bang" tetap diterima sebagai fallback (lihat parseCashGunsAim).

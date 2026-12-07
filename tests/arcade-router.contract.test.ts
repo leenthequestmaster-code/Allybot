@@ -588,6 +588,9 @@ describe('arcade plugin router contract', () => {
         renderPng: false,
       });
       assert.equal(aimP3.result?.success, true, aimP3.result?.error);
+      assert.equal(sessionState<CashGunsState>(h).status, 'godfather');
+      // Godfather Ronde 1 = host; lewati Hak Istimewa untuk sampai ke Nyali.
+      await h.dmMessage('skip', 'host');
       assert.equal(sessionState<CashGunsState>(h).status, 'courage');
     }
 
@@ -769,6 +772,92 @@ describe('arcade plugin router contract', () => {
       const replies = await h.groupMessage('stand', 'host');
       assert.equal(h.dispatchSpy.mock.calls.length, before);
       assert.deepEqual(replies, []);
+    });
+  });
+
+  describe('Cash & Guns Godfather — Hak Istimewa (DM)', () => {
+    async function reachGodfather(): Promise<void> {
+      await openGame(h, 'cash_and_guns', { seed: 31, maxRounds: 2 });
+      await engineJoin(h, 'p2');
+      await engineJoin(h, 'p3');
+      await engineStart(h);
+      for (const [who, target] of [
+        ['host', 'p2'],
+        ['p2', 'p3'],
+        ['p3', 'host'],
+      ] as const) {
+        await h.dmMessage(`aim @${JID[target].split('@')[0]} click`, who);
+      }
+      assert.equal(sessionState<CashGunsState>(h).status, 'godfather');
+      assert.equal(sessionState<CashGunsState>(h).godfatherJid, JID.host);
+    }
+
+    test('DM godfather berisi daftar bidikan bernomor tanpa peluru; redirect via plugin hook', async () => {
+      await reachGodfather();
+      const gfDm = h.dms.find(([, text]) => /HAK ISTIMEWA GODFATHER/.test(text));
+      assert.ok(gfDm, `expected godfather DM, got: ${JSON.stringify(h.dms)}`);
+      assert.equal(gfDm[0], JID.host);
+      assert.match(gfDm[1], /arahkan 2 ke 4/);
+      assert.doesNotMatch(gfDm[1], /CLICK|BANG/);
+      // Redirect P2 (#2) dari P3 ke HOST (#1) via plugin hook DM.
+      const replies = await h.dmMessage('arahkan 2 ke 1', 'host');
+      assert.equal(sessionState<CashGunsState>(h).status, 'courage');
+      assert.equal(sessionState<CashGunsState>(h).pendingAims[JID.p2]?.targetJid, JID.host);
+      assert.equal(sessionState<CashGunsState>(h).pendingAims[JID.p2]?.bullet, 'CLICK');
+      assert.ok(
+        replies.some((r) => /Godfather memerintahkan #2 Budi mengalihkan bidikannya ke #1 Andi/.test(r)),
+        `expected redirect broadcast, got: ${JSON.stringify(replies)}`,
+      );
+    });
+
+    test('bukan Godfather tidak bisa memakai Hak Istimewa', async () => {
+      await reachGodfather();
+      const out = await h.service.dispatchDirectMessageAction({
+        senderJid: JID.p2,
+        text: 'arahkan 2 ke 1',
+        renderPng: false,
+      });
+      assert.equal(out.handled, true);
+      assert.equal(out.result?.success, false);
+      assert.match(out.result?.error ?? '', /Hanya .* yang bisa memakai Hak Istimewa/);
+      assert.equal(sessionState<CashGunsState>(h).status, 'godfather');
+    });
+
+    test('redirect ke target yang sama ditolak + hint; skip lanjut ke Nyali', async () => {
+      await reachGodfather();
+      const bad = await h.service.dispatchDirectMessageAction({
+        senderJid: JID.host,
+        text: 'arahkan 2 ke 3',
+        renderPng: false,
+      });
+      assert.equal(bad.handled, true);
+      assert.equal(bad.result?.success, false);
+      assert.match(bad.result?.error ?? '', /sama/);
+      assert.equal(sessionState<CashGunsState>(h).status, 'godfather');
+      const skipped = await h.dmMessage('skip', 'host');
+      assert.equal(sessionState<CashGunsState>(h).status, 'courage');
+      assert.ok(skipped.some((r) => /melewatkan Hak Istimewa/.test(r)));
+    });
+
+    test('DM "arahkan" di luar fase godfather tidak ditelan sebagai aksi', async () => {
+      await openGame(h, 'cash_and_guns');
+      await engineJoin(h, 'p2');
+      await engineStart(h);
+      const out = await h.service.dispatchDirectMessageAction({
+        senderJid: JID.host,
+        text: 'arahkan 2 ke 1',
+        renderPng: false,
+      });
+      assert.equal(out.handled, false);
+    });
+
+    test('2 pemain: fase Godfather dilewati, langsung Nyali', async () => {
+      await openGame(h, 'cash_and_guns');
+      await engineJoin(h, 'p2');
+      await engineStart(h);
+      await h.dmMessage(`aim @${JID.p2.split('@')[0]} click`, 'host');
+      await h.dmMessage(`aim @${JID.host.split('@')[0]} click`, 'p2');
+      assert.equal(sessionState<CashGunsState>(h).status, 'courage');
     });
   });
 

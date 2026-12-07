@@ -3,6 +3,7 @@ import { test } from 'vitest';
 import {
   BlackjackEngine,
   CashAndGunsEngine,
+  type CashGunsState,
   KBBI_5_LETTER_WORDS,
   LUDO_FINISH_STEP,
   LmsQuizEngine,
@@ -362,8 +363,11 @@ test('7. CashAndGunsEngine: Secret DM Aiming, Stand/Duck Courage Phase, Click/Ba
   state = engine.processAction(state, { type: 'JOIN', playerJid: P2.jid, payload: { playerName: P2.name } }).state;
   state = engine.processAction(state, { type: 'JOIN', playerJid: P3.jid, payload: { playerName: P3.name } }).state;
 
-  state = engine.processAction(state, { type: 'START', playerJid: HOST.jid }).state;
+  const started = engine.processAction(state, { type: 'START', playerJid: HOST.jid });
+  state = started.state;
   assert.equal(state.status, 'aiming');
+  assert.equal(state.godfatherJid, HOST.jid);
+  assert.match(started.broadcastMessage ?? '', /Godfather ronde ini: #1/);
   const pot = state.currentLootPot;
   assert.ok(pot >= 40_000);
 
@@ -399,8 +403,22 @@ test('7. CashAndGunsEngine: Secret DM Aiming, Stand/Duck Courage Phase, Click/Ba
     payload: { targetJid: HOST.jid, bullet: 'BANG' },
   });
   assert.equal(aimDone.success, true);
-  assert.equal(aimDone.state.status, 'courage');
-  state = aimDone.state;
+  assert.equal(aimDone.state.status, 'godfather');
+  assert.equal(aimDone.state.godfatherJid, HOST.jid);
+  assert.equal(aimDone.state.phaseTimeoutMs, 30_000);
+  const godfatherDm = (aimDone.directMessages ?? []).find((dm) => dm.recipientJid === HOST.jid);
+  assert.ok(godfatherDm, 'expected godfather DM');
+  assert.match(godfatherDm.text, /HAK ISTIMEWA GODFATHER/);
+  assert.match(godfatherDm.text, /arahkan 2 ke 4/);
+  assert.doesNotMatch(godfatherDm.text, /CLICK|BANG/);
+  // Godfather (HOST) melewatkan Hak Istimewa -> fase Nyali.
+  const skipped = engine.processAction(aimDone.state, {
+    type: 'GODFATHER_SKIP',
+    playerJid: HOST.jid,
+  });
+  assert.equal(skipped.success, true);
+  assert.equal(skipped.state.status, 'courage');
+  state = skipped.state;
 
   // Courage decisions:
   // HOST stands, P2 ducks (dodges HOST's BANG!), P3 stands (shoots HOST with BANG!)
@@ -429,8 +447,276 @@ test('7. CashAndGunsEngine: Secret DM Aiming, Stand/Duck Courage Phase, Click/Ba
   assert.equal(hostAfter.wounds, 1); // Shot by P3
   assert.equal(p2After.wounds, 0); // Ducked!
   assert.equal(p2After.score, 0); // Ducked players get no loot
-  assert.equal(hostAfter.score, Math.floor(pot / 2));
-  assert.equal(p3After.score, Math.floor(pot / 2));
+  // Godfather (HOST) berdiri -> potongan 10% + bagian rata; P3 hanya bagian rata.
+  const cut = Math.floor(pot * 0.1);
+  const share = Math.floor((pot - cut) / 2);
+  assert.equal(hostAfter.score, share + cut);
+  assert.equal(p3After.score, share);
+  assert.match(resolved.broadcastMessage ?? '', /potongan/);
+});
+
+test('Godfather: rotasi bergiliran tiap ronde, lewati yang gugur, wrap-around', () => {
+  const engine = new CashAndGunsEngine();
+  const P4 = { jid: '6281110004@s.whatsapp.net', name: 'Dewi', joinedAt: 1_700_000_003_000 };
+  let state = engine.createInitialState({
+    gameId: 'cg-gf-rot',
+    groupJid: GROUP_JID,
+    host: HOST,
+    customConfig: { seed: 7, maxRounds: 5 },
+  });
+  for (const p of [P2, P3, P4]) {
+    state = engine.processAction(state, { type: 'JOIN', playerJid: p.jid, payload: { playerName: p.name } }).state;
+  }
+  state = engine.processAction(state, { type: 'START', playerJid: HOST.jid }).state;
+  assert.equal(state.godfatherJid, HOST.jid);
+
+  const aimAllClick = (s: CashGunsState, targets: Record<string, string>): CashGunsState => {
+    let cur = s;
+    for (const shooter of cur.players.filter((p) => !p.isEliminated)) {
+      const out = engine.processAction(cur, {
+        type: 'AIM',
+        playerJid: shooter.jid,
+        isDirectMessage: true,
+        payload: { targetJid: targets[shooter.jid], bullet: 'CLICK' },
+      });
+      assert.equal(out.success, true, out.error);
+      cur = out.state;
+    }
+    return cur;
+  };
+  const courageAllStand = (s: CashGunsState): CashGunsState => {
+    let cur = s;
+    for (const p of cur.players.filter((pl) => !pl.isEliminated)) {
+      const out = engine.processAction(cur, { type: 'COURAGE', playerJid: p.jid, payload: { decision: 'STAND' } });
+      assert.equal(out.success, true, out.error);
+      cur = out.state;
+    }
+    return cur;
+  };
+  const skipGodfather = (s: CashGunsState): CashGunsState => {
+    if (s.status !== 'godfather') return s;
+    const out = engine.processAction(s, { type: 'GODFATHER_SKIP', playerJid: s.godfatherJid });
+    assert.equal(out.success, true, out.error);
+    return out.state;
+  };
+
+  // Ronde 1: Godfather HOST -> Ronde 2: P2.
+  state = skipGodfather(
+    aimAllClick(state, { [HOST.jid]: P2.jid, [P2.jid]: P3.jid, [P3.jid]: P4.jid, [P4.jid]: HOST.jid }),
+  );
+  assert.equal(state.status, 'courage');
+  state = courageAllStand(state);
+  assert.equal(state.round, 2);
+  assert.equal(state.godfatherJid, P2.jid);
+
+  // Ronde 2: Godfather P2 -> Ronde 3: P3.
+  state = skipGodfather(
+    aimAllClick(state, { [HOST.jid]: P2.jid, [P2.jid]: P3.jid, [P3.jid]: P4.jid, [P4.jid]: HOST.jid }),
+  );
+  state = courageAllStand(state);
+  assert.equal(state.round, 3);
+  assert.equal(state.godfatherJid, P3.jid);
+
+  // Ronde 3: P2 ditembak 3x BANG oleh HOST, P3, P4 -> gugur. Ronde 4: Godfather P4 (P2 dilewati).
+  {
+    let cur = state;
+    const aims: Array<[string, string, 'CLICK' | 'BANG']> = [
+      [HOST.jid, P2.jid, 'BANG'],
+      [P2.jid, P3.jid, 'CLICK'],
+      [P3.jid, P2.jid, 'BANG'],
+      [P4.jid, P2.jid, 'BANG'],
+    ];
+    for (const [shooter, target, bullet] of aims) {
+      const out = engine.processAction(cur, {
+        type: 'AIM',
+        playerJid: shooter,
+        isDirectMessage: true,
+        payload: { targetJid: target, bullet },
+      });
+      assert.equal(out.success, true, out.error);
+      cur = out.state;
+    }
+    assert.equal(cur.status, 'godfather');
+    assert.equal(cur.godfatherJid, P3.jid);
+    cur = skipGodfather(cur);
+    cur = courageAllStand(cur);
+    assert.equal(cur.players.find((p) => p.jid === P2.jid)?.isEliminated, true);
+    assert.equal(cur.round, 4);
+    assert.equal(cur.godfatherJid, P4.jid);
+    state = cur;
+  }
+
+  // Ronde 4: semua CLICK + STAND -> Ronde 5: Godfather wrap-around ke HOST.
+  state = skipGodfather(
+    aimAllClick(state, { [HOST.jid]: P3.jid, [P3.jid]: P4.jid, [P4.jid]: HOST.jid }),
+  );
+  state = courageAllStand(state);
+  assert.equal(state.round, 5);
+  assert.equal(state.godfatherJid, HOST.jid);
+});
+
+test('Godfather: redirect memindahkan bidikan (peluru tetap), validasi ketat, 1x per ronde', () => {
+  const engine = new CashAndGunsEngine();
+  let state = engine.createInitialState({
+    gameId: 'cg-gf-redir',
+    groupJid: GROUP_JID,
+    host: HOST,
+    customConfig: { seed: 11, maxRounds: 1 },
+  });
+  for (const p of [P2, P3]) {
+    state = engine.processAction(state, { type: 'JOIN', playerJid: p.jid, payload: { playerName: p.name } }).state;
+  }
+  state = engine.processAction(state, { type: 'START', playerJid: HOST.jid }).state;
+  // HOST -> P2 (BANG), P2 -> P3 (CLICK), P3 -> HOST (CLICK).
+  state = engine.processAction(state, { type: 'AIM', playerJid: HOST.jid, isDirectMessage: true, payload: { targetJid: P2.jid, bullet: 'BANG' } }).state;
+  state = engine.processAction(state, { type: 'AIM', playerJid: P2.jid, isDirectMessage: true, payload: { targetJid: P3.jid, bullet: 'CLICK' } }).state;
+  const aimed = engine.processAction(state, { type: 'AIM', playerJid: P3.jid, isDirectMessage: true, payload: { targetJid: HOST.jid, bullet: 'CLICK' } });
+  assert.equal(aimed.state.status, 'godfather');
+  state = aimed.state;
+
+  // Bukan Godfather tidak bisa memakai Hak Istimewa.
+  assert.equal(
+    engine.processAction(state, { type: 'GODFATHER_REDIRECT', playerJid: P2.jid, payload: { shooterJid: P2.jid, newTargetJid: HOST.jid } }).success,
+    false,
+  );
+  // Target sama dengan bidikan saat ini ditolak.
+  assert.equal(
+    engine.processAction(state, { type: 'GODFATHER_REDIRECT', playerJid: HOST.jid, payload: { shooterJid: P2.jid, newTargetJid: P3.jid } }).success,
+    false,
+  );
+  // Bidik diri sendiri ditolak.
+  assert.equal(
+    engine.processAction(state, { type: 'GODFATHER_REDIRECT', playerJid: HOST.jid, payload: { shooterJid: P2.jid, newTargetJid: P2.jid } }).success,
+    false,
+  );
+  // Target gugur ditolak.
+  const withDead = structuredClone(state);
+  withDead.players[2].isEliminated = true;
+  assert.equal(
+    engine.processAction(withDead, { type: 'GODFATHER_REDIRECT', playerJid: HOST.jid, payload: { shooterJid: P2.jid, newTargetJid: P3.jid } }).success,
+    false,
+  );
+  // Penembak yang belum membidik ditolak.
+  const noAim = structuredClone(state);
+  delete noAim.pendingAims[P2.jid];
+  assert.equal(
+    engine.processAction(noAim, { type: 'GODFATHER_REDIRECT', playerJid: HOST.jid, payload: { shooterJid: P2.jid, newTargetJid: HOST.jid } }).success,
+    false,
+  );
+  // Flag 1x per ronde: bila sudah dipakai, redirect berikutnya ditolak meski fase masih godfather.
+  const usedUp = structuredClone(state);
+  usedUp.godfatherRedirectUsed = true;
+  const second = engine.processAction(usedUp, { type: 'GODFATHER_REDIRECT', playerJid: HOST.jid, payload: { shooterJid: P2.jid, newTargetJid: HOST.jid } });
+  assert.equal(second.success, false);
+  assert.match(second.error ?? '', /sudah dipakai/);
+
+  // Happy path: P2 dialihkan dari P3 ke HOST; peluru CLICK tetap.
+  const redirected = engine.processAction(state, {
+    type: 'GODFATHER_REDIRECT',
+    playerJid: HOST.jid,
+    payload: { shooterJid: P2.jid, newTargetJid: HOST.jid },
+  });
+  assert.equal(redirected.success, true, redirected.error);
+  assert.equal(redirected.state.status, 'courage');
+  assert.equal(redirected.state.pendingAims[P2.jid]?.targetJid, HOST.jid);
+  assert.equal(redirected.state.pendingAims[P2.jid]?.bullet, 'CLICK');
+  assert.equal(redirected.state.godfatherRedirectUsed, true);
+  assert.match(redirected.broadcastMessage ?? '', /Godfather memerintahkan #2 Budi mengalihkan bidikannya ke #1 HostAndi/);
+  assert.doesNotMatch(redirected.broadcastMessage ?? '', /CLICK|BANG/);
+});
+
+test('Godfather: skip lanjut ke Nyali; timeout fase Godfather auto-skip', () => {
+  const engine = new CashAndGunsEngine();
+  const start3 = (): CashGunsState => {
+    let s = engine.createInitialState({
+      gameId: 'cg-gf-skip',
+      groupJid: GROUP_JID,
+      host: HOST,
+      customConfig: { seed: 13, maxRounds: 2 },
+    });
+    for (const p of [P2, P3]) {
+      s = engine.processAction(s, { type: 'JOIN', playerJid: p.jid, payload: { playerName: p.name } }).state;
+    }
+    s = engine.processAction(s, { type: 'START', playerJid: HOST.jid }).state;
+    s = engine.processAction(s, { type: 'AIM', playerJid: HOST.jid, isDirectMessage: true, payload: { targetJid: P2.jid, bullet: 'CLICK' } }).state;
+    s = engine.processAction(s, { type: 'AIM', playerJid: P2.jid, isDirectMessage: true, payload: { targetJid: P3.jid, bullet: 'CLICK' } }).state;
+    const aimed = engine.processAction(s, { type: 'AIM', playerJid: P3.jid, isDirectMessage: true, payload: { targetJid: HOST.jid, bullet: 'CLICK' } });
+    assert.equal(aimed.state.status, 'godfather');
+    return aimed.state;
+  };
+  // Skip oleh bukan Godfather ditolak; skip oleh Godfather lanjut ke Nyali.
+  let s = start3();
+  assert.equal(engine.processAction(s, { type: 'GODFATHER_SKIP', playerJid: P2.jid }).success, false);
+  const skipped = engine.processAction(s, { type: 'GODFATHER_SKIP', playerJid: HOST.jid });
+  assert.equal(skipped.success, true);
+  assert.equal(skipped.state.status, 'courage');
+  assert.match(skipped.broadcastMessage ?? '', /melewatkan Hak Istimewa/);
+  assert.equal(skipped.state.phaseTimeoutMs, undefined);
+  // Timeout fase Godfather = auto-skip ke Nyali.
+  s = start3();
+  const timedOut = engine.handleTurnTimeout(s);
+  assert.equal(timedOut.success, true);
+  assert.equal(timedOut.state.status, 'courage');
+  assert.match(timedOut.broadcastMessage ?? '', /Waktu Hak Istimewa habis/);
+});
+
+test('Godfather: potongan 10% bila berdiri; tanpa potongan bila tiarap; 2 pemain lewati fase', () => {
+  const engine = new CashAndGunsEngine();
+  const playRound = (godfatherDecision: 'STAND' | 'DUCK'): { state: CashGunsState; pot: number; broadcast: string } => {
+    let s = engine.createInitialState({
+      gameId: `cg-gf-cut-${godfatherDecision}`,
+      groupJid: GROUP_JID,
+      host: HOST,
+      customConfig: { seed: 21, maxRounds: 1 },
+    });
+    for (const p of [P2, P3]) {
+      s = engine.processAction(s, { type: 'JOIN', playerJid: p.jid, payload: { playerName: p.name } }).state;
+    }
+    s = engine.processAction(s, { type: 'START', playerJid: HOST.jid }).state;
+    const pot = s.currentLootPot;
+    s = engine.processAction(s, { type: 'AIM', playerJid: HOST.jid, isDirectMessage: true, payload: { targetJid: P2.jid, bullet: 'CLICK' } }).state;
+    s = engine.processAction(s, { type: 'AIM', playerJid: P2.jid, isDirectMessage: true, payload: { targetJid: P3.jid, bullet: 'CLICK' } }).state;
+    const aimed = engine.processAction(s, { type: 'AIM', playerJid: P3.jid, isDirectMessage: true, payload: { targetJid: HOST.jid, bullet: 'CLICK' } });
+    assert.equal(aimed.state.status, 'godfather');
+    s = engine.processAction(aimed.state, { type: 'GODFATHER_SKIP', playerJid: HOST.jid }).state;
+    s = engine.processAction(s, { type: 'COURAGE', playerJid: HOST.jid, payload: { decision: godfatherDecision } }).state;
+    s = engine.processAction(s, { type: 'COURAGE', playerJid: P2.jid, payload: { decision: 'STAND' } }).state;
+    const resolved = engine.processAction(s, { type: 'COURAGE', playerJid: P3.jid, payload: { decision: 'STAND' } });
+    assert.equal(resolved.isGameOver, true);
+    return { state: resolved.state, pot, broadcast: resolved.broadcastMessage ?? '' };
+  };
+
+  const standing = playRound('STAND');
+  const cut = Math.floor(standing.pot * 0.1);
+  const share = Math.floor((standing.pot - cut) / 3);
+  assert.equal(standing.state.players.find((p) => p.jid === HOST.jid)?.score, share + cut);
+  assert.equal(standing.state.players.find((p) => p.jid === P2.jid)?.score, share);
+  assert.equal(standing.state.players.find((p) => p.jid === P3.jid)?.score, share);
+  assert.match(standing.broadcast, /potongan/);
+  assert.match(standing.broadcast, /10%/);
+
+  const ducked = playRound('DUCK');
+  const shareDucked = Math.floor(ducked.pot / 2);
+  assert.equal(ducked.state.players.find((p) => p.jid === HOST.jid)?.score, 0);
+  assert.equal(ducked.state.players.find((p) => p.jid === P2.jid)?.score, shareDucked);
+  assert.equal(ducked.state.players.find((p) => p.jid === P3.jid)?.score, shareDucked);
+  assert.doesNotMatch(ducked.broadcast, /potongan/);
+
+  // 2 pemain: fase Godfather dilewati, langsung Nyali + DM penjelasan.
+  let s2 = engine.createInitialState({
+    gameId: 'cg-gf-2p',
+    groupJid: GROUP_JID,
+    host: HOST,
+    customConfig: { seed: 21, maxRounds: 1 },
+  });
+  s2 = engine.processAction(s2, { type: 'JOIN', playerJid: P2.jid, payload: { playerName: P2.name } }).state;
+  s2 = engine.processAction(s2, { type: 'START', playerJid: HOST.jid }).state;
+  s2 = engine.processAction(s2, { type: 'AIM', playerJid: HOST.jid, isDirectMessage: true, payload: { targetJid: P2.jid, bullet: 'CLICK' } }).state;
+  const done2 = engine.processAction(s2, { type: 'AIM', playerJid: P2.jid, isDirectMessage: true, payload: { targetJid: HOST.jid, bullet: 'CLICK' } });
+  assert.equal(done2.state.status, 'courage');
+  const gfDm = (done2.directMessages ?? []).find((dm) => dm.recipientJid === HOST.jid);
+  assert.ok(gfDm);
+  assert.match(gfDm.text, /Hanya 2 gangster tersisa/);
 });
 
 test('9. LudoEngine: Exit Base on 6, Capture Opponent Token & Reach Finish', () => {
@@ -648,15 +934,26 @@ test('12. W2 Hardening: auth guards, Blackjack bet NaN/Infinity, LMS empty quest
 
   const timeoutRes = cng.handleTurnTimeout(cStarted.state);
   assert.equal(timeoutRes.success, true);
-  assert.equal(timeoutRes.state.status, 'courage');
+  assert.equal(timeoutRes.state.status, 'godfather');
   assert.match(timeoutRes.broadcastMessage ?? '', /menodong/);
+  assert.ok(
+    (timeoutRes.directMessages ?? []).some(
+      (dm) => dm.recipientJid === HOST.jid && /HAK ISTIMEWA GODFATHER/.test(dm.text),
+    ),
+    'expected godfather DM on aim timeout',
+  );
+  // Timeout fase Godfather = auto-skip -> fase Nyali.
+  const godfatherTimeout = cng.handleTurnTimeout(timeoutRes.state);
+  assert.equal(godfatherTimeout.success, true);
+  assert.equal(godfatherTimeout.state.status, 'courage');
+  assert.match(godfatherTimeout.broadcastMessage ?? '', /Waktu Hak Istimewa habis/);
 
   // Reject invalid courage string and prevent overwrite after choosing
   assert.equal(
-    cng.processAction(timeoutRes.state, { type: 'COURAGE', playerJid: HOST.jid, payload: { decision: 'INVALID' as any } }).success,
+    cng.processAction(godfatherTimeout.state, { type: 'COURAGE', playerJid: HOST.jid, payload: { decision: 'INVALID' as any } }).success,
     false,
   );
-  const hostStand = cng.processAction(timeoutRes.state, { type: 'COURAGE', playerJid: HOST.jid, payload: { decision: 'STAND' } });
+  const hostStand = cng.processAction(godfatherTimeout.state, { type: 'COURAGE', playerJid: HOST.jid, payload: { decision: 'STAND' } });
   assert.equal(hostStand.success, true);
   assert.equal(
     cng.processAction(hostStand.state, { type: 'COURAGE', playerJid: HOST.jid, payload: { decision: 'DUCK' } }).success,
