@@ -352,6 +352,123 @@ test('6. UnoEngine: 108-Card Official Deck, Discard Validation, Action Cards & V
   assert.deepEqual(winPlay.winnerJids, [HOST.jid]);
 });
 
+test('6b. UnoEngine: DM number play via cardIndex, Wild color required, turn DM & SHOW_HAND', () => {
+  const engine = new UnoEngine();
+  let state = engine.createInitialState({
+    gameId: 'uno-2',
+    groupJid: GROUP_JID,
+    host: HOST,
+    customConfig: { seed: 99 },
+  });
+  state = engine.processAction(state, {
+    type: 'JOIN',
+    playerJid: P2.jid,
+    payload: { playerName: P2.name },
+  }).state;
+
+  const started = engine.processAction(state, { type: 'START', playerJid: HOST.jid });
+  assert.equal(started.success, true);
+  assert.equal(started.directMessages?.length, 2);
+  // U3: pemain giliran pertama (HOST) dapat DM "giliran kamu", P2 DM tangan biasa.
+  const hostStartDm = (started.directMessages ?? []).find((dm) => dm.recipientJid === HOST.jid);
+  const p2StartDm = (started.directMessages ?? []).find((dm) => dm.recipientJid === P2.jid);
+  assert.match(hostStartDm?.text ?? '', /GILIRAN KAMU/);
+  assert.match(hostStartDm?.text ?? '', /Kartu Atas:/);
+  assert.doesNotMatch(p2StartDm?.text ?? '', /GILIRAN KAMU/);
+  state = started.state;
+
+  // Tangan terkontrol: HOST pegang R-9, WILD, G-2; warna aktif merah, atas R-5.
+  state.activeColor = 'red';
+  state.discardPile = [{ id: 'TOP-R5', color: 'red', value: '5', label: 'R-5' }];
+  state.hands[HOST.jid] = [
+    { id: 'C-R9', color: 'red', value: '9', label: 'R-9' },
+    { id: 'C-W', color: 'wild', value: 'wild', label: 'WILD' },
+    { id: 'C-G2', color: 'green', value: '2', label: 'G-2' },
+  ];
+
+  // U4: Wild tanpa warna ditolak (dulu diam-diam jadi merah).
+  const wildNoColor = engine.processAction(state, {
+    type: 'PLAY_CARD',
+    playerJid: HOST.jid,
+    payload: { cardIndex: 1 },
+  });
+  assert.equal(wildNoColor.success, false);
+  assert.match(wildNoColor.error ?? '', /butuh warna/);
+  assert.equal(wildNoColor.state.activeColor, 'red');
+  assert.equal(wildNoColor.state.hands[HOST.jid].length, 3);
+
+  // U4: Wild + warna jalan.
+  const wildRed = engine.processAction(state, {
+    type: 'PLAY_CARD',
+    playerJid: HOST.jid,
+    payload: { cardIndex: 1, chosenColor: 'red' },
+  });
+  assert.equal(wildRed.success, true);
+  assert.equal(wildRed.state.activeColor, 'red');
+  state = wildRed.state;
+  // U3: giliran pindah ke P2 -> P2 dapat DM giliran.
+  const p2TurnDm = (wildRed.directMessages ?? []).find((dm) => dm.recipientJid === P2.jid);
+  assert.match(p2TurnDm?.text ?? '', /GILIRAN KAMU/);
+  assert.match(p2TurnDm?.text ?? '', /Kartu Atas:/);
+
+  // U1: cardIndex di luar jangkauan ditolak.
+  const outOfRange = engine.processAction(state, {
+    type: 'PLAY_CARD',
+    playerJid: P2.jid,
+    payload: { cardIndex: 99 },
+  });
+  assert.equal(outOfRange.success, false);
+  assert.match(outOfRange.error ?? '', /tidak ditemukan/);
+
+  // U3: SHOW_HAND — pemain dapat DM tangan; bukan pemain ditolak; di DM
+  // broadcast kosong, di grup ada konfirmasi.
+  const showHand = engine.processAction(state, {
+    type: 'SHOW_HAND',
+    playerJid: P2.jid,
+    isDirectMessage: true,
+  });
+  assert.equal(showHand.success, true);
+  assert.equal(showHand.directMessages?.[0]?.recipientJid, P2.jid);
+  assert.match(showHand.directMessages?.[0]?.text ?? '', /KARTU UNO KAMU/);
+  assert.equal(showHand.broadcastMessage, '');
+  const showHandGroup = engine.processAction(state, {
+    type: 'SHOW_HAND',
+    playerJid: P2.jid,
+  });
+  assert.match(showHandGroup.broadcastMessage ?? '', /dikirim ulang ke DM/);
+  const showHandStranger = engine.processAction(state, {
+    type: 'SHOW_HAND',
+    playerJid: '6281999999@s.whatsapp.net',
+  });
+  assert.equal(showHandStranger.success, false);
+});
+
+test('6c. UnoEngine: PASS_TURN & timeout send turn DM to the next player', () => {
+  const engine = new UnoEngine();
+  let state = engine.createInitialState({
+    gameId: 'uno-3',
+    groupJid: GROUP_JID,
+    host: HOST,
+    customConfig: { seed: 7 },
+  });
+  state = engine.processAction(state, { type: 'JOIN', playerJid: P2.jid, payload: { playerName: P2.name } }).state;
+  state = engine.processAction(state, { type: 'START', playerJid: HOST.jid }).state;
+  // HOST draw lalu pass -> P2 dapat DM giliran.
+  state = engine.processAction(state, { type: 'DRAW_CARD', playerJid: HOST.jid }).state;
+  const passed = engine.processAction(state, { type: 'PASS_TURN', playerJid: HOST.jid });
+  assert.equal(passed.success, true);
+  const p2Dm = (passed.directMessages ?? []).find((dm) => dm.recipientJid === P2.jid);
+  assert.match(p2Dm?.text ?? '', /GILIRAN KAMU/);
+  state = passed.state;
+  // Timeout di giliran P2 -> HOST dapat DM giliran, P2 dapat DM tangan.
+  const timedOut = engine.handleTurnTimeout(state);
+  assert.equal(timedOut.success, true);
+  const hostDm = (timedOut.directMessages ?? []).find((dm) => dm.recipientJid === HOST.jid);
+  const p2HandDm = (timedOut.directMessages ?? []).find((dm) => dm.recipientJid === P2.jid);
+  assert.match(hostDm?.text ?? '', /GILIRAN KAMU/);
+  assert.doesNotMatch(p2HandDm?.text ?? '', /GILIRAN KAMU/);
+});
+
 test('7. CashAndGunsEngine: Secret DM Aiming, Stand/Duck Courage Phase, Click/Bang Wounds & Loot Split', () => {
   const engine = new CashAndGunsEngine();
   let state = engine.createInitialState({

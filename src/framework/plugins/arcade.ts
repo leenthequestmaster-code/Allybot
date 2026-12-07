@@ -217,6 +217,17 @@ export function isArcadeMoveOrDm(
     ) {
       return true;
     }
+    if (dmSession.gameType === 'uno') {
+      if (/^(?:[!./]?uno\s+)?(?:hand|kartu|lihat)$/i.test(text)) {
+        return true;
+      }
+      if (
+        dmSession.state?.status === 'playing' &&
+        /^(?:#?\d{1,2}(?:\s+(?:red|yellow|green|blue|merah|kuning|hijau|biru))?|draw|pass)$/i.test(text)
+      ) {
+        return true;
+      }
+    }
     if (dmSession.gameType === 'werewolf') {
       if (dmSession.state?.status === 'night' && WW_NIGHT_DM_RE.test(text)) {
         return true;
@@ -235,6 +246,9 @@ export function isArcadeMoveOrDm(
     return true;
   }
   if (session.gameType === 'blackjack' && /^(hit|stand|double)$/i.test(text)) {
+    return true;
+  }
+  if (session.gameType === 'uno' && /^(draw|pass|uno)$/i.test(text)) {
     return true;
   }
   if (
@@ -292,6 +306,8 @@ const UNO_SUB_ACTIONS: ReadonlyMap<string, UnoAction['type']> = new Map([
   ['draw', 'DRAW_CARD'],
   ['pass', 'PASS_TURN'],
   ['uno', 'CALL_UNO'],
+  ['hand', 'SHOW_HAND'],
+  ['kartu', 'SHOW_HAND'],
 ]);
 
 const UNO_COLOR_ALIASES: ReadonlyMap<string, UnoColor> = new Map<string, UnoColor>([
@@ -574,12 +590,13 @@ export const ARCADE_GAME_GUIDES: Partial<Record<ArcadeGameType, (prefix: string)
     'Buang kartu yang cocok warna atau angka dengan kartu meja.',
     'Kartu tangan dikirim rahasia via DM oleh bot.',
     '',
-    '*Perintah:*',
-    `• \`${p}uno start\` — Buka meja Uno`,
-    `• \`${p}uno join\` — Ikut main | \`${p}uno mulai\` — Bagikan kartu`,
-    `• \`${p}uno play <id> [warna]\` — Buang kartu (contoh: \`${p}uno play UNO-5\`)`,
-    `• \`${p}uno draw\` — Ambil kartu dari deck`,
-    `• \`${p}uno pass\` — Lewati giliran`,
+    '*Cara Main:*',
+    `• Buka meja: \`${p}uno start\` | Gabung: \`${p}uno join\` | Mulai: \`${p}uno mulai\``,
+    `• *Buang kartu (di DM):* balas angka dari daftar tanganmu — contoh \`3\` (Wild: \`3 merah\`)`,
+    `• *Di grup:* ketik \`draw\` (ambil kartu) atau \`pass\` (lewati giliran); tetap bisa \`${p}uno play R-5\``,
+    `• \`${p}uno kartu\` — Minta ulang DM tangan kapan saja`,
+    '',
+    'Wild wajib pilih warna: `merah / kuning / hijau / biru`. Giliran 45 detik.',
   ].join('\n'),
 
   cash_and_guns: (p) => [
@@ -2950,6 +2967,22 @@ export function createArcadePlugin(
             groupJid: message.remoteJid,
             action: {
               type: rawText.toUpperCase() as any,
+              playerJid: senderJid,
+              payload: { playerName: senderName },
+            },
+          });
+          await dispatchOutput(null, out, activeWhatsapp, message.remoteJid);
+          return;
+        }
+
+        // Uno draw / pass / uno polos di grup — hanya saat giliranmu berjalan
+        // (validasi giliran oleh engine; bukan giliran -> balasan error).
+        if (session.gameType === 'uno' && /^(draw|pass|uno)$/i.test(rawText)) {
+          const unoSub = rawText.toLowerCase();
+          const out = await svc.dispatchAction({
+            groupJid: message.remoteJid,
+            action: {
+              type: (unoSub === 'draw' ? 'DRAW_CARD' : unoSub === 'pass' ? 'PASS_TURN' : 'CALL_UNO') as any,
               playerJid: senderJid,
               payload: { playerName: senderName },
             },

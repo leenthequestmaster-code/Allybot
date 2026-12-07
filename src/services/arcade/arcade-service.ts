@@ -130,6 +130,18 @@ function isCashGunsAimAttempt(text: string): boolean {
   );
 }
 
+/** Alias warna Uno untuk input DM ("3 merah" -> chosenColor 'red'). */
+const UNO_DM_COLOR_ALIASES: ReadonlyMap<string, 'red' | 'yellow' | 'green' | 'blue'> = new Map([
+  ['red', 'red'],
+  ['merah', 'red'],
+  ['yellow', 'yellow'],
+  ['kuning', 'yellow'],
+  ['green', 'green'],
+  ['hijau', 'green'],
+  ['blue', 'blue'],
+  ['biru', 'blue'],
+]);
+
 type CashGunsAimParse =
   | { readonly kind: 'action'; readonly targetJid: string; readonly bullet: 'CLICK' | 'BANG' }
   | { readonly kind: 'hint'; readonly error: string };
@@ -1448,6 +1460,55 @@ export class ArcadeService implements Service {
             playerJid: resolvedPlayerJid,
             isDirectMessage: true,
             payload: { targetNumber: Number.parseInt(voteMatch[1], 10) },
+          },
+        });
+      }
+    }
+
+    // 5. Uno secret DM (U1/U3): balas angka dari daftar tangan di DM
+    //    ("3" | "#3" | "3 merah"), `draw` / `pass`, dan `!uno kartu` untuk
+    //    minta ulang DM tangan. Hanya saat status 'playing'; angka di luar
+    //    giliran / di luar jangkauan ditolak engine dengan balasan ke DM.
+    if (session.gameType === 'uno' && session.state.status === 'playing') {
+      if (/^(?:[!./]?uno\s+)?(?:hand|kartu|lihat)$/i.test(clean)) {
+        return await this.dispatchAction({
+          groupJid: session.groupJid,
+          renderPng: params.renderPng,
+          action: {
+            type: 'SHOW_HAND',
+            playerJid: resolvedPlayerJid,
+            isDirectMessage: true,
+          },
+        });
+      }
+      const drawPass = clean.match(/^(draw|pass)$/i);
+      if (drawPass) {
+        return await this.dispatchAction({
+          groupJid: session.groupJid,
+          renderPng: params.renderPng,
+          action: {
+            type: drawPass[1].toLowerCase() === 'draw' ? 'DRAW_CARD' : 'PASS_TURN',
+            playerJid: resolvedPlayerJid,
+            isDirectMessage: true,
+          },
+        });
+      }
+      const numMatch = clean.match(
+        /^#?(\d{1,2})(?:\s+(red|yellow|green|blue|merah|kuning|hijau|biru))?$/i,
+      );
+      if (numMatch) {
+        const cardIndex = Number.parseInt(numMatch[1], 10) - 1;
+        const chosenColor = numMatch[2]
+          ? UNO_DM_COLOR_ALIASES.get(numMatch[2].toLowerCase())
+          : undefined;
+        return await this.dispatchAction({
+          groupJid: session.groupJid,
+          renderPng: params.renderPng,
+          action: {
+            type: 'PLAY_CARD',
+            playerJid: resolvedPlayerJid,
+            isDirectMessage: true,
+            payload: { cardIndex, chosenColor },
           },
         });
       }
