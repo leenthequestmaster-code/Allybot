@@ -18,6 +18,30 @@ import {
 export type BulletType = 'CLICK' | 'BANG';
 export type CourageChoice = 'STAND' | 'DUCK';
 
+/**
+ * Daftar target Cash & Guns bernomor ala Werewolf: nomor = urut gabung
+ * (1-based), stabil selama permainan — pemain yang gugur tetap menempati
+ * nomornya (ditandai 💀) supaya nomor target tidak bergeser antar ronde.
+ * `shooterJid` (opsional) menandai baris si penembak dengan "(kamu)".
+ */
+export function formatCashGunsTargetList(
+  players: readonly GamePlayer[],
+  shooterJid?: string,
+): string {
+  return players
+    .map((p, i) => {
+      const name = (p.name || p.jid.split('@')[0]).replace(/[`\n\r]/g, '');
+      const marks = [
+        p.isEliminated ? '💀' : '',
+        shooterJid && p.jid === shooterJid ? '(kamu)' : '',
+      ]
+        .filter(Boolean)
+        .join(' ');
+      return `#${i + 1} ${name}${marks ? ` ${marks}` : ''}`;
+    })
+    .join('\n');
+}
+
 export interface CashGunsAimRecord {
   readonly shooterJid: string;
   readonly targetJid: string;
@@ -226,7 +250,9 @@ export class CashAndGunsEngine implements GameEngine<CashGunsState, CashGunsActi
     logs.push(
       '',
       `💰 *RONDE ${next.round}/${next.maxRounds} DIMULAI!* Jarahan di meja: *$${next.currentLootPot.toLocaleString('en-US')}*`,
-      `🔒 Kirim via DM: \`aim @<nama> click\` atau \`aim @<nama> bang\`!`,
+      `🔒 *FASE BIDIK (DM):* Balas nomor target + peluru — contoh: \`2 click\` atau \`2 bang\`!`,
+      `🎯 Target:`,
+      ...formatCashGunsTargetList(next.players).split('\n'),
     );
 
     return {
@@ -287,9 +313,6 @@ export class CashAndGunsEngine implements GameEngine<CashGunsState, CashGunsActi
         };
       }
       this.startNewHeistRound(next);
-      const exampleTarget = (
-        next.players.find((pl) => pl.jid !== next.hostJid)?.name ?? 'lawan'
-      ).replace(/[`\n\r]/g, '');
       return {
         success: true,
         state: next,
@@ -297,7 +320,9 @@ export class CashAndGunsEngine implements GameEngine<CashGunsState, CashGunsActi
         broadcastMessage: [
           `🔫 *CASH & GUNS DIMULAI!* (Ronde 1/${next.maxRounds} • Jarahan: *$${next.currentLootPot.toLocaleString('en-US')}*)`,
           `Setiap pemain dibekali *5 Peluru CLICK (Kosong)* dan *3 Peluru BANG (Tajam)*.`,
-          `🔒 *FASE BIDIK RAHASIA (DM):* Kirim ke DM bot: \`aim @${exampleTarget} click\` atau \`aim @${exampleTarget} bang\` (boleh nama atau nomor HP target)!`,
+          `🔒 *FASE BIDIK RAHASIA (DM):* Balas di DM bot nomor target + peluru — contoh: \`2 click\` atau \`2 bang\`!`,
+          `🎯 Target:`,
+          ...formatCashGunsTargetList(next.players).split('\n'),
         ].join('\n'),
       };
     }
@@ -375,7 +400,7 @@ export class CashAndGunsEngine implements GameEngine<CashGunsState, CashGunsActi
             `🎯 *SEMUA PISTOL TERACUNG! (FASE NYALI — RONDE ${next.round})*`,
             ...aimLines,
             '',
-            `Pilih keputusanmu sekarang: *STAND* (Bertahan demi bagi jarahan) atau *DUCK* (Menyerah/Tiarap agar selamat dari tembakan)!`,
+            `Pilih keputusanmu sekarang: ketik *stand* (Bertahan demi bagi jarahan) atau *duck* (Menyerah/Tiarap agar selamat dari tembakan) di grup!`,
           ].join('\n'),
         };
       }
@@ -473,7 +498,7 @@ export class CashAndGunsEngine implements GameEngine<CashGunsState, CashGunsActi
           `🎯 *SEMUA PISTOL TERACUNG! (FASE NYALI — RONDE ${next.round})*`,
           ...aimLines,
           '',
-          `Sekarang fase *COURAGE*: pilih *STAND* atau *DUCK*!`,
+          `Sekarang fase *COURAGE*: ketik *stand* atau *duck* di grup!`,
         ].join('\n'),
       };
     }

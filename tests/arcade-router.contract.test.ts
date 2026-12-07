@@ -516,7 +516,9 @@ describe('arcade plugin router contract', () => {
       });
       assert.equal(out.handled, true);
       assert.equal(out.result?.success, false);
-      assert.match(out.result?.error ?? '', /aim @Budi click/);
+      assert.match(out.result?.error ?? '', /2 click/);
+      assert.match(out.result?.error ?? '', /#1 Andi/);
+      assert.match(out.result?.error ?? '', /#2 Budi/);
     });
 
     test('DM bidikan ke nama yang tidak ada dibalas daftar target valid', async () => {
@@ -553,6 +555,220 @@ describe('arcade plugin router contract', () => {
       await h.run('!cng stand', 'host');
       await h.run('!cng duck', 'p2');
       assert.notEqual(sessionState<CashGunsState>(h).status, 'courage');
+    });
+  });
+
+
+  describe('Cash & Guns — bidik angka ala Werewolf + stand/duck polos', () => {
+    async function reachAiming3(): Promise<void> {
+      await openGame(h, 'cash_and_guns');
+      await engineJoin(h, 'p2');
+      await engineJoin(h, 'p3');
+      await engineStart(h);
+      assert.equal(sessionState<CashGunsState>(h).status, 'aiming');
+    }
+
+    async function reachCourage3(): Promise<void> {
+      await reachAiming3();
+      const aimHost = await h.service.dispatchDirectMessageAction({
+        senderJid: JID.host,
+        text: '2 click',
+        renderPng: false,
+      });
+      assert.equal(aimHost.result?.success, true, aimHost.result?.error);
+      const aimP2 = await h.service.dispatchDirectMessageAction({
+        senderJid: JID.p2,
+        text: '1 bang',
+        renderPng: false,
+      });
+      assert.equal(aimP2.result?.success, true, aimP2.result?.error);
+      const aimP3 = await h.service.dispatchDirectMessageAction({
+        senderJid: JID.p3,
+        text: '1 click',
+        renderPng: false,
+      });
+      assert.equal(aimP3.result?.success, true, aimP3.result?.error);
+      assert.equal(sessionState<CashGunsState>(h).status, 'courage');
+    }
+
+    test('DM "2 click" membidik pemain #2 (Budi) — nomor urut gabung', async () => {
+      await reachAiming3();
+      const out = await h.service.dispatchDirectMessageAction({
+        senderJid: JID.host,
+        text: '2 click',
+        renderPng: false,
+      });
+      assert.equal(out.handled, true);
+      assert.equal(out.result?.success, true, out.result?.error);
+      assert.equal(sessionState<CashGunsState>(h).pendingAims[JID.host]?.targetJid, JID.p2);
+      assert.equal(sessionState<CashGunsState>(h).pendingAims[JID.host]?.bullet, 'CLICK');
+    });
+
+    test('DM "#3 bang" dan "aim 1 click" diterima', async () => {
+      await reachAiming3();
+      const out1 = await h.service.dispatchDirectMessageAction({
+        senderJid: JID.host,
+        text: '#3 bang',
+        renderPng: false,
+      });
+      assert.equal(out1.handled, true);
+      assert.equal(out1.result?.success, true, out1.result?.error);
+      assert.equal(sessionState<CashGunsState>(h).pendingAims[JID.host]?.targetJid, JID.p3);
+      assert.equal(sessionState<CashGunsState>(h).pendingAims[JID.host]?.bullet, 'BANG');
+
+      const out2 = await h.service.dispatchDirectMessageAction({
+        senderJid: JID.p2,
+        text: 'aim 1 click',
+        renderPng: false,
+      });
+      assert.equal(out2.handled, true);
+      assert.equal(out2.result?.success, true, out2.result?.error);
+      assert.equal(sessionState<CashGunsState>(h).pendingAims[JID.p2]?.targetJid, JID.host);
+    });
+
+    test('DM nomor 0 / di luar jumlah pemain dibalas petunjuk + daftar bernomor', async () => {
+      await reachAiming3();
+      for (const text of ['0 click', '4 bang', '99 click']) {
+        const out = await h.service.dispatchDirectMessageAction({
+          senderJid: JID.host,
+          text,
+          renderPng: false,
+        });
+        assert.equal(out.handled, true, text);
+        assert.equal(out.result?.success, false, text);
+        assert.match(out.result?.error ?? '', /di luar jangkauan/, text);
+        assert.match(out.result?.error ?? '', /#1 Andi/, text);
+        assert.match(out.result?.error ?? '', /#3 Citra/, text);
+      }
+      assert.equal(sessionState<CashGunsState>(h).pendingAims[JID.host], undefined);
+    });
+
+    test('DM angka tanpa peluru tidak memicu aim', async () => {
+      await reachAiming3();
+      const out = await h.service.dispatchDirectMessageAction({
+        senderJid: JID.host,
+        text: '2',
+        renderPng: false,
+      });
+      assert.equal(out.handled, false);
+    });
+
+    test('DM peluru tanpa nomor dibalas petunjuk + daftar bernomor', async () => {
+      await reachAiming3();
+      const out = await h.service.dispatchDirectMessageAction({
+        senderJid: JID.host,
+        text: 'click',
+        renderPng: false,
+      });
+      assert.equal(out.handled, true);
+      assert.equal(out.result?.success, false);
+      assert.match(out.result?.error ?? '', /2 click/);
+      assert.match(out.result?.error ?? '', /#2 Budi/);
+    });
+
+    test('DM membidik diri sendiri ditolak', async () => {
+      await reachAiming3();
+      const out = await h.service.dispatchDirectMessageAction({
+        senderJid: JID.p2,
+        text: '2 bang',
+        renderPng: false,
+      });
+      assert.equal(out.handled, true);
+      assert.equal(out.result?.success, false);
+      assert.match(out.result?.error ?? '', /diri sendiri/);
+    });
+
+    test('DM membidik pemain yang sudah gugur ditolak dengan petunjuk', async () => {
+      await reachAiming3();
+      const session = h.service.getActiveSession(GROUP);
+      assert.ok(session);
+      const target = (session.state as CashGunsState).players[2];
+      assert.ok(target);
+      target.isEliminated = true;
+      const out = await h.service.dispatchDirectMessageAction({
+        senderJid: JID.host,
+        text: '3 click',
+        renderPng: false,
+      });
+      assert.equal(out.handled, true);
+      assert.equal(out.result?.success, false);
+      assert.match(out.result?.error ?? '', /sudah gugur/);
+      assert.match(out.result?.error ?? '', /#3 Citra/);
+    });
+
+    test('format lama "aim @Budi click" tetap diterima sebagai fallback', async () => {
+      await reachAiming3();
+      const out = await h.service.dispatchDirectMessageAction({
+        senderJid: JID.host,
+        text: 'aim @Budi click',
+        renderPng: false,
+      });
+      assert.equal(out.handled, true);
+      assert.equal(out.result?.success, true, out.result?.error);
+      assert.equal(sessionState<CashGunsState>(h).pendingAims[JID.host]?.targetJid, JID.p2);
+    });
+
+    test('pesan START memuat daftar target bernomor + contoh "2 click", tanpa "aim @"', async () => {
+      await openGame(h, 'cash_and_guns');
+      await engineJoin(h, 'p2');
+      const started = await h.service.dispatchAction({
+        groupJid: GROUP,
+        renderPng: false,
+        action: { type: 'START', playerJid: JID.host },
+      });
+      assert.equal(started.result?.success, true, started.result?.error);
+      const msg = started.result?.broadcastMessage ?? '';
+      assert.match(msg, /#1 Andi/);
+      assert.match(msg, /#2 Budi/);
+      assert.match(msg, /2 click/);
+      assert.doesNotMatch(msg, /aim @/);
+    });
+
+    test('grup "stand" polos di fase courage -> COURAGE STAND', async () => {
+      await reachCourage3();
+      const before = h.dispatchSpy.mock.calls.length;
+      const replies = await h.groupMessage('stand', 'host');
+      assert.equal(h.dispatchSpy.mock.calls.length, before + 1);
+      assert.equal(lastDispatchedAction(h).type, 'COURAGE');
+      assert.equal(lastDispatchedAction(h).payload?.decision, 'STAND');
+      assert.equal(sessionState<CashGunsState>(h).courageDecisions[JID.host], 'STAND');
+      assert.ok(replies.some((r) => /telah mengambil sikap/.test(r)));
+    });
+
+    test('grup "!stand" dan "duck" polos di fase courage -> COURAGE', async () => {
+      await reachCourage3();
+      await h.groupMessage('!stand', 'host');
+      assert.equal(lastDispatchedAction(h).type, 'COURAGE');
+      assert.equal(lastDispatchedAction(h).payload?.decision, 'STAND');
+      await h.groupMessage('duck', 'p2');
+      assert.equal(lastDispatchedAction(h).type, 'COURAGE');
+      assert.equal(lastDispatchedAction(h).payload?.decision, 'DUCK');
+    });
+
+    test('grup "stand" polos TIDAK jalan di luar fase courage', async () => {
+      await reachAiming3();
+      const before = h.dispatchSpy.mock.calls.length;
+      await h.groupMessage('stand', 'host');
+      assert.equal(h.dispatchSpy.mock.calls.length, before);
+      assert.equal(sessionState<CashGunsState>(h).status, 'aiming');
+    });
+
+    test('grup "stand" polos saat sesi Blackjack tetap ke Blackjack, bukan CNG', async () => {
+      await h.run('!bj start', 'host');
+      await h.run('!bj join', 'p2');
+      await h.run('!bj mulai', 'host');
+      if (!h.service.getActiveSession(GROUP)) return; // meja selesai karena natural; tidak ada yang di-route
+      const before = h.dispatchSpy.mock.calls.length;
+      await h.groupMessage('stand', 'host');
+      assert.equal(h.dispatchSpy.mock.calls.length, before + 1);
+      assert.equal(lastDispatchedAction(h).type, 'STAND');
+    });
+
+    test('grup "stand" polos tanpa sesi aktif tidak melakukan apa-apa', async () => {
+      const before = h.dispatchSpy.mock.calls.length;
+      const replies = await h.groupMessage('stand', 'host');
+      assert.equal(h.dispatchSpy.mock.calls.length, before);
+      assert.deepEqual(replies, []);
     });
   });
 
