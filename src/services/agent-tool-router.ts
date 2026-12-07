@@ -1,0 +1,431 @@
+/**
+ * Fase 2 token diet — router tool deterministik (desain
+ * `allybot-fase2-router-design-2026-12-07.md` §3–§6).
+ *
+ * Router jalan SEKALI per turn (step 0), atas teks pesan + quote +
+ * konteks ruang. Bias: high-recall untuk 12 tool aman, high-precision
+ * (compound gate) untuk 3 tool high-impact. Tidak ada panggilan LLM,
+ * tidak ada perubahan perilaku eksekutor tool mana pun — router hanya
+ * memilih SUBSET tool yang dikirim ke model di turn itu.
+ *
+ * Profil v1: `chat_core` (9 tool, selalu dikirim) + hasil trigger +
+ * eskalasi mandiri lewat `enable_extra_tools`. Bila router ragu
+ * (tidak ada trigger cocok) → inti saja + `enable_extra_tools`,
+ * BUKAN 29 tool penuh. Bila router error / dimatikan (kill-switch
+ * `AGENT_TOOL_ROUTER_ENABLED=false`) → fail-open ke 29 tool penuh.
+ */
+import { tool } from 'ai'
+import { z } from 'zod'
+
+/** Nama tool `enable_extra_tools` — eskalasi mandiri model (§5). */
+export const ENABLE_EXTRA_TOOLS_NAME = 'enable_extra_tools'
+
+/** 9 tool inti `chat_core` (§3.1) — selalu dikirim. */
+export const CHAT_CORE_TOOLS: readonly string[] = [
+  'dispatch_bot_tool',
+  'query_database',
+  'lookup_person',
+  'read_group_history',
+  'resolve_group_mentions',
+  'search_knowledge_vault',
+  'search_cross_group_archive',
+  'run_moderation_triage',
+  'who_mentioned',
+]
+
+/** 3 tool high-impact (§4.2) — compound gate + DIKECUALIKAN dari enum eskalasi. */
+export const HIGH_IMPACT_TOOLS: readonly string[] = [
+  'tag_all_group_members',
+  'schedule_group_message',
+  'set_afk_status',
+]
+
+/**
+ * 17 tool non-inti NON-high-impact (§5) — satu-satunya nama yang boleh
+ * dibuka lewat `enable_extra_tools`. 20 non-inti − 3 high-impact.
+ */
+export const EXTRA_TOOLS_ENUM: readonly string[] = [
+  'archive_aggregate',
+  'list_directory',
+  'recall_user_memory',
+  'save_user_fact',
+  'load_writing_skill',
+  'rp_check_character',
+  'rp_check_sona',
+  'rp_world_pulse',
+  'web_search',
+  'fetch_webpage',
+  'wiki_lookup',
+  'weather_lookup',
+  'prayer_times',
+  'manage_reminder',
+  'chess_lookup',
+  'run_sandbox_compute',
+  'flow_studio',
+]
+
+/** Seluruh 29 tool agent (§2 desain) — urutan daftar desain. */
+export const ALL_AGENT_TOOLS: readonly string[] = [
+  'read_group_history',
+  'search_cross_group_archive',
+  'archive_aggregate',
+  'list_directory',
+  'query_database',
+  'lookup_person',
+  'run_moderation_triage',
+  'who_mentioned',
+  'resolve_group_mentions',
+  'tag_all_group_members',
+  'recall_user_memory',
+  'save_user_fact',
+  'search_knowledge_vault',
+  'load_writing_skill',
+  'rp_check_character',
+  'rp_check_sona',
+  'rp_world_pulse',
+  'web_search',
+  'fetch_webpage',
+  'wiki_lookup',
+  'weather_lookup',
+  'prayer_times',
+  'schedule_group_message',
+  'manage_reminder',
+  'set_afk_status',
+  'chess_lookup',
+  'run_sandbox_compute',
+  'dispatch_bot_tool',
+  'flow_studio',
+]
+
+export interface AgentToolRouterContext {
+  readonly isGroup: boolean
+  readonly isRpGroup: boolean
+  readonly hasMedia: boolean
+  readonly quotedHasMedia: boolean
+}
+
+export interface AgentToolRouterInput {
+  readonly messageText: string
+  readonly quotedText?: string
+}
+
+export type AgentToolProfile = 'chat_core' | 'chat_core_plus_triggers' | 'full'
+
+export interface AgentToolSelection {
+  /** Set aktif turn ini: inti + hasil trigger + `enable_extra_tools`. */
+  readonly tools: readonly string[]
+  /** Nama tool yang trigger-nya cocok, urutan tabel trigger. */
+  readonly triggerHits: readonly string[]
+  readonly profile: AgentToolProfile
+}
+
+/** Konteks kosong yang aman — semua trigger berbasis teks tetap jalan. */
+export const EMPTY_ROUTER_CONTEXT: AgentToolRouterContext = {
+  isGroup: false,
+  isRpGroup: false,
+  hasMedia: false,
+  quotedHasMedia: false,
+}
+
+// ---------------------------------------------------------------------------
+// Tabel trigger (§4). Regex disalin VERBATIM dari Neon §4b
+// (`allybot-fase1-drafts-neon-2026-12-04.md`) untuk 12 tool aman + 3
+// compound gate high-impact, dan dari desain §4.3 untuk 6 trigger baru.
+// Scope: 'message' = messageText saja; 'both' = messageText + quotedText.
+// ---------------------------------------------------------------------------
+
+type TriggerScope = 'message' | 'both'
+
+interface TriggerRule {
+  readonly tool: string
+  readonly scope: TriggerScope
+  readonly test: (messageText: string, quotedText: string, ctx: AgentToolRouterContext) => boolean
+}
+
+function scopedText(scope: TriggerScope, messageText: string, quotedText: string): string {
+  return scope === 'both' ? `${messageText}\n${quotedText}` : messageText
+}
+
+const TRIGGER_RULES: readonly TriggerRule[] = [
+  // --- 12 tool aman (§4.1, Neon §4b verbatim) ---
+  {
+    tool: 'rp_check_character',
+    scope: 'both',
+    test: (m, q, ctx) => {
+      const s = scopedText('both', m, q)
+      if (/(?<!\w)!kartu\b|\b(cek\s+(?:char|karakter|oc|profil\s+rp|sheet)|status\s+karakter|kartu\s+karakter|biodata\s+(?:char|karakter|oc)|stat(?:s|istik)?\s+(?:char|karakter|oc))\b/i.test(s)) return true
+      return ctx.isRpGroup && /\b(karakter|char|oc|sheet|tier|stats?)\b/i.test(s)
+    },
+  },
+  {
+    tool: 'rp_check_sona',
+    scope: 'both',
+    test: (m, q) => /\b(sona|cek\s+sona|saldo\s+sona|koin\s+sona|poin\s+sona|dompet\s+rp|status\s+sona)\b/i.test(scopedText('both', m, q)),
+  },
+  {
+    tool: 'rp_world_pulse',
+    scope: 'message',
+    test: (m) => /\b(world\s*pulse|denyut\s+dunia|kabar\s+dunia\s+rp|status\s+dunia|kalender\s+(?:rp|allyssea|kekaisaran)|tanggal\s+(?:rp|in-?game|in-?universe)|cuaca\s+(?:rp|dunia|kekaisaran)|kondisi\s+(?:dunia|kekaisaran|wilayah))\b/i.test(m),
+  },
+  {
+    tool: 'fetch_webpage',
+    scope: 'both',
+    test: (m, q) => {
+      const s = scopedText('both', m, q)
+      return /https?:\/\/\S+/i.test(s) || /\b(buka|baca(?:in)?|cek|ringkas(?:in)?|isi)\s+(?:link|url|web|tautan|halaman|artikel)\b/i.test(s)
+    },
+  },
+  {
+    tool: 'wiki_lookup',
+    scope: 'message',
+    test: (m) =>
+      /\b(wikipedia|wiki|ensiklopedia|cari\s+di\s+wiki)\b/i.test(m) &&
+      !/\bwiki\s+(?:internal|allyssea)\b/i.test(m),
+  },
+  {
+    tool: 'weather_lookup',
+    scope: 'message',
+    test: (m) =>
+      /\b(cuaca|prakiraan\s+cuaca|ramalan\s+cuaca|bmkg|suhu\s+(?:di|hari\s+ini|sekarang)|(?:hujan|panas|mendung)\s+(?:gak|nggak|ngga|ga|tidak)\s+di)\b/i.test(m) &&
+      !/\bcuaca\s+(?:rp|dunia|kekaisaran)\b/i.test(m),
+  },
+  {
+    tool: 'prayer_times',
+    scope: 'message',
+    test: (m) => /\b(jadwal\s+(?:sholat|salat|solat|ibadah|imsak)|(?:jam|waktu|kapan)\s+(?:imsak|subuh|dzuhur|zuhur|ashar|asar|maghrib|magrib|isya|buka\s+puasa|adzan|azan)|imsakiyah)\b/i.test(m),
+  },
+  {
+    tool: 'manage_reminder',
+    scope: 'message',
+    test: (m) => /\b((?:ingatkan|ingetin)\s+(?:aku|gue|gw|saya|dong|ya|nanti|besok|lusa|jam|\d)|reminder|pengingat|(?:pasang|set)\s+alarm|(?:daftar|list|hapus|batal(?:kan|in))\s+(?:pengingat|reminder))\b/i.test(m),
+  },
+  {
+    tool: 'chess_lookup',
+    scope: 'both',
+    test: (m, q) => /\b(catur|chess|lichess|chess\.com|rating\s+(?:catur|elo)|elo\s+catur|pgn|fen|gambit|skakmat|pembukaan\s+catur)\b/i.test(scopedText('both', m, q)),
+  },
+  {
+    tool: 'flow_studio',
+    scope: 'both',
+    test: (m, q, ctx) => {
+      const s = scopedText('both', m, q)
+      const positive =
+        /\b(buat(?:kan|in)?|bikin(?:in)?|generate|edit(?:in)?|ubah|rombak|render)\s+(?:[\w-]+\s+){0,3}(gambar|foto|ilustrasi|poster|banner|logo|artwork|video|animasi|klip)\b/i.test(s) ||
+        /\b(gambar\s+ai|video\s+ai|edit\s+(?:foto|gambar|video)|flow\s*studio|img2img|txt2img|text\s+to\s+(?:image|video))\b/i.test(s) ||
+        ((ctx.hasMedia || ctx.quotedHasMedia) && /\b(edit(?:in)?|ubah|bikin\s+jadi|jadikan|rombak|animasi(?:kan|in))\b/i.test(s))
+      if (!positive) return false
+      // BUKAN (stiker/pencarian gambar && tanpa penanda edit/AI/video).
+      const excluded =
+        /\b(stiker|sticker|brat|smeme|cari(?:kan|in)?\s+(?:gambar|foto))\b/i.test(s) &&
+        !/\b(edit(?:in)?|generate|ai|video|animasi)\b/i.test(s)
+      return !excluded
+    },
+  },
+  // search_knowledge_vault SUDAH di inti — triggernya TIDAK dipakai
+  // (dipertahankan di desain hanya sebagai arsip, §4.1).
+  {
+    tool: 'save_user_fact',
+    scope: 'message',
+    test: (m) => /\b((?:ingat|inget)(?:in)?\s+(?:ya\s+)?(?:bahwa|kalau|kalo|kl)\b|catat(?:in)?\s+(?:ya\s+)?(?:bahwa|kalau|kalo|kl|fakta|info|ini)\b|simpan\s+(?:fakta|info|data|preferensi|biodata)\b|jangan\s+lupa\s+(?:aku|gue|gw|saya|kalau|kalo)\b|panggil\s+(?:aku|gue|gw|saya)\s+\S|nama\s+(?:asliku|panggilanku)\s+\S|(?:ultah|ulang\s+tahun)(?:ku)?\s+\S)/i.test(m),
+  },
+  // --- 3 compound gate high-impact (§4.2, Neon §4b verbatim) ---
+  {
+    tool: 'tag_all_group_members',
+    scope: 'message',
+    test: (m, _q, ctx) => {
+      if (!ctx.isGroup) return false
+      const positive = /(?<!\w)@(?:all|semua|everyone)\b|\b(tag\s*all|tagall|hidetag|tag\s+semua|mention\s+semua|panggil\s+semua|colek\s+semua|notif\s+semua)\b/i.test(m)
+      if (!positive) return false
+      const negative = /\b(jangan|ga\s+usah|gak\s+usah|nggak\s+usah|siapa\s+yang|tadi\s+ada|kenapa|apa\s+itu)\b.{0,25}(?:(?<!\w)@(?:all|semua|everyone)\b|\b(?:tag\s*all|tagall|hidetag|tag\s+semua)\b)/i.test(m)
+      return !negative
+    },
+  },
+  {
+    tool: 'schedule_group_message',
+    scope: 'message',
+    test: (m) => {
+      const explicit = /\b(jadwalkan|jadwalin|schedule)\b/i.test(m)
+      const positive =
+        /\b(jadwalkan|jadwalin|schedule|kirim\s+otomatis|posting\s+otomatis|umumkan\s+(?:nanti|besok|jam|otomatis)|broadcast\s+(?:nanti|besok|jam)|set\s+jadwal\s+pesan|auto\s*(?:send|post|kirim))\b/i.test(m) ||
+        (/\b(kirim|post|umumin|umumkan)\b/i.test(m) &&
+          /\b(nanti\s+jam|besok|lusa|\d+\s*(?:menit|jam|hari)\s+lagi|pukul\s+\d|jam\s+\d)\b/i.test(m))
+      if (!positive) return false
+      if (explicit) return true
+      const negative = /\b(jadwal\s+(?:sholat|salat|rapat|event|kuliah|bola|film|tayang)|jam\s+berapa\s+jadwal|kapan\s+jadwal)\b/i.test(m)
+      return !negative
+    },
+  },
+  {
+    tool: 'set_afk_status',
+    scope: 'message',
+    test: (m) => {
+      const positive =
+        /^!?afk\b/i.test(m) ||
+        /\b((?:set|pasang|aktif(?:kan|in)|nyala(?:kan|in)|mati(?:kan|in)|cabut|hapus|off)\s+afk|unafk|batal\s+afk|(?:aku|gue|gw|saya|w|ane)\s+(?:mau|izin|ijin|lagi|mo|bakal)?\s*(?:set\s+)?afk)\b/i.test(m)
+      if (!positive) return false
+      return !/\b(apakah|masih|lagi\s+pada|siapa\s+yang)\s+afk\b/i.test(m)
+    },
+  },
+  // --- 6 trigger baru (§4.3 desain) ---
+  {
+    tool: 'archive_aggregate',
+    scope: 'both',
+    test: (m, q) => /\b(sepi\s*(?:kah|gak|nggak)?|berapa\s+(?:banyak\s+)?pesan|total\s+pesan|aktivitas\s+grup|paling\s+(?:aktif|ramai|sering\s+(?:chat|ngobrol))|statistik\s+(?:grup|chat|pesan)|rekap\s+angka|hitung\s+pesan)\b/i.test(scopedText('both', m, q)),
+  },
+  {
+    tool: 'list_directory',
+    scope: 'both',
+    test: (m, q) => /\b(daftar\s+(?:member|anggota)|list\s+(?:member|anggota)|direktori\s+(?:member|anggota)|siapa\s+saja\s+(?:yang\s+)?(?:member|anggota|di\s+grup\s+ini))\b/i.test(scopedText('both', m, q)),
+  },
+  {
+    tool: 'recall_user_memory',
+    scope: 'both',
+    test: (m, q) => /\b(apa\s+yang\s+(?:kamu\s+)?(?:ingat|tahu|tau)\s+tentang\s+(?:aku|gue|gw|saya|diriku)|inget\s+(?:nggak|gak|ga)\s+(?:tentang\s+)?(?:aku|gue|gw|saya)|memori\s+(?:ku|tentang\s+aku)|profil\s+(?:ku|saya)|tentang\s+diriku)\b/i.test(scopedText('both', m, q)),
+  },
+  {
+    tool: 'web_search',
+    scope: 'both',
+    test: (m, q) => /\b(cari\s+di\s+(?:internet|web)|berita\s+(?:terkini|hari\s+ini|terbaru)|cari\s+berita|googling)\b/i.test(scopedText('both', m, q)),
+  },
+  {
+    tool: 'load_writing_skill',
+    scope: 'both',
+    test: (m, q) => /\b(tulis(?:kan)?|buatkan\s+(?:tulisan|artikel|cerpen|narasi|esai|naskah|cerita)|sunting|audit\s+(?:teks|tulisan)|perbaiki\s+(?:tulisan|teks|gaya\s+(?:tulisan|bahasa))|tulis\s+ulang)\b/i.test(scopedText('both', m, q)),
+  },
+  {
+    tool: 'run_sandbox_compute',
+    scope: 'both',
+    test: (m, q) => {
+      const s = scopedText('both', m, q)
+      return (
+        /\b(simulasi|iterasi|monte\s*carlo|komputasi)\b/i.test(s) ||
+        (/\bhitung\b/i.test(s) && /\b(peluang|probabilitas|ekspektasi|distribusi|kombinasi|permutasi)\b/i.test(s))
+      )
+    },
+  },
+]
+
+/**
+ * Pilih set tool aktif untuk satu turn (§3.3, §6).
+ * Tanpa trigger → inti + `enable_extra_tools` (profil `chat_core`).
+ * Murni deterministik; tidak melempar untuk input teks biasa.
+ */
+export function selectToolsForTurn(
+  input: AgentToolRouterInput,
+  ctx: AgentToolRouterContext = EMPTY_ROUTER_CONTEXT,
+): AgentToolSelection {
+  const messageText = input.messageText ?? ''
+  const quotedText = input.quotedText ?? ''
+  const triggerHits: string[] = []
+  for (const rule of TRIGGER_RULES) {
+    if (rule.test(messageText, quotedText, ctx)) triggerHits.push(rule.tool)
+  }
+  const tools: string[] = [...CHAT_CORE_TOOLS]
+  for (const hit of triggerHits) {
+    if (!tools.includes(hit)) tools.push(hit)
+  }
+  tools.push(ENABLE_EXTRA_TOOLS_NAME)
+  return {
+    tools,
+    triggerHits,
+    profile: triggerHits.length > 0 ? 'chat_core_plus_triggers' : 'chat_core',
+  }
+}
+
+/** Set penuh 29 tool (fail-open §6 / kill-switch mati) — tanpa `enable_extra_tools`. */
+export function buildFullToolSet(): readonly string[] {
+  return [...ALL_AGENT_TOOLS]
+}
+
+/** Apakah nama tool boleh dibuka lewat eskalasi (§5)? High-impact: tidak. */
+export function isEscalatableToolName(name: string): boolean {
+  return (EXTRA_TOOLS_ENUM as readonly string[]).includes(name)
+}
+
+/**
+ * Baca panggilan `enable_extra_tools` dari langkah-langkah sejauh ini
+ * (`prepareStep` → `steps[].toolCalls[]`) dan kembalikan nama tool
+ * valid yang diminta model, urutan pemanggilan, tanpa duplikat.
+ * Nama di luar enum / high-impact / bukan string → diabaikan diam-diam.
+ */
+export function collectEnabledExtraTools(
+  steps: readonly {
+    readonly toolCalls?: readonly { readonly toolName?: string; readonly input?: unknown }[]
+  }[],
+): readonly string[] {
+  const enabled: string[] = []
+  for (const step of steps) {
+    for (const call of step.toolCalls ?? []) {
+      if (call.toolName !== ENABLE_EXTRA_TOOLS_NAME) continue
+      const input = call.input as { tools?: unknown } | null | undefined
+      const names = Array.isArray(input?.tools) ? input.tools : []
+      for (const name of names) {
+        if (typeof name !== 'string') continue
+        if (!isEscalatableToolName(name)) continue
+        if (!enabled.includes(name)) enabled.push(name)
+      }
+    }
+  }
+  return enabled
+}
+
+/**
+ * Komposisi `activeTools` untuk `prepareStep` (§5.2): set dasar turn ini
+ * ∪ tool yang dibuka lewat eskalasi. Mengembalikan `undefined` bila
+ * tidak ada perubahan (pemanggil memakai set dasar apa adanya).
+ */
+export function composeActiveTools(
+  baseTools: readonly string[],
+  steps: readonly {
+    readonly toolCalls?: readonly { readonly toolName?: string; readonly input?: unknown }[]
+  }[],
+): readonly string[] | undefined {
+  const extra = collectEnabledExtraTools(steps)
+  if (extra.length === 0) return undefined
+  const next = [...baseTools]
+  for (const name of extra) {
+    if (!next.includes(name)) next.push(name)
+  }
+  return next.length === baseTools.length ? undefined : next
+}
+
+// ---------------------------------------------------------------------------
+// Tool `enable_extra_tools` (§5)
+// ---------------------------------------------------------------------------
+
+const ENABLE_EXTRA_TOOLS_DESCRIPTION =
+  'Bila tugas butuh tool di luar yang tersedia di turn ini, panggil tool ini dengan namanya.'
+
+/**
+ * Definisi tool eskalasi. Executor HANYA pencatat: mengembalikan
+ * konfirmasi singkat; pembukaan tool yang sebenarnya dilakukan
+ * `prepareStep` lewat `collectEnabledExtraTools` (§5.2). Bukan
+ * panggilan layanan — pemanggil TIDAK menghitungnya ke cap tool/turn.
+ *
+ * `onEnabled` dipanggil (best-effort, tanpa throw) dengan nama-nama
+ * valid yang diminta, supaya turn bisa mencatatnya ke telemetri
+ * (`extraToolsEnabled[]`, desain §8).
+ */
+export function createEnableExtraToolsTool(
+  onEnabled?: (names: readonly string[]) => void,
+) {
+  return tool({
+    description: ENABLE_EXTRA_TOOLS_DESCRIPTION,
+    inputSchema: z.object({
+      tools: z
+        .array(z.enum(EXTRA_TOOLS_ENUM as [string, ...string[]]))
+        .min(1)
+        .max(EXTRA_TOOLS_ENUM.length)
+        .describe('Nama tool di luar set aktif yang dibutuhkan turn ini.'),
+    }),
+    execute: async ({ tools }: { tools: readonly string[] }) => {
+      const enabled = (Array.isArray(tools) ? tools : []).filter((name) => isEscalatableToolName(name))
+      try {
+        onEnabled?.(enabled)
+      } catch {
+        // Pencatat tidak boleh menggagalkan turn.
+      }
+      return { ok: true, enabled, note: 'Tool dibuka untuk langkah berikut di turn ini.' }
+    },
+  })
+}

@@ -27,6 +27,16 @@ import { buildNowWibHeader, buildPersonaSystemPrompt, CHLONA_CANONICAL_SAFETY_BL
 import { DailyUsageLimitError, describeAiError, isRateLimitError, noteRateLimit, parseRateLimitResetMs, RateLimitError, rateLimitWaitMs, sleep, waitForRateLimitGate } from './rate-limit-gate.js'
 import { sanitizeAiOutput } from './output-sanitizer.js'
 import { formatZodErrorForLlm, getSlimInputSchema } from './wire-schema-slim.js'
+import {
+  ALL_AGENT_TOOLS,
+  buildFullToolSet,
+  composeActiveTools,
+  createEnableExtraToolsTool,
+  ENABLE_EXTRA_TOOLS_NAME,
+  selectToolsForTurn,
+  type AgentToolRouterContext,
+} from './agent-tool-router.js'
+import { appendTurnTelemetry } from './agent-telemetry-archive.js'
 import type { AiTurn } from './ai-memory-service.js'
 import {
   clampHistoryWindowHours,
@@ -1242,6 +1252,12 @@ export interface AllysseaAgentServiceOptions {
   readonly dailyUsageLimitTokens?: number
   readonly dailyUsageDbPath?: string
   readonly logger?: Logger
+  // Fase 2 token diet (router R2): kill-switch — false = 29 tool penuh
+  // (perilaku hari ini). Default true (env AGENT_TOOL_ROUTER_ENABLED).
+  readonly toolRouterEnabled?: boolean
+  // Fase 2 (§8): direktori arsip telemetri turn. Default
+  // `<cwd>/data/telemetry` (lihat agent-telemetry-archive.ts).
+  readonly telemetryArchiveDir?: string
   // A-H4: override deadline total turn + cap semaphore (untuk test dan
   // tuning; produksi memakai default TURN_DEADLINE_MS / MAX_CONCURRENT_TURNS).
   readonly turnDeadlineMs?: number
@@ -1669,8 +1685,44 @@ export const AGENT_TOOL_RECIPES: readonly string[] = [
   '"rapat/kejadian tanggal X di grup INI (>24 jam lalu)" → query_database arsip + dateFrom/dateTo tanggal itu + includeText=true; read_group_history hanya menjangkau 24 jam terakhir.',
 ]
 
-export function buildAgentToolRulesBlock(): string {
-  return [
+// Fase 2 token diet (router R2, desain §7): tiap bullet blok aturan
+// ditag tool yang disebutnya; bullet hanya disertakan bila SEMUA tool
+// yang ditag ada di set aktif turn itu. Bullet tanpa tag (header,
+// rencana, grounding, efisiensi) selalu disertakan. Urutan array HARUS
+// sama persis dengan array di buildAgentToolRulesBlock di bawah —
+// bullet "Tag/ping member tertentu" dipecah dua (resolve vs tag_all)
+// supaya panduan resolve tidak hilang saat tag_all tidak aktif.
+const AGENT_TOOL_RULE_BULLET_TOOLS: readonly (readonly string[])[] = [
+  [], // 'ATURAN WAJIB PEMANGGILAN TOOL:'
+  ['dispatch_bot_tool'],
+  ['flow_studio'],
+  ['search_cross_group_archive'],
+  ['search_cross_group_archive'],
+  ['archive_aggregate'],
+  ['archive_aggregate'],
+  ['lookup_person', 'archive_aggregate'],
+  ['list_directory'],
+  [], // Rencana
+  ['search_cross_group_archive', 'archive_aggregate', 'list_directory', 'lookup_person', 'who_mentioned'], // Resep komposisi D1–D5
+  ['query_database'],
+  [], // Panggil member dengan nama utama
+  [], // 2 hasil tool kosong berturut-turut
+  ['read_group_history'],
+  ['search_knowledge_vault'],
+  ['run_moderation_triage'],
+  ['resolve_group_mentions'],
+  ['tag_all_group_members'],
+  ['who_mentioned'],
+  [], // GROUNDING
+  [], // Efisiensi & output
+]
+
+/** Baris dinamis §7 — ditambah bila set aktif ≠ 29 tool penuh. */
+export const ENABLE_EXTRA_TOOLS_NOTE =
+  'Tool di luar daftar di atas tidak tersedia di turn ini; bila tugasmu butuh salah satunya, panggil enable_extra_tools dengan namanya.'
+
+export function buildAgentToolRulesBlock(activeTools?: ReadonlySet<string> | readonly string[]): string {
+  const allLines: readonly string[] = [
     'ATURAN WAJIB PEMANGGILAN TOOL:',
     '- Command bot: Untuk fitur di [DAFTAR COMMAND BOT], WAJIB panggil `dispatch_bot_tool` dengan `commandName` persis nama command dan `argsText` = argumennya. Contoh lintas pola: Pinterest -> `commandName: "pin", argsText: "<kata kunci>"`; putar lagu -> `commandName: "play", argsText: "<judul lagu>"`; voice note -> `commandName: "tts", argsText: "<teks>"`. Daftar itu LENGKAP — kalau yang diminta ada di daftar, tool-nya PASTI ada: JANGAN menolak, JANGAN suruh user mengetik command manual, JANGAN jawab dengan teks biasa. (Pengecualian: di grup OOC mode terbatas, command media/musik/download hanya boleh di Voice & Bot Room / DM — arahkan ke sana.)',
     '- Buat/edit gambar atau video AI di Bot Room / DM: panggil `flow_studio`.',
@@ -1689,11 +1741,24 @@ export function buildAgentToolRulesBlock(): string {
     '- Rekap grup INI: panggil `read_group_history` (jendela waktu: default 1 jam terakhir, `hours` hingga 24) lalu rangkum dari transkrip itu; JANGAN panggil `search_cross_group_archive` untuk grup tempat kamu berada. Ingat: 50 pesan terakhir grup ini sudah ada di konteksmu; bila rapat baru saja selesai, rangkum langsung dari situ. Bila user menyebut tanggal/periode (mis. "tanggal 30", "kemarin", "30 Nov"), isi `date` dengan tanggal itu (dan `endDate` bila rentang beberapa hari) — JANGAN memanggil tanpa `date` lalu merangkum pesan terbaru sebagai tanggal yang diminta.',
     '- Info dunia/lore/panduan Allyssea atau cek Sona/karakter: panggil `search_knowledge_vault` / tool Sona.',
     '- Lapor spam/toxic/pelanggaran UU OOC atau minta mute/warn: panggil `run_moderation_triage`.',
-    '- Tag/ping member tertentu: panggil `resolve_group_mentions` dengan nama panggilan / nama karakter / alias direktori / nomor orangnya, lalu tulis token `@tagN` persis seperti hasil tool (maks 5 orang) — JANGAN tulis nomor. Bila hasil kosong, JANGAN jawab orang itu tidak ada di grup — sebutkan cakupan yang dicek (direktori staff + direktori nama member + 50 pesan terakhir + daftar anggota dari metadata tanpa nama) dan alasan di `unresolved` (ambigu → minta klarifikasi; bukan nama / jabatan → jelaskan), lalu minta nomornya atau suruh ia reply-mention orang itu. Jika Admin/Owner minta `@semua`/`@all`/tagall, panggil `tag_all_group_members`.',
+    '- Tag/ping member tertentu: panggil `resolve_group_mentions` dengan nama panggilan / nama karakter / alias direktori / nomor orangnya, lalu tulis token `@tagN` persis seperti hasil tool (maks 5 orang) — JANGAN tulis nomor. Bila hasil kosong, JANGAN jawab orang itu tidak ada di grup — sebutkan cakupan yang dicek (direktori staff + direktori nama member + 50 pesan terakhir + daftar anggota dari metadata tanpa nama) dan alasan di `unresolved` (ambigu → minta klarifikasi; bukan nama / jabatan → jelaskan), lalu minta nomornya atau suruh ia reply-mention orang itu.',
+    '- Jika Admin/Owner minta `@semua`/`@all`/tagall, panggil `tag_all_group_members`.',
     '- Bila `who_mentioned` bilang di luar jangkauan (out_of_window), katakan itu — jangan jawab "tidak ada".',
     '- GROUNDING (JANGAN HALUSINASI): jangan menyatakan fakta tentang anggota, grup, atau arsip dari dugaan. Bila hasil tool kosong atau sesuatu tidak ada di konteksmu, katakan apa yang kamu cek dan sejauh apa — jangan menyimpulkan "tidak ada". Bila tidak yakin, tanyakan balik / minta nomor / minta orang itu reply. Nama yang kamu tahu berasal dari direktori member + pesan terakhir; member yang tidak pernah bicara tidak punya nama di data — untuk mereka, minta nomor, jangan tebak. Bila user meminta rekap/kejadian pada tanggal tertentu, PERIKSA tanggal pada hasil tool (`requestedDate`, `from`/`to`, dan tanggal di tiap baris transkrip) sebelum menjawab. Bila tidak ada pesan pada tanggal itu, katakan apa yang kamu cek dan rentang tanggal yang sebenarnya kamu dapat — jangan merangkum tanggal lain sebagai tanggal yang diminta.',
     '- Efisiensi & output: Jika sebuah tool sudah mengirimkan outputnya sendiri ke chat (lagu sudah diputar, stiker sudah terkirim, `@all` sudah dikirim), teks finalmu cukup konfirmasi singkat — JANGAN mengulang isi output tool itu. Jawab dengan penjelasan, bukan cuma hasil akhir: kalau memakai tool, sampaikan hasilnya dengan lengkap (alasan, langkah, atau angka penting) — jangan cuma 1-2 kalimat bila pertanyaan butuh penjelasan. Sebelum memanggil tool, pastikan tool itu bisa memenuhi permintaan (mis. filter tanggal, grup tertentu); bila tidak ada tool yang bisa, katakan batasnya dengan jujur atau tanyakan klarifikasi — jangan panggil tool yang salah lalu sajikan hasilnya sebagai jawaban. Jangan panggil tool yang sama berulang kali dengan argumen yang sama; bila hasilnya sudah ada atau tool mengembalikan error yang sama, pakai hasil yang ada dan jawab. Satu tool dengan argumen yang SAMA maksimal 3× per turn (panggilan ke-4 ditolak sebagai loop); argumen berbeda boleh, total maksimal 12 pemanggilan tool per turn.',
-  ].join('\n')
+  ]
+  if (activeTools === undefined) return allLines.join('\n')
+  const active = activeTools instanceof Set ? activeTools : new Set(activeTools)
+  // Set penuh (kill-switch mati / fail-open) → blok utuh, tanpa baris eskalasi.
+  if (ALL_AGENT_TOOLS.every((name) => active.has(name))) return allLines.join('\n')
+  // Pengaman: bila tabel tag tidak sejajar dengan bullet (refactor
+  // lupa update), kembalikan blok utuh daripada prompt rusak.
+  if (AGENT_TOOL_RULE_BULLET_TOOLS.length !== allLines.length) return allLines.join('\n')
+  const kept = allLines.filter((_line, index) => {
+    const tagged = AGENT_TOOL_RULE_BULLET_TOOLS[index] ?? []
+    return tagged.every((name) => active.has(name))
+  })
+  return [...kept, `- ${ENABLE_EXTRA_TOOLS_NOTE}`].join('\n')
 }
 
 export class AllysseaAgentService implements Service {
@@ -1710,6 +1775,9 @@ export class AllysseaAgentService implements Service {
   private readonly archiveTokenBudget: number
   private readonly dailyUsageLimitTokens: number
   private readonly dailyUsageDbPath?: string
+  // Fase 2 token diet (router R2) — kill-switch + direktori arsip (§8).
+  private readonly toolRouterEnabled: boolean
+  private readonly telemetryArchiveDir?: string
   // A-H4: deadline total turn + semaphore global (satu instance service).
   private readonly turnDeadlineMs: number
   private readonly turnSemaphore: TurnSemaphore
@@ -1744,6 +1812,8 @@ export class AllysseaAgentService implements Service {
       options.dailyUsageLimitTokens ??
       (Number.isFinite(envLimit) && envLimit > 0 ? envLimit : DEFAULT_DAILY_USAGE_LIMIT_TOKENS)
     this.dailyUsageDbPath = options.dailyUsageDbPath
+    this.toolRouterEnabled = options.toolRouterEnabled ?? process.env.AGENT_TOOL_ROUTER_ENABLED !== 'false'
+    this.telemetryArchiveDir = options.telemetryArchiveDir
     this.turnDeadlineMs = options.turnDeadlineMs ?? TURN_DEADLINE_MS
     this.turnSemaphore = new TurnSemaphore(options.maxConcurrentTurns ?? MAX_CONCURRENT_TURNS)
     this.perChatTurnCounter = new PerChatTurnCounter(options.maxConcurrentTurnsPerChat ?? MAX_CONCURRENT_TURNS_PER_CHAT)
@@ -2084,6 +2154,38 @@ export class AllysseaAgentService implements Service {
     const afkSvc = getServiceSafe<AfkService>(input.services, 'afk')
     const chessSvc = getServiceSafe<ChessService>(input.services, 'chess')
 
+    // Fase 2 token diet (router R2, desain §3–§6): pilih subset tool
+    // turn ini SEKALI (step 0) dari teks pesan + quote + konteks ruang.
+    // Kill-switch mati atau error router → fail-open ke 29 tool penuh
+    // (perilaku hari ini), tanpa `enable_extra_tools`.
+    const routerContext: AgentToolRouterContext = {
+      isGroup,
+      isRpGroup: gatekeeper?.getGroupKind?.(input.message.remoteJid) === 'rp',
+      hasMedia: Boolean(input.message.media),
+      quotedHasMedia: Boolean(input.message.quotedMedia),
+    }
+    let routerEnabled = this.toolRouterEnabled
+    let routerProfile = 'full'
+    let routerTriggerHits: readonly string[] = []
+    let activeToolNames: readonly string[] = buildFullToolSet()
+    if (routerEnabled) {
+      try {
+        const selection = selectToolsForTurn(
+          { messageText: input.message.text ?? input.instruction, quotedText: input.message.quotedText ?? '' },
+          routerContext,
+        )
+        routerProfile = selection.profile
+        routerTriggerHits = selection.triggerHits
+        activeToolNames = selection.tools
+      } catch (err) {
+        this.logger?.warn({ err }, 'Agent tool router failed; failing open to full tool set')
+        routerEnabled = false
+        routerProfile = 'full'
+        routerTriggerHits = []
+        activeToolNames = buildFullToolSet()
+      }
+    }
+
     // Assemble bounded daily context (~40K token cap -> ~100K chars max, leaving ample room for tool responses)
     const dailyCharCap = Math.min(100_000, this.dailyTokenBudget * 3)
     const scopeType: 'dm' | 'group' = isGroup ? 'group' : 'dm'
@@ -2250,7 +2352,7 @@ export class AllysseaAgentService implements Service {
       buildPersonaSystemPrompt({}, input.persona ?? DEFAULT_CHLONA_PERSONA),
       policyInstruction,
       WRITING_SKILL_ROUTING_GUIDE,
-      buildAgentToolRulesBlock(),
+      buildAgentToolRulesBlock(new Set(activeToolNames)),
       buildDispatchCatalog(input.commands),
       userSlotBlock,
       nicknameLine,
@@ -2269,6 +2371,8 @@ export class AllysseaAgentService implements Service {
       .slice(0, dailyCharCap)
 
     const toolsCalled: string[] = []
+    // Fase 2 (§8): tool yang dibuka lewat enable_extra_tools turn ini.
+    const extraToolsEnabled: string[] = []
     // M2-a/M2-b: hitung SEMUA percobaan model dalam turn ini (bukan
     // hanya yang terakhir) + token per langkah, untuk telemetri.
     let attemptCount = 0
@@ -3998,6 +4102,13 @@ export class AllysseaAgentService implements Service {
     const toolCallCap = new ToolCallCap()
     const isSoftToolFailure = (result: unknown): boolean =>
       typeof result === 'object' && result !== null && (result as { ok?: unknown }).ok === false
+    // Fase 2 (R2): SEMUA 29 tool dibungkus cap seperti biasa.
+    // Pembatasan per langkah BUKAN di sini, melainkan via `activeTools`
+    // (top-level streamText untuk step 0 + prepareStep untuk langkah
+    // berikut): `activeTools` hanya boleh memilih dari tool yang
+    // diserahkan ke streamText, jadi subset di sini akan membuat
+    // eskalasi ke tool luar subset mustahil. Wire yang terkirim tetap
+    // hanya set aktif, karena activeTools memfilter per request.
     const cappedAgentTools = Object.fromEntries(
       Object.entries(agentTools).map(([toolName, toolDef]) => {
         const def = toolDef as unknown as {
@@ -4047,6 +4158,31 @@ export class AllysseaAgentService implements Service {
         ] as const
       }),
     )
+
+    // Fase 2 (§5): `enable_extra_tools` TIDAK lewat wrapper cap —
+    // bukan panggilan layanan (tidak dihitung ke cap 12/turn, tidak
+    // masuk toolsCalled/toolUsage). Skema tetap di-slim (S1) seperti
+    // tool lain. Executor-nya hanya pencatat; pembukaan tool yang
+    // sebenarnya dilakukan prepareStep lewat collectEnabledExtraTools.
+    if (routerEnabled) {
+      const extraToolDef = createEnableExtraToolsTool((names) => {
+        for (const name of names) {
+          if (!extraToolsEnabled.includes(name)) extraToolsEnabled.push(name)
+        }
+      }) as unknown as {
+        description?: string
+        // eslint-disable-next-line @typescript-eslint/no-explicit-any
+        inputSchema: any
+        // eslint-disable-next-line @typescript-eslint/no-explicit-any
+        execute: (args: any) => Promise<unknown>
+      }
+      cappedAgentTools[ENABLE_EXTRA_TOOLS_NAME] = tool({
+        description: extraToolDef.description ?? '',
+        inputSchema: getSlimInputSchema(ENABLE_EXTRA_TOOLS_NAME, extraToolDef.inputSchema),
+        // eslint-disable-next-line @typescript-eslint/no-explicit-any
+        execute: async (args: any) => extraToolDef.execute(args),
+      })
+    }
 
     const provider = createOpenAICompatible({
       name: 'nine-router',
@@ -4107,6 +4243,10 @@ export class AllysseaAgentService implements Service {
           messages: [...messages, ...extraMessages],
           maxOutputTokens: 16_000,
           tools: cappedAgentTools,
+          // Fase 2 (R2): hanya set aktif turn ini yang dikirim di
+          // step 0. Bila router mati, activeTools dibiarkan undefined
+          // (29 tool penuh, perilaku hari ini).
+          ...(routerEnabled ? { activeTools: [...activeToolNames] } : {}),
           ...(forceMentionTool ? { toolChoice: { type: 'tool', toolName: 'who_mentioned' } } : {}),
           stopWhen: stepCountIs(MAX_AGENT_STEPS),
           // A-H4: sinyal attempt (60 dtk) digabung dengan deadline turn
@@ -4114,7 +4254,9 @@ export class AllysseaAgentService implements Service {
           // yang meng-abort attempt.
           abortSignal: AbortSignal.any([turnSignal, AbortSignal.timeout(AGENT_TIMEOUT_MS)]),
           prepareStep: async ({ steps, stepNumber }) => {
-            if (stepNumber === 0) return {}
+            // Fase 2 (R2): step 0 memakai set dasar turn ini (sama
+            // dengan activeTools top-level — belt and braces).
+            if (stepNumber === 0) return routerEnabled ? { activeTools: [...activeToolNames] } : {}
             // Give-up deterministik: 2 hasil tool kosong berturut-turut
             // -> paksa model menjawab dari bukti yang ada (toolChoice
             // 'none'), bukan memanggil tool lagi sampai langkah habis.
@@ -4124,12 +4266,19 @@ export class AllysseaAgentService implements Service {
                 toolChoice: 'none',
               }
             }
+            // Fase 2 (R2): `activeTools` per langkah — set dasar turn ini,
+            // ditambah tool yang dibuka lewat `enable_extra_tools` di
+            // langkah sebelumnya (composeActiveTools). Bila router mati,
+            // activeTools dibiarkan undefined (29 tool penuh).
+            const escalated = routerEnabled ? composeActiveTools(activeToolNames, steps) : undefined
+            const stepActiveTools = escalated ?? (routerEnabled ? [...activeToolNames] : undefined)
+            const stepActiveToolsProp = stepActiveTools ? { activeTools: stepActiveTools } : {}
             // Rencana dibawa sebagai instruksi langkah (`{ system }`),
             // BUKAN pesan sistem di `messages` — pesan sistem di tengah
             // percakapan ditolak AI SDK v7 (InvalidPromptError) dan
             // mematikan turn dengan jawaban kosong (5 Des 2026).
-            if (!scratchpad.capture(steps.map((s) => s.text))) return {}
-            return { system: scratchpad.planInstructions(systemPrompt) }
+            if (!scratchpad.capture(steps.map((s) => s.text))) return stepActiveToolsProp
+            return { system: scratchpad.planInstructions(systemPrompt), ...stepActiveToolsProp }
           },
         })
         const [text, steps, usage] = await Promise.all([result.text, result.steps, result.usage])
@@ -4259,6 +4408,24 @@ export class AllysseaAgentService implements Service {
     this.logger?.info(
       { agentTelemetry: telemetry, dailyTotalTokens: dailyUsage.totalTokens },
       'Chlona agentic turn completed',
+    )
+
+    // Fase 2 (§8): arsip telemetri turn di luar journal (append-only
+    // JSONL harian WIB). Best-effort, TIDAK di-await — tulis gagal
+    // tidak menggagalkan turn. Log journal di atas TIDAK dihapus.
+    // servingModel: hasil streamText tidak mengekspos model yang
+    // benar-benar melayani (resolusi combo di sisi gateway), jadi
+    // diisi requestedModel (usedModelId) — keterbatasan tercatat.
+    void appendTurnTelemetry(
+      {
+        ...telemetry,
+        servingModel: usedModelId,
+        profile: routerProfile,
+        activeTools: [...activeToolNames],
+        triggerHits: [...routerTriggerHits],
+        extraToolsEnabled: [...extraToolsEnabled],
+      },
+      { baseDir: this.telemetryArchiveDir, logger: this.logger },
     )
 
     // Fase 3: rencana `RENCANA:` adalah catatan internal turn — jangan

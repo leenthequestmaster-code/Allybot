@@ -18,6 +18,11 @@
 //  R3 (K3) "tag Raka" -> Aratta + role, bukan Sarakan.
 //  R4 (give-up) 2 hasil kosong berturut-turut -> berhenti, jawab jujur.
 //  R5 (token cap) read_group_history ke-3 dalam turn ditolak.
+//
+// Fase 2 (router R2): skrip stub yang memanggil tool non-inti
+// (archive_aggregate) mengawali dengan satu langkah eskalasi
+// enable_extra_tools — meniru model yang sadar-router. Mekanik yang
+// diuji tiap skenario tidak berubah, hanya bergeser satu langkah.
 import assert from 'node:assert/strict'
 import test, { after, before } from 'node:test'
 import { createServer } from 'node:http'
@@ -215,7 +220,8 @@ const toolResultContentsOf = (req) =>
 test('replay A: "dari awal" — langkah 2 terkirim (bukan abort), jawaban 7.559 + 28 Nov', async () => {
   requests = []
   script = [
-    toolStep('RENCANA: hitung seluruh arsip Guide lalu jawab', [{ name: 'archive_aggregate', args: { groupName: 'Guide', groupBy: 'day' } }]),
+    toolStep('RENCANA: hitung seluruh arsip Guide lalu jawab', [{ name: 'enable_extra_tools', args: { tools: ['archive_aggregate'] } }]),
+    toolStep('', [{ name: 'archive_aggregate', args: { groupName: 'Guide', groupBy: 'day' } }]),
     textStep('Guide tercatat 7.559 pesan, 28 Nov–4 Des 2026. Paling ramai 29 Nov (3.963).'),
   ]
   const svc = makeService()
@@ -223,10 +229,11 @@ test('replay A: "dari awal" — langkah 2 terkirim (bukan abort), jawaban 7.559 
   assert.match(res.text, /7\.559/)
   assert.match(res.text, /28 Nov/)
   assert.doesNotMatch(res.text, /Ada yang bisa aku bantu cek lagi/)
-  // REGRESI 5 Des 2026: kode lama abort di langkah 2 (InvalidPromptError
-  // client-side) sehingga hanya 1 request yang sampai ke model.
-  assert.equal(requests.length, 2)
-  const req2 = requests[1]
+  // REGRESI 5 Des 2026: kode lama abort di langkah setelah tool pertama
+  // (InvalidPromptError client-side) sehingga request itu tidak pernah
+  // sampai ke model. Kini: 1 eskalasi + 1 D2 + 1 jawaban = 3 request.
+  assert.equal(requests.length, 3)
+  const req2 = requests[2]
   const systems = systemMessagesOf(req2)
   assert.equal(systems.length, 1, 'hanya 1 pesan sistem (instruksi), di awal')
   assert.equal(req2.messages[0].role, 'system')
@@ -244,7 +251,8 @@ test('replay B: "jelaskan lebih detail" — system prompt turn 2 membawa rekap t
   requests = []
   const svc = makeService()
   script = [
-    toolStep('RENCANA: hitung seluruh arsip Guide lalu jawab', [{ name: 'archive_aggregate', args: { groupName: 'Guide', groupBy: 'day' } }]),
+    toolStep('RENCANA: hitung seluruh arsip Guide lalu jawab', [{ name: 'enable_extra_tools', args: { tools: ['archive_aggregate'] } }]),
+    toolStep('', [{ name: 'archive_aggregate', args: { groupName: 'Guide', groupBy: 'day' } }]),
     textStep('Guide tercatat 7.559 pesan, 28 Nov–4 Des 2026.'),
   ]
   await svc.runMemberAgent(makeInput('Bagaimana tingkat keramaian di Guide dari awal?'))
@@ -269,7 +277,8 @@ test('replay B: "jelaskan lebih detail" — system prompt turn 2 membawa rekap t
 test('replay C: "kualitas CST" — output kosong setelah tool -> retry sekali -> pesan jujur', async () => {
   requests = []
   script = [
-    toolStep('RENCANA: cek kualitas CST', [
+    toolStep('RENCANA: cek kualitas CST', [{ name: 'enable_extra_tools', args: { tools: ['archive_aggregate'] } }]),
+    toolStep('', [
       { name: 'lookup_person', args: { name: 'CST' } },
       { name: 'archive_aggregate', args: { groupName: 'Guide', groupBy: 'sender', topN: 20 } },
     ]),
@@ -278,10 +287,10 @@ test('replay C: "kualitas CST" — output kosong setelah tool -> retry sekali ->
   ]
   const svc = makeService()
   const res = await svc.runMemberAgent(makeInput('Kualitas CST sendiri bagaimana'))
-  // Retry sekali: 1 (tool) + 1 (kosong) + 1 (retry kosong) = 3 request.
-  assert.equal(requests.length, 3)
+  // Retry sekali: 1 (eskalasi) + 1 (tool) + 1 (kosong) + 1 (retry kosong) = 4 request.
+  assert.equal(requests.length, 4)
   // Request retry membawa hasil tool di konteks (pesan user terakhir).
-  const retryReq = requests[2]
+  const retryReq = requests[3]
   const lastMsg = retryReq.messages[retryReq.messages.length - 1]
   assert.equal(lastMsg.role, 'user')
   assert.match(lastMsg.content, /HASIL TOOL TURN INI/)
@@ -296,13 +305,14 @@ test('replay C: "kualitas CST" — output kosong setelah tool -> retry sekali ->
 test('replay D: "Gub Guide" — typo diteruskan model, kode tetap selesaikan ke Guide', async () => {
   requests = []
   script = [
-    toolStep('RENCANA: hitung Gub Guide', [{ name: 'archive_aggregate', args: { groupName: 'Gub Guide', groupBy: 'day' } }]),
+    toolStep('RENCANA: hitung Gub Guide', [{ name: 'enable_extra_tools', args: { tools: ['archive_aggregate'] } }]),
+    toolStep('', [{ name: 'archive_aggregate', args: { groupName: 'Gub Guide', groupBy: 'day' } }]),
     textStep('Guide tercatat 7.559 pesan, 28 Nov–4 Des 2026.'),
   ]
   const svc = makeService()
   const res = await svc.runMemberAgent(makeInput('Bagaimana tingkat keramaian di Gub Guide dari awal?'))
   assert.match(res.text, /7\.559/)
-  const toolContents = toolResultContentsOf(requests[1])
+  const toolContents = toolResultContentsOf(requests[2])
   assert.ok(toolContents.some((c) => c.includes('"totalCount":7559')), 'typo Gub Guide tetap terhitung sebagai Guide')
   assert.ok(toolContents.some((c) => c.includes('Roleplay Guide')), 'grup teresolusi = Guide')
 })
@@ -390,7 +400,8 @@ test('replay R5 (token cap): read_group_history ke-3 dalam turn ditolak', async 
 test('replay R6 (fragmen sampah): jawaban akhir fragmen -> retry -> jawaban bersih', async () => {
   requests = []
   script = [
-    toolStep('RENCANA: cek kualitas CST', [
+    toolStep('RENCANA: cek kualitas CST', [{ name: 'enable_extra_tools', args: { tools: ['archive_aggregate'] } }]),
+    toolStep('', [
       { name: 'lookup_person', args: { name: 'CST' } },
       { name: 'archive_aggregate', args: { groupName: 'Guide', groupBy: 'sender', topN: 20 } },
     ]),
@@ -400,7 +411,7 @@ test('replay R6 (fragmen sampah): jawaban akhir fragmen -> retry -> jawaban bers
   const svc = makeService()
   const res = await svc.runMemberAgent(makeInput('Kualitas CST sendiri bagaimana'))
   // Fragmen tidak pernah jadi jawaban akhir: retry sekali lalu jawaban bersih.
-  assert.equal(requests.length, 3)
+  assert.equal(requests.length, 4)
   assert.doesNotMatch(res.text, /Proceeding straight to the technical detail/)
   assert.match(res.text, /9 orang/)
 })
