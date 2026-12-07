@@ -49,7 +49,7 @@ export interface UnoState {
 }
 
 export interface UnoAction extends BaseGameAction {
-  readonly type: 'JOIN' | 'START' | 'PLAY_CARD' | 'DRAW_CARD' | 'PASS_TURN' | 'CALL_UNO';
+  readonly type: 'JOIN' | 'START' | 'PLAY_CARD' | 'DRAW_CARD' | 'PASS_TURN' | 'CALL_UNO' | 'SHOW_HAND';
   readonly payload?: {
     readonly playerName?: string;
     readonly cardId?: string;
@@ -199,6 +199,28 @@ export class UnoEngine implements GameEngine<UnoState, UnoAction> {
     };
   }
 
+  /**
+   * DM "giliran kamu" (U3): daftar tangan bernomor + konteks meja (kartu atas
+   * + warna aktif) + cara main. Dikirim ke pemain yang gilirannya tiba.
+   */
+  private formatTurnDm(playerJid: string, state: UnoState): { recipientJid: string; text: string } {
+    const hand = state.hands[playerJid] ?? [];
+    const top = state.discardPile[state.discardPile.length - 1];
+    const list = hand.map((c, idx) => `${idx + 1}. [${c.label}] (${c.id})`).join('\n');
+    return {
+      recipientJid: playerJid,
+      text: [
+        `🎯 *GILIRAN KAMU!*`,
+        `Kartu Atas: *[${top?.label ?? '-'}]* • Warna Aktif: *${UNO_COLOR_NAMES_ID[state.activeColor]}*`,
+        ``,
+        `🃏 *KARTU UNO KAMU (${hand.length} Kartu):*`,
+        list || '(Kosong)',
+        ``,
+        `Balas angka kartumu (contoh: \`3\`, Wild: \`3 merah\`) atau \`draw\` untuk ambil kartu.`,
+      ].join('\n'),
+    };
+  }
+
   processAction(state: UnoState, action: UnoAction): GameActionResult<UnoState> {
     const next = cloneState(state);
 
@@ -258,7 +280,10 @@ export class UnoEngine implements GameEngine<UnoState, UnoAction> {
       next.currentTurnIndex = 0;
       next.hasDrawnThisTurn = false;
 
-      const dms = next.players.map((p) => this.formatHandDm(p.jid, next));
+      // U3: pemain giliran pertama langsung dapat DM "giliran kamu".
+      const dms = next.players.map((p, i) =>
+        i === next.currentTurnIndex ? this.formatTurnDm(p.jid, next) : this.formatHandDm(p.jid, next),
+      );
       const activePlayer = next.players[next.currentTurnIndex];
 
       return {
@@ -297,6 +322,28 @@ export class UnoEngine implements GameEngine<UnoState, UnoAction> {
         state: next,
         mentions: [action.playerJid],
         broadcastMessage: `📢 *UNO!* ${formatPlayerTag(action.playerJid)} menyisakan ${hand.length} kartu!`,
+      };
+    }
+
+    // U3: `!uno kartu` / `!uno hand` — kirim ulang DM tangan. Tidak butuh
+    // giliran; di DM dibalas diam-diam (broadcast kosong), di grup disertai
+    // konfirmasi singkat.
+    if (action.type === 'SHOW_HAND') {
+      const hand = next.hands[action.playerJid];
+      if (!hand) {
+        return {
+          success: false,
+          error: 'Kamu tidak ikut bermain di sesi Uno ini.',
+          state: next,
+        };
+      }
+      return {
+        success: true,
+        state: next,
+        directMessages: [this.formatHandDm(action.playerJid, next)],
+        broadcastMessage: action.isDirectMessage
+          ? ''
+          : `📩 Tangan Uno ${formatPlayerTag(action.playerJid)} dikirim ulang ke DM.`,
       };
     }
 
@@ -350,6 +397,7 @@ export class UnoEngine implements GameEngine<UnoState, UnoAction> {
         success: true,
         state: next,
         mentions: [action.playerJid, nextPlayer.jid],
+        directMessages: [this.formatTurnDm(nextPlayer.jid, next)],
         broadcastMessage: `⏭️ ${formatPlayerTag(action.playerJid)} melewati giliran. Sekarang giliran ${formatPlayerTag(nextPlayer.jid)}!`,
       };
     }
@@ -391,7 +439,14 @@ export class UnoEngine implements GameEngine<UnoState, UnoAction> {
             state: next,
           };
         }
-        next.activeColor = pickedColor ?? 'red';
+        if (!pickedColor) {
+          return {
+            success: false,
+            error: 'Kartu Wild butuh warna! Pilih: merah / kuning / hijau / biru — contoh: `!uno play WILD merah` atau balas `3 merah`.',
+            state: next,
+          };
+        }
+        next.activeColor = pickedColor;
       } else {
         next.activeColor = chosenCard.color;
       }
@@ -460,6 +515,15 @@ export class UnoEngine implements GameEngine<UnoState, UnoAction> {
       next.currentTurnIndex = this.stepIndex(next, next.currentTurnIndex, stepAdvance);
       const nextPlayer = next.players[next.currentTurnIndex];
 
+      // U3: pemain berikutnya dipanggil via DM "giliran kamu". Bila giliran
+      // kembali ke pemain yang sama (2 pemain + Reverse/Draw), DM tangannya
+      // diganti DM giliran supaya tidak ganda.
+      if (nextPlayer.jid === action.playerJid) {
+        dms[0] = this.formatTurnDm(action.playerJid, next);
+      } else {
+        dms.push(this.formatTurnDm(nextPlayer.jid, next));
+      }
+
       return {
         success: true,
         state: next,
@@ -501,7 +565,10 @@ export class UnoEngine implements GameEngine<UnoState, UnoAction> {
       success: true,
       state: next,
       mentions: [timedOutPlayer.jid, nextPlayer.jid],
-      directMessages: [this.formatHandDm(timedOutPlayer.jid, next)],
+      directMessages: [
+        this.formatHandDm(timedOutPlayer.jid, next),
+        this.formatTurnDm(nextPlayer.jid, next),
+      ],
       broadcastMessage: `⏰ Waktu habis! ${formatPlayerTag(timedOutPlayer.jid)} otomatis mengambil 1 kartu. Giliran berpindah ke ${formatPlayerTag(nextPlayer.jid)}!`,
     };
   }

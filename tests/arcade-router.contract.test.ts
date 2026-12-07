@@ -360,6 +360,107 @@ describe('arcade plugin router contract', () => {
       assert.match(missing.join('\n'), /!uno play/);
       assert.match(badColor.join('\n'), /red, yellow, green, blue/);
     });
+
+    test('U1: DM number plays the card at that position (cardIndex)', async () => {
+      const card = await openUnoWhere((hand, state) => {
+        const top = state.discardPile[state.discardPile.length - 1];
+        return hand.find((c) => c.color !== 'wild' && (c.color === state.activeColor || c.value === top.value));
+      });
+      const hand = sessionState<UnoState>(h).hands[JID.host] ?? [];
+      const idx = hand.findIndex((c) => c.id === card.id) + 1;
+      assert.ok(idx >= 1);
+      const before = hand.length;
+      const dmsBefore = h.dms.length;
+      await h.dmMessage(String(idx), 'host');
+      const action = lastDispatchedAction(h);
+      assert.equal(action.type, 'PLAY_CARD');
+      assert.equal(action.payload?.cardIndex, idx - 1);
+      const session = h.service.getActiveSession(GROUP);
+      if (session) {
+        assert.equal((session.state as UnoState).hands[JID.host].length, before - 1);
+      }
+      // U3: pemain berikutnya (p2) dipanggil via DM giliran.
+      const turnDm = h.dms.slice(dmsBefore).find(([to]) => to === JID.p2);
+      assert.ok(turnDm, 'expected turn DM to p2');
+      assert.match(turnDm[1], /GILIRAN KAMU/);
+    });
+
+    test('U1: DM number out of range / not your turn is answered in DM, not swallowed', async () => {
+      await openUnoWhere(() => ({ id: 'any', color: 'red', value: '0', label: 'any' }));
+      await h.dmMessage('99', 'host');
+      assert.match(h.dms[h.dms.length - 1]?.[1] ?? '', /tidak ditemukan/);
+      await h.dmMessage('1', 'p2');
+      assert.match(h.dms[h.dms.length - 1]?.[1] ?? '', /giliran/);
+    });
+
+    test('U1: DM number with no session is ignored', async () => {
+      const callsBefore = h.dispatchSpy.mock.calls.length;
+      await h.dmMessage('3', 'host');
+      assert.equal(h.dispatchSpy.mock.calls.length, callsBefore);
+    });
+
+    test('U1/U3: DM draw then pass work on your turn', async () => {
+      await openUnoWhere(() => ({ id: 'any', color: 'red', value: '0', label: 'any' }));
+      await h.dmMessage('draw', 'host');
+      assert.equal(lastDispatchedAction(h).type, 'DRAW_CARD');
+      assert.equal(sessionState<UnoState>(h).hasDrawnThisTurn, true);
+      await h.dmMessage('pass', 'host');
+      assert.equal(lastDispatchedAction(h).type, 'PASS_TURN');
+      assert.equal(sessionState<UnoState>(h).currentTurnIndex, 1);
+    });
+
+    test('U2: bare draw / pass / uno in group map to actions; not your turn is answered', async () => {
+      await openUnoWhere(() => ({ id: 'any', color: 'red', value: '0', label: 'any' }));
+      const notYourTurn = await h.groupMessage('draw', 'p2');
+      assert.match(notYourTurn.join('\n'), /giliran/);
+      await h.groupMessage('draw', 'host');
+      assert.equal(lastDispatchedAction(h).type, 'DRAW_CARD');
+      await h.groupMessage('pass', 'host');
+      assert.equal(lastDispatchedAction(h).type, 'PASS_TURN');
+      assert.equal(sessionState<UnoState>(h).currentTurnIndex, 1);
+      await h.groupMessage('uno', 'p2');
+      assert.equal(lastDispatchedAction(h).type, 'CALL_UNO');
+    });
+
+    test('U2: bare word with no session is ignored', async () => {
+      const callsBefore = h.dispatchSpy.mock.calls.length;
+      await h.groupMessage('draw', 'host');
+      assert.equal(h.dispatchSpy.mock.calls.length, callsBefore);
+    });
+
+    test('U3: !uno kartu / !uno hand resend the hand DM', async () => {
+      await openUnoWhere(() => ({ id: 'any', color: 'red', value: '0', label: 'any' }));
+      const out = await h.run('!uno kartu', 'host');
+      assert.equal(lastDispatchedAction(h).type, 'SHOW_HAND');
+      assert.match(out.join('\n'), /dikirim ulang ke DM/);
+      const lastDm = h.dms[h.dms.length - 1];
+      assert.equal(lastDm?.[0], JID.host);
+      assert.match(lastDm?.[1] ?? '', /KARTU UNO KAMU/);
+      await h.run('!uno hand', 'host');
+      assert.equal(lastDispatchedAction(h).type, 'SHOW_HAND');
+      // DM variant: silent in group, hand DM arrives.
+      const repliesBefore = h.replies.length;
+      await h.dmMessage('!uno kartu', 'host');
+      assert.equal(h.replies.length, repliesBefore);
+      assert.match(h.dms[h.dms.length - 1]?.[1] ?? '', /KARTU UNO KAMU/);
+    });
+
+    test('U4: Wild without color is rejected (prefix and DM number); with color it plays', async () => {
+      const card = await openUnoWhere((hand) => hand.find((c) => c.color === 'wild'));
+      const hand = sessionState<UnoState>(h).hands[JID.host] ?? [];
+      const idx = hand.findIndex((c) => c.id === card.id) + 1;
+      const out = await h.run(`!uno play ${card.id}`, 'host');
+      assert.match(out.join('\n'), /butuh warna/);
+      assert.equal(sessionState<UnoState>(h).hands[JID.host].length, hand.length);
+      await h.dmMessage(String(idx), 'host');
+      assert.match(h.dms[h.dms.length - 1]?.[1] ?? '', /butuh warna/);
+      await h.dmMessage(`${idx} merah`, 'host');
+      assert.equal(lastDispatchedAction(h).type, 'PLAY_CARD');
+      assert.equal(lastDispatchedAction(h).payload?.chosenColor, 'red');
+      const session = h.service.getActiveSession(GROUP);
+      if (session) assert.equal((session.state as UnoState).activeColor, 'red');
+    });
+
   });
 
   describe('!ludo', () => {
