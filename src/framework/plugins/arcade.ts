@@ -210,6 +210,13 @@ export function isArcadeMoveOrDm(
     if (dmSession.gameType === 'cash_and_guns' && /\b(?:aim|bidik|tembak|click|bang)\b/i.test(text)) {
       return true;
     }
+    if (
+      dmSession.gameType === 'cash_and_guns' &&
+      dmSession.state?.status === 'godfather' &&
+      /^(?:[!./]?\s*)?(?:arahkan|alihkan|redirect|skip|lewat)\b/i.test(text)
+    ) {
+      return true;
+    }
     if (dmSession.gameType === 'werewolf') {
       if (dmSession.state?.status === 'night' && WW_NIGHT_DM_RE.test(text)) {
         return true;
@@ -584,7 +591,8 @@ export const ARCADE_GAME_GUIDES: Partial<Record<ArcadeGameType, (prefix: string)
     '*Ronde:*',
     `1. Lobi: \`${p}cng start\` | Gabung: \`${p}cng join\` | Mulai: \`${p}cng mulai\``,
     `2. *Fase Bidik (di DM)*: balas nomor target + peluru — contoh \`2 click\` atau \`2 bang\` (daftar target bernomor dikirim tiap ronde)`,
-    `3. *Fase Nyali (di grup)*: ketik \`stand\` (tahan) atau \`duck\` (tiarap) saja — tanpa \`cng\``,
+    `3. *Hak Istimewa Godfather (di DM)*: Godfather ronde ini (bergiliran, Ronde 1 = host) boleh memerintahkan 1 penembak ganti target — balas \`arahkan <nomor penembak> ke <nomor target baru>\` atau \`skip\` (30 detik, 1x per ronde). Godfather yang berdiri dapat potongan 10% jarahan di muka.`,
+    `4. *Fase Nyali (di grup)*: ketik \`stand\` (tahan) atau \`duck\` (tiarap) saja — tanpa \`cng\``,
     '',
     'Kena 3 peluru BANG = gugur. Yang bertahan membagi jarahan.',
   ].join('\n'),

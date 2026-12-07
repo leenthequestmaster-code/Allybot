@@ -52,9 +52,15 @@ export interface CashGunsState {
   readonly gameId: string;
   readonly groupJid: string;
   readonly gameType: 'cash_and_guns';
-  status: 'lobby' | 'aiming' | 'courage' | 'finished';
+  status: 'lobby' | 'aiming' | 'godfather' | 'courage' | 'finished';
   seed: number;
   hostJid: string;
+  /** JID Godfather ronde berjalan (bergiliran; ronde 1 = host). */
+  godfatherJid: string;
+  /** Apakah Hak Istimewa sudah dipakai di ronde berjalan (1x per ronde). */
+  godfatherRedirectUsed: boolean;
+  /** Batas waktu fase berjalan (ms) — dipakai fase Godfather (30 detik). */
+  phaseTimeoutMs?: number;
   maxRounds: number;
   round: number;
   players: GamePlayer[];
@@ -67,13 +73,47 @@ export interface CashGunsState {
 }
 
 export interface CashGunsAction extends BaseGameAction {
-  readonly type: 'JOIN' | 'START' | 'AIM' | 'COURAGE';
+  readonly type: 'JOIN' | 'START' | 'AIM' | 'COURAGE' | 'GODFATHER_REDIRECT' | 'GODFATHER_SKIP';
   readonly payload?: {
     readonly playerName?: string;
     readonly targetJid?: string;
     readonly bullet?: BulletType;
     readonly decision?: CourageChoice | 'BERTAHAN' | 'MENYERAH';
+    readonly shooterJid?: string;
+    readonly newTargetJid?: string;
   };
+}
+
+/** Jendela Hak Istimewa Godfather: 30 detik (via `phaseTimeoutMs` di state). */
+export const GODFATHER_PHASE_TIMEOUT_MS = 30_000;
+/** Potongan Godfather dari pot jarahan ronde itu (10%), bila ia berdiri. */
+export const GODFATHER_LOOT_CUT = 0.1;
+
+/** Nomor urut pemain (1-based, urutan gabung) — penomoran ala Werewolf. */
+export function cashGunsPlayerNumber(players: readonly GamePlayer[], jid: string): number {
+  const idx = players.findIndex((p) => p.jid === jid);
+  return idx === -1 ? 0 : idx + 1;
+}
+
+export function cashGunsPlayerByNumber(players: readonly GamePlayer[], n: number): GamePlayer | undefined {
+  if (!Number.isInteger(n) || n < 1 || n > players.length) return undefined;
+  return players[n - 1];
+}
+
+
+/** Daftar bidikan saat ini bernomor, TANPA jenis peluru (peluru tetap rahasia). */
+export function formatCashGunsAimList(state: CashGunsState): string {
+  const alive = state.players.filter((p) => !p.isEliminated);
+  return alive
+    .map((p) => {
+      const a = state.pendingAims[p.jid];
+      const target = a ? state.players.find((t) => t.jid === a.targetJid) : undefined;
+      const targetLabel = target
+        ? `#${cashGunsPlayerNumber(state.players, target.jid)} ${target.name}`
+        : '—';
+      return `• #${cashGunsPlayerNumber(state.players, p.jid)} ${p.name} 🔫 menodong ${targetLabel}`;
+    })
+    .join('\n');
 }
 
 export class CashAndGunsEngine implements GameEngine<CashGunsState, CashGunsAction> {
@@ -110,6 +150,8 @@ export class CashAndGunsEngine implements GameEngine<CashGunsState, CashGunsActi
       status: 'lobby',
       seed: initialSeed,
       hostJid: options.host.jid,
+      godfatherJid: options.host.jid,
+      godfatherRedirectUsed: false,
       maxRounds,
       round: 0,
       players: [hostPlayer],
@@ -130,12 +172,107 @@ export class CashAndGunsEngine implements GameEngine<CashGunsState, CashGunsActi
     return step.value * 10_000; // $40,000 .. $120,000 per round
   }
 
+  /**
+   * Godfather bergiliran tiap ronde: ronde 1 = host, ronde berikutnya = pemain
+   * hidup berikutnya setelah Godfather sebelumnya dalam urutan gabung
+   * (wrap-around). Godfather yang gugur dilewati.
+   */
+  private rotateGodfather(next: CashGunsState): void {
+    if (next.round <= 1) {
+      next.godfatherJid = next.hostJid;
+      return;
+    }
+    const prevIdx = next.players.findIndex((p) => p.jid === next.godfatherJid);
+    for (let step = 1; step <= next.players.length; step += 1) {
+      const cand = next.players[(prevIdx + step + next.players.length) % next.players.length];
+      if (cand && !cand.isEliminated) {
+        next.godfatherJid = cand.jid;
+        return;
+      }
+    }
+  }
+
   private startNewHeistRound(state: CashGunsState): void {
     state.round += 1;
     state.status = 'aiming';
     state.currentLootPot = this.rollLootPot(state);
     state.pendingAims = {};
     state.courageDecisions = {};
+    state.godfatherRedirectUsed = false;
+    state.phaseTimeoutMs = undefined;
+    this.rotateGodfather(state);
+  }
+
+  /** Baris bidikan (tanpa peluru) untuk broadcast grup. */
+  private aimLines(next: CashGunsState): string[] {
+    const alive = next.players.filter((p) => !p.isEliminated);
+    return alive.map((p) => {
+      const a = next.pendingAims[p.jid]!;
+      return `• ${formatPlayerTag(p.jid)} 🔫 menodong ${formatPlayerTag(a.targetJid)}`;
+    });
+  }
+
+  /** Pesan fase Nyali (header + daftar bidikan + instruksi). */
+  private enterCouragePhase(next: CashGunsState, headerLines: string[]): string {
+    return [
+      ...headerLines,
+      `🎯 *SEMUA PISTOL TERACUNG! (FASE NYALI — RONDE ${next.round})*`,
+      ...this.aimLines(next),
+      '',
+      `Pilih keputusanmu sekarang: ketik *stand* (Bertahan demi bagi jarahan) atau *duck* (Menyerah/Tiarap agar selamat dari tembakan) di grup!`,
+    ].join('\n');
+  }
+
+  /**
+   * Transisi setelah semua pemain hidup membidik (atau timeout bidik):
+   * bila kurang dari 3 pemain hidup, tidak ada pengalihan yang valid sehingga
+   * fase Godfather dilewati langsung ke Nyali (Godfather diberi tahu via DM);
+   * bila tidak, masuk fase `godfather` 30 detik dengan DM Hak Istimewa.
+   */
+  private beginPostAimPhase(next: CashGunsState): {
+    broadcastMessage: string;
+    directMessages: Array<{ recipientJid: string; text: string }>;
+  } {
+    const alive = next.players.filter((p) => !p.isEliminated);
+    if (alive.length < 3) {
+      next.status = 'courage';
+      next.phaseTimeoutMs = undefined;
+      return {
+        broadcastMessage: this.enterCouragePhase(next, []),
+        directMessages: [
+          {
+            recipientJid: next.godfatherJid,
+            text: `👑 Hanya ${alive.length} gangster tersisa — tidak ada bidikan yang bisa dialihkan ronde ini, jadi Hak Istimewa dilewati.`,
+          },
+        ],
+      };
+    }
+    next.status = 'godfather';
+    next.phaseTimeoutMs = GODFATHER_PHASE_TIMEOUT_MS;
+    const godfather = next.players.find((p) => p.jid === next.godfatherJid) ?? alive[0];
+    return {
+      broadcastMessage: [
+        `🎯 *SEMUA PISTOL TERACUNG!*`,
+        ...this.aimLines(next),
+        '',
+        `👑 *Godfather #${cashGunsPlayerNumber(next.players, godfather.jid)} ${godfather.name} sedang mempertimbangkan Hak Istimewa…* (30 detik)`,
+        `Fase Nyali menyusul setelah Godfather memutuskan.`,
+      ].join('\n'),
+      directMessages: [
+        {
+          recipientJid: godfather.jid,
+          text: [
+            `👑 *HAK ISTIMEWA GODFATHER — RONDE ${next.round}* (30 detik)`,
+            `Kamu boleh memerintahkan SATU penembak mengalihkan bidikannya:`,
+            '',
+            formatCashGunsAimList(next),
+            '',
+            'Balas `arahkan <nomor penembak> ke <nomor target baru>` (contoh: `arahkan 2 ke 4`) atau `skip`.',
+            'Jenis peluru dirahasiakan — yang kamu lihat hanya arah bidikan.',
+          ].join('\n'),
+        },
+      ],
+    };
   }
 
   private finishGame(state: CashGunsState, headerNote: string): GameActionResult<CashGunsState> {
@@ -230,13 +367,27 @@ export class CashAndGunsEngine implements GameEngine<CashGunsState, CashGunsActi
     );
 
     if (lootEligible.length > 0) {
-      const share = Math.floor(next.currentLootPot / lootEligible.length);
+      // Potongan Godfather: 10% dari pot di muka, hanya bila Godfather masih
+      // hidup DAN berdiri (eligible). Sisanya dibagi rata ke semua eligible.
+      const godfather = next.players.find((p) => p.jid === next.godfatherJid);
+      const godfatherTakesCut = Boolean(
+        godfather && lootEligible.some((e) => e.jid === godfather.jid),
+      );
+      const cut = godfatherTakesCut ? Math.floor(next.currentLootPot * GODFATHER_LOOT_CUT) : 0;
+      const remainder = next.currentLootPot - cut;
+      const share = Math.floor(remainder / lootEligible.length);
       for (const earner of lootEligible) {
-        earner.score = (earner.score ?? 0) + share;
+        earner.score =
+          (earner.score ?? 0) + share + (godfatherTakesCut && earner.jid === next.godfatherJid ? cut : 0);
       }
       logs.push(
         `💵 *BAGI JARAHAN:* ${lootEligible.map((e) => formatPlayerTag(e.jid)).join(', ')} masing-masing mengantongi *$${share.toLocaleString('en-US')}*!`,
       );
+      if (cut > 0 && godfather) {
+        logs.push(
+          `👑 Godfather ${formatPlayerTag(godfather.jid)} mengambil potongan *$${cut.toLocaleString('en-US')}* (10%) di muka — totalnya *$${(share + cut).toLocaleString('en-US')}*!`,
+        );
+      }
     } else {
       logs.push(`💼 Tidak ada gangster yang berdiri tegak; jarahan *$${next.currentLootPot.toLocaleString('en-US')}* hangus!`);
     }
@@ -247,9 +398,14 @@ export class CashAndGunsEngine implements GameEngine<CashGunsState, CashGunsActi
     }
 
     this.startNewHeistRound(next);
+    const nextGodfather = next.players.find((p) => p.jid === next.godfatherJid);
+    const nextGodfatherLabel = nextGodfather
+      ? `#${cashGunsPlayerNumber(next.players, nextGodfather.jid)} ${nextGodfather.name}`
+      : '—';
     logs.push(
       '',
       `💰 *RONDE ${next.round}/${next.maxRounds} DIMULAI!* Jarahan di meja: *$${next.currentLootPot.toLocaleString('en-US')}*`,
+      `👑 *Godfather ronde ini: ${nextGodfatherLabel}* — berhak mengalihkan 1 bidikan & potongan 10% jarahan.`,
       `🔒 *FASE BIDIK (DM):* Balas nomor target + peluru — contoh: \`2 click\` atau \`2 bang\`!`,
       `🎯 Target:`,
       ...formatCashGunsTargetList(next.players).split('\n'),
@@ -313,6 +469,8 @@ export class CashAndGunsEngine implements GameEngine<CashGunsState, CashGunsActi
         };
       }
       this.startNewHeistRound(next);
+      const godfatherName =
+        next.players.find((p) => p.jid === next.godfatherJid)?.name ?? 'Godfather';
       return {
         success: true,
         state: next,
@@ -320,6 +478,7 @@ export class CashAndGunsEngine implements GameEngine<CashGunsState, CashGunsActi
         broadcastMessage: [
           `🔫 *CASH & GUNS DIMULAI!* (Ronde 1/${next.maxRounds} • Jarahan: *$${next.currentLootPot.toLocaleString('en-US')}*)`,
           `Setiap pemain dibekali *5 Peluru CLICK (Kosong)* dan *3 Peluru BANG (Tajam)*.`,
+          `👑 *Godfather ronde ini: #${cashGunsPlayerNumber(next.players, next.godfatherJid)} ${godfatherName}* — berhak mengalihkan 1 bidikan & potongan 10% jarahan.`,
           `🔒 *FASE BIDIK RAHASIA (DM):* Balas di DM bot nomor target + peluru — contoh: \`2 click\` atau \`2 bang\`!`,
           `🎯 Target:`,
           ...formatCashGunsTargetList(next.players).split('\n'),
@@ -381,11 +540,7 @@ export class CashAndGunsEngine implements GameEngine<CashGunsState, CashGunsActi
       const aimedCount = alive.filter((p) => Boolean(next.pendingAims[p.jid])).length;
 
       if (aimedCount >= alive.length) {
-        next.status = 'courage';
-        const aimLines = alive.map((p) => {
-          const a = next.pendingAims[p.jid]!;
-          return `• ${formatPlayerTag(p.jid)} 🔫 menodong ${formatPlayerTag(a.targetJid)}`;
-        });
+        const postAim = this.beginPostAimPhase(next);
         return {
           success: true,
           state: next,
@@ -395,13 +550,9 @@ export class CashAndGunsEngine implements GameEngine<CashGunsState, CashGunsActi
               recipientJid: action.playerJid,
               text: `✅ Bidikan ke ${formatPlayerTag(targetJid)} dengan peluru *${bullet}* dikunci!`,
             },
+            ...postAim.directMessages,
           ],
-          broadcastMessage: [
-            `🎯 *SEMUA PISTOL TERACUNG! (FASE NYALI — RONDE ${next.round})*`,
-            ...aimLines,
-            '',
-            `Pilih keputusanmu sekarang: ketik *stand* (Bertahan demi bagi jarahan) atau *duck* (Menyerah/Tiarap agar selamat dari tembakan) di grup!`,
-          ].join('\n'),
+          broadcastMessage: postAim.broadcastMessage,
         };
       }
 
@@ -416,6 +567,64 @@ export class CashAndGunsEngine implements GameEngine<CashGunsState, CashGunsActi
           },
         ],
         broadcastMessage: `🔫 ${formatPlayerTag(action.playerJid)} telah menyiapkan pistolnya! (${aimedCount}/${alive.length} siap)`,
+      };
+    }
+
+    if (action.type === 'GODFATHER_REDIRECT') {
+      if (next.status !== 'godfather') {
+        return { success: false, error: 'Sekarang bukan fase Hak Istimewa Godfather.', state: next };
+      }
+      if (action.playerJid !== next.godfatherJid) {
+        return { success: false, error: 'Hanya 👑 Godfather ronde ini yang bisa memakai Hak Istimewa.', state: next };
+      }
+      if (next.godfatherRedirectUsed) {
+        return { success: false, error: 'Hak Istimewa sudah dipakai di ronde ini.', state: next };
+      }
+      const shooterJid = action.payload?.shooterJid?.trim();
+      const newTargetJid = action.payload?.newTargetJid?.trim();
+      const shooter = next.players.find((p) => p.jid === shooterJid && !p.isEliminated);
+      const aim = shooter ? next.pendingAims[shooter.jid] : undefined;
+      if (!shooter || !aim) {
+        return { success: false, error: 'Penembak tidak valid atau belum membidik.', state: next };
+      }
+      const newTarget = next.players.find((p) => p.jid === newTargetJid && !p.isEliminated);
+      if (!newTarget) {
+        return { success: false, error: 'Target baru tidak ditemukan atau sudah gugur.', state: next };
+      }
+      if (newTarget.jid === aim.targetJid) {
+        return { success: false, error: 'Target baru sama dengan target bidikan saat ini.', state: next };
+      }
+      if (newTarget.jid === shooter.jid) {
+        return { success: false, error: 'Penembak tidak bisa membidik dirinya sendiri.', state: next };
+      }
+      next.pendingAims[shooter.jid] = { ...aim, targetJid: newTarget.jid };
+      next.godfatherRedirectUsed = true;
+      next.status = 'courage';
+      next.phaseTimeoutMs = undefined;
+      return {
+        success: true,
+        state: next,
+        mentions: next.players.map((p) => p.jid),
+        broadcastMessage: this.enterCouragePhase(next, [
+          `👑 Godfather memerintahkan #${cashGunsPlayerNumber(next.players, shooter.jid)} ${shooter.name} mengalihkan bidikannya ke #${cashGunsPlayerNumber(next.players, newTarget.jid)} ${newTarget.name}!`,
+        ]),
+      };
+    }
+
+    if (action.type === 'GODFATHER_SKIP') {
+      if (next.status !== 'godfather') {
+        return { success: false, error: 'Sekarang bukan fase Hak Istimewa Godfather.', state: next };
+      }
+      if (action.playerJid !== next.godfatherJid) {
+        return { success: false, error: 'Hanya 👑 Godfather ronde ini yang bisa memakai Hak Istimewa.', state: next };
+      }
+      next.status = 'courage';
+      next.phaseTimeoutMs = undefined;
+      return {
+        success: true,
+        state: next,
+        mentions: next.players.map((p) => p.jid),
+        broadcastMessage: this.enterCouragePhase(next, ['👑 Godfather melewatkan Hak Istimewa.']),
       };
     }
 
@@ -484,22 +693,30 @@ export class CashAndGunsEngine implements GameEngine<CashGunsState, CashGunsActi
           };
         }
       }
-      next.status = 'courage';
-      const aimLines = alive.map((p) => {
-        const a = next.pendingAims[p.jid]!;
-        return `• ${formatPlayerTag(p.jid)} 🔫 menodong ${formatPlayerTag(a.targetJid)}`;
-      });
+      const postAim = this.beginPostAimPhase(next);
       return {
         success: true,
         state: next,
         mentions: alive.map((p) => p.jid),
+        directMessages: postAim.directMessages,
         broadcastMessage: [
           `⏰ Waktu membidik habis! Pemain yang belum memilih otomatis membidik dengan peluru default.`,
-          `🎯 *SEMUA PISTOL TERACUNG! (FASE NYALI — RONDE ${next.round})*`,
-          ...aimLines,
-          '',
-          `Sekarang fase *COURAGE*: ketik *stand* atau *duck* di grup!`,
+          postAim.broadcastMessage,
         ].join('\n'),
+      };
+    }
+
+    if (next.status === 'godfather') {
+      // Timeout Hak Istimewa = auto-skip, lanjut ke Nyali.
+      next.status = 'courage';
+      next.phaseTimeoutMs = undefined;
+      return {
+        success: true,
+        state: next,
+        mentions: alive.map((p) => p.jid),
+        broadcastMessage: this.enterCouragePhase(next, [
+          '⏰ Waktu Hak Istimewa habis — Godfather tidak mengalihkan bidikan.',
+        ]),
       };
     }
 
