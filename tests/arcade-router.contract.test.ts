@@ -337,7 +337,7 @@ describe('arcade plugin router contract', () => {
       if (session) assert.equal((session.state as UnoState).activeColor, 'blue');
     });
 
-    test('draw / pass / uno map to DRAW_CARD / PASS_TURN / CALL_UNO', async () => {
+    test('draw / pass map to DRAW_CARD / PASS_TURN', async () => {
       await openUnoWhere(() => ({ id: 'any', color: 'red', value: '0', label: 'any' }));
       await h.run('!uno draw', 'host');
       assert.equal(lastDispatchedAction(h).type, 'DRAW_CARD');
@@ -346,9 +346,17 @@ describe('arcade plugin router contract', () => {
       await h.run('!uno pass', 'host');
       assert.equal(lastDispatchedAction(h).type, 'PASS_TURN');
       assert.equal(sessionState<UnoState>(h).currentTurnIndex, 1);
+    });
 
-      await h.run('!uno uno', 'p2');
-      assert.equal(lastDispatchedAction(h).type, 'CALL_UNO');
+    test('U5: !uno uno is unknown (help reply, no dispatch, no state change)', async () => {
+      await openUnoWhere(() => ({ id: 'any', color: 'red', value: '0', label: 'any' }));
+      const before = h.dispatchSpy.mock.calls.length;
+      const out = await h.run('!uno uno', 'host');
+      assert.equal(h.dispatchSpy.mock.calls.length, before);
+      assert.match(out.join('\n'), /tidak dikenali/);
+      assert.match(out.join('\n'), /KARTU UNO/);
+      assert.equal(sessionState<UnoState>(h).currentTurnIndex, 0);
+      assert.equal('unoCalled' in sessionState<UnoState>(h), false);
     });
 
     test('invalid play usage never reaches the engine', async () => {
@@ -409,7 +417,7 @@ describe('arcade plugin router contract', () => {
       assert.equal(sessionState<UnoState>(h).currentTurnIndex, 1);
     });
 
-    test('U2: bare draw / pass / uno in group map to actions; not your turn is answered', async () => {
+    test('U2: bare draw / pass in group map to actions; not your turn is answered', async () => {
       await openUnoWhere(() => ({ id: 'any', color: 'red', value: '0', label: 'any' }));
       const notYourTurn = await h.groupMessage('draw', 'p2');
       assert.match(notYourTurn.join('\n'), /giliran/);
@@ -418,8 +426,11 @@ describe('arcade plugin router contract', () => {
       await h.groupMessage('pass', 'host');
       assert.equal(lastDispatchedAction(h).type, 'PASS_TURN');
       assert.equal(sessionState<UnoState>(h).currentTurnIndex, 1);
+      // U5: bare 'uno' is ignored even on your own turn (no dispatch, turn unchanged).
+      const callsBefore = h.dispatchSpy.mock.calls.length;
       await h.groupMessage('uno', 'p2');
-      assert.equal(lastDispatchedAction(h).type, 'CALL_UNO');
+      assert.equal(h.dispatchSpy.mock.calls.length, callsBefore);
+      assert.equal(sessionState<UnoState>(h).currentTurnIndex, 1);
     });
 
     test('U2: bare word with no session is ignored', async () => {

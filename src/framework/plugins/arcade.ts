@@ -305,7 +305,6 @@ const UNO_SUB_ACTIONS: ReadonlyMap<string, UnoAction['type']> = new Map([
   ['play', 'PLAY_CARD'],
   ['draw', 'DRAW_CARD'],
   ['pass', 'PASS_TURN'],
-  ['uno', 'CALL_UNO'],
   ['hand', 'SHOW_HAND'],
   ['kartu', 'SHOW_HAND'],
 ]);
@@ -2975,14 +2974,14 @@ export function createArcadePlugin(
           return;
         }
 
-        // Uno draw / pass / uno polos di grup — hanya saat giliranmu berjalan
+        // Uno draw / pass polos di grup — hanya saat giliranmu berjalan
         // (validasi giliran oleh engine; bukan giliran -> balasan error).
-        if (session.gameType === 'uno' && /^(draw|pass|uno)$/i.test(rawText)) {
+        if (session.gameType === 'uno' && /^(draw|pass)$/i.test(rawText)) {
           const unoSub = rawText.toLowerCase();
           const out = await svc.dispatchAction({
             groupJid: message.remoteJid,
             action: {
-              type: (unoSub === 'draw' ? 'DRAW_CARD' : unoSub === 'pass' ? 'PASS_TURN' : 'CALL_UNO') as any,
+              type: (unoSub === 'draw' ? 'DRAW_CARD' : 'PASS_TURN') as any,
               playerJid: senderJid,
               payload: { playerName: senderName },
             },
