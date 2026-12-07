@@ -226,7 +226,7 @@ export class CashAndGunsEngine implements GameEngine<CashGunsState, CashGunsActi
     logs.push(
       '',
       `💰 *RONDE ${next.round}/${next.maxRounds} DIMULAI!* Jarahan di meja: *$${next.currentLootPot.toLocaleString('en-US')}*`,
-      `🔒 Kirim aksi *AIM* secara rahasia via DM (*target* + peluru *CLICK* / *BANG*)!`,
+      `🔒 Kirim via DM: \`aim @<nama> click\` atau \`aim @<nama> bang\`!`,
     );
 
     return {
@@ -287,6 +287,9 @@ export class CashAndGunsEngine implements GameEngine<CashGunsState, CashGunsActi
         };
       }
       this.startNewHeistRound(next);
+      const exampleTarget = (
+        next.players.find((pl) => pl.jid !== next.hostJid)?.name ?? 'lawan'
+      ).replace(/[`\n\r]/g, '');
       return {
         success: true,
         state: next,
@@ -294,7 +297,7 @@ export class CashAndGunsEngine implements GameEngine<CashGunsState, CashGunsActi
         broadcastMessage: [
           `🔫 *CASH & GUNS DIMULAI!* (Ronde 1/${next.maxRounds} • Jarahan: *$${next.currentLootPot.toLocaleString('en-US')}*)`,
           `Setiap pemain dibekali *5 Peluru CLICK (Kosong)* dan *3 Peluru BANG (Tajam)*.`,
-          `🔒 *FASE BIDIK RAHASIA (DM):* Kirim target bidikan dan jenis peluru (*CLICK* / *BANG*) melalui DM ke bot!`,
+          `🔒 *FASE BIDIK RAHASIA (DM):* Kirim ke DM bot: \`aim @${exampleTarget} click\` atau \`aim @${exampleTarget} bang\` (boleh nama atau nomor HP target)!`,
         ].join('\n'),
       };
     }

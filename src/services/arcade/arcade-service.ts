@@ -117,6 +117,34 @@ function isPermanentWhatsAppModerationError(err: unknown): boolean {
   return /\b(404|410|item-not-found|not-a-participant|gone)\b/i.test(msg);
 }
 
+/** DM Cash & Guns: apakah teks ini upaya membidik (bukan obrolan biasa)? */
+function isCashGunsAimAttempt(text: string): boolean {
+  return (
+    /\b(?:aim|bidik|tembak|click|bang)\b/i.test(text) ||
+    /^(?:[!./?]?\s*)?(?:cng|cashguns)\b/i.test(text)
+  );
+}
+
+type CashGunsAimParse =
+  | { readonly kind: 'action'; readonly targetJid: string; readonly bullet: 'CLICK' | 'BANG' }
+  | { readonly kind: 'hint'; readonly error: string };
+
+function cashGunsAimHint(state: unknown, shooterJid: string, detail?: string): string {
+  const players: GamePlayer[] = Array.isArray((state as { players?: unknown })?.players)
+    ? ((state as { players: GamePlayer[] }).players ?? [])
+    : [];
+  const opponents = players.filter((pl) => pl.jid !== shooterJid && !pl.isEliminated);
+  const example = opponents[0]?.name?.replace(/[`\n\r]/g, '') || 'Budi';
+  const targets = opponents.map((pl) => pl.name || pl.jid.split('@')[0]).join(', ') || '—';
+  const status = (state as { status?: string })?.status;
+  const phaseNote =
+    status && status !== 'aiming' ? `Sekarang bukan fase membidik (fase: ${status}). ` : '';
+  return (
+    `${phaseNote}🔫 Format bidikan: \`aim @${example} click\` atau \`aim @${example} bang\`` +
+    `${detail ? ` — ${detail}` : ''}\nTarget di ronde ini: ${targets}. Boleh pakai nama atau nomor HP target.`
+  );
+}
+
 export class ArcadeService implements Service {
   public readonly name = 'arcade';
   private readonly engines = createArcadeEngineRegistry();
@@ -1069,6 +1097,66 @@ export class ArcadeService implements Service {
     };
   }
 
+  private parseCashGunsAim(
+    session: ActiveArcadeSession,
+    shooterJid: string,
+    text: string,
+    mentionedJids?: readonly string[],
+  ): CashGunsAimParse {
+    const state = session.state;
+    const players: GamePlayer[] = Array.isArray(state?.players) ? state.players : [];
+    const hint = (detail?: string): CashGunsAimParse => ({
+      kind: 'hint',
+      error: cashGunsAimHint(state, shooterJid, detail),
+    });
+
+    let rest = text.trim();
+    rest = rest.replace(/^[!./?]\s*/, '');
+    rest = rest.replace(/^(?:cng|cashguns|cash\s*&\s*guns)\b\s*/i, '');
+    rest = rest.replace(/^(?:aim|bidik|tembak)\b\s*/i, '');
+    const tokens = rest.split(/\s+/).filter(Boolean);
+    const bulletIdx = tokens.findIndex((t) => /^(click|bang)$/i.test(t.replace(/[^a-zA-Z]/g, '')));
+    if (bulletIdx === -1) return hint('tulis peluru CLICK atau BANG.');
+    const bullet = tokens[bulletIdx].replace(/[^a-zA-Z]/g, '').toUpperCase() as 'CLICK' | 'BANG';
+    const targetTokens = tokens.filter((_, i) => i !== bulletIdx);
+    const targetText = targetTokens.join(' ').replace(/^@+/, '').trim();
+
+    // 1. Mention terstruktur (paling bisa dipercaya — datang dari WhatsApp).
+    if (mentionedJids?.[0]) {
+      return { kind: 'action', targetJid: this.resolveSessionPlayerJid(session, mentionedJids[0]), bullet };
+    }
+    if (!targetText) return hint('tulis target bidikan (nama atau nomor HP).');
+
+    const bare = targetText.replace(/^@+/, '').replace(/[.,!?:;]+$/g, '').trim();
+
+    // 2. Nomor HP: cocokkan lewat alias LID/PN seperti sebelumnya.
+    if (/^\d+$/.test(bare)) {
+      const matchedPlayer = players.find((pl) => {
+        const keys = this.collectIdentityKeys(pl.jid);
+        return keys.some((k) => k.split('@')[0] === bare);
+      });
+      const targetJid = matchedPlayer
+        ? matchedPlayer.jid
+        : this.resolveSessionPlayerJid(session, `${bare}@s.whatsapp.net`);
+      return { kind: 'action', targetJid, bullet };
+    }
+
+    // 3. Nama pemain: persis (case-insensitive), lalu awalan unik, lalu substring unik.
+    const needle = bare.toLowerCase();
+    const byName = (pred: (name: string) => boolean): GamePlayer[] =>
+      players.filter((pl) => pred((pl.name ?? '').toLowerCase()));
+    let matches = byName((name) => name === needle);
+    if (matches.length === 0) matches = byName((name) => name.startsWith(needle));
+    if (matches.length === 0) matches = byName((name) => name.includes(needle));
+    if (matches.length === 1) {
+      return { kind: 'action', targetJid: matches[0].jid, bullet };
+    }
+    if (matches.length > 1) {
+      return hint(`target "${bare}" ambigu: ${matches.map((pl) => pl.name).join(', ')}.`);
+    }
+    return hint(`target "${bare}" tidak ditemukan.`);
+  }
+
   public async dispatchDirectMessageAction(params: {
     senderJid: string;
     text: string;
@@ -1100,37 +1188,31 @@ export class ArcadeService implements Service {
       }
     }
 
-    // 2. Cash & Guns secret DM aim: "aim @target click|bang"
-    if (session.gameType === 'cash_and_guns' && session.state.status === 'aiming') {
-      const m = clean.match(/^(?:!?aim|bidik|tembak)\s+(?:@?(\d+))?\s*(click|bang)$/i);
-      if (m) {
-        let targetJid = '';
-        if (params.mentionedJids?.[0]) {
-          targetJid = this.resolveSessionPlayerJid(session, params.mentionedJids[0]);
-        } else if (m[1]) {
-          const digits = m[1];
-          const players: GamePlayer[] = Array.isArray(session.state?.players) ? session.state.players : [];
-          // Prefer exact match via alias resolution across both `@s.whatsapp.net` and `@lid`
-          const matchedPlayer = players.find((p) => {
-            const keys = this.collectIdentityKeys(p.jid);
-            return keys.some((k) => k.split('@')[0] === digits);
-          });
-          targetJid = matchedPlayer
-            ? matchedPlayer.jid
-            : this.resolveSessionPlayerJid(session, `${digits}@s.whatsapp.net`);
-        }
-        const bullet = m[2].toUpperCase() as 'CLICK' | 'BANG';
-        return await this.dispatchAction({
+    // 2. Cash & Guns secret DM aim: "aim @<nama/nomor> click|bang"
+    //    Target boleh nama pemain (yang diketahui manusia) atau nomor HP,
+    //    dan boleh datang dari mentionedJids terstruktur — bukan cuma @digit
+    //    di teks. Upaya membidik yang tidak bisa diparse dibalas petunjuk
+    //    format, bukan ditelan diam-diam tanpa kabar.
+    if (session.gameType === 'cash_and_guns' && isCashGunsAimAttempt(clean)) {
+      const parsed = this.parseCashGunsAim(session, resolvedPlayerJid, clean, params.mentionedJids);
+      if (parsed.kind === 'hint') {
+        return {
+          handled: true,
           groupJid: session.groupJid,
-          renderPng: params.renderPng,
-          action: {
-            type: 'AIM',
-            playerJid: resolvedPlayerJid,
-            isDirectMessage: true,
-            payload: { targetJid, bullet },
-          },
-        });
+          gameType: session.gameType,
+          result: { success: false, error: parsed.error, state: session.state },
+        };
       }
+      return await this.dispatchAction({
+        groupJid: session.groupJid,
+        renderPng: params.renderPng,
+        action: {
+          type: 'AIM',
+          playerJid: resolvedPlayerJid,
+          isDirectMessage: true,
+          payload: { targetJid: parsed.targetJid, bullet: parsed.bullet },
+        },
+      });
     }
 
     // 3. Werewolf v2 secret DM night action:

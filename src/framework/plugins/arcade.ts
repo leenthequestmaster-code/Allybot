@@ -207,10 +207,7 @@ export function isArcadeMoveOrDm(
     if (dmSession.gameType === 'lms_quiz' && /^(?:[!./?]?(?:lms|jawab|answer)\s+)?[A-Da-d]$/.test(text)) {
       return true;
     }
-    if (
-      dmSession.gameType === 'cash_and_guns' &&
-      /^(?:[!./?]?(?:aim|bidik|tembak))\s+/i.test(text)
-    ) {
+    if (dmSession.gameType === 'cash_and_guns' && /\b(?:aim|bidik|tembak|click|bang)\b/i.test(text)) {
       return true;
     }
     if (dmSession.gameType === 'werewolf') {
@@ -577,7 +574,7 @@ export const ARCADE_GAME_GUIDES: Partial<Record<ArcadeGameType, (prefix: string)
     '',
     '*Ronde:*',
     `1. Lobi: \`${p}cng start\` | Gabung: \`${p}cng join\` | Mulai: \`${p}cng mulai\``,
-    `2. *Fase Bidik (di DM)*: ketik \`aim @target click\` atau \`aim @target bang\``,
+    `2. *Fase Bidik (di DM)*: ketik \`aim @Budi click\` atau \`aim @Budi bang\` (target boleh nama atau nomor HP)`,
     `3. *Fase Nyali (di grup)*: pilih \`${p}cng stand\` (tahan) atau \`${p}cng duck\` (tiarap)`,
     '',
     'Kena 3 peluru BANG = gugur. Yang bertahan membagi jarahan.',
