@@ -98,15 +98,23 @@ function uniqueStrings(items: readonly string[]): string[] {
   return out;
 }
 
+/**
+ * Terminal (tidak bisa dipulihkan dengan retry) vs sementara.
+ *
+ * Hanya 404/410 yang terminal: target sudah keluar grup / grup sudah
+ * tidak ada. 401/403 bersifat SEMENTARA — bot saat ini bukan admin
+ * (atau sesinya belum terotorisasi) tapi bisa jadi admin lagi nanti;
+ * baris recovery HARUS dipertahankan agar retry di lain waktu masih
+ * bisa memulihkan grup (R1, review playbook 2026-12-07).
+ */
 function isPermanentWhatsAppModerationError(err: unknown): boolean {
   if (!err) return false;
   const anyErr = err as { statusCode?: number; output?: { statusCode?: number }; message?: string };
   const code = anyErr.statusCode ?? anyErr.output?.statusCode;
-  if (code === 401 || code === 403 || code === 404 || code === 410) return true;
+  if (code === 404 || code === 410) return true;
+  if (code === 401 || code === 403) return false;
   const msg = err instanceof Error ? err.message : String(err);
-  return /\b(401|403|404|410|forbidden|not-authorized|item-not-found|not-a-participant|gone)\b/i.test(
-    msg,
-  );
+  return /\b(404|410|item-not-found|not-a-participant|gone)\b/i.test(msg);
 }
 
 export class ArcadeService implements Service {
@@ -515,14 +523,12 @@ export class ArcadeService implements Service {
                 'promote',
               );
               if (Array.isArray(results) && results.length > 0) {
+                // 403 = bot saat ini bukan admin (sementara): peserta
+                // TETAP di remainingDemoted untuk retry. Hanya 404
+                // (target keluar grup) yang terminal dan boleh dihapus.
                 const resolvedSet = new Set(
                   results
-                    .filter((r) =>
-                      r.status === 'ok' ||
-                      r.status === '200' ||
-                      r.status === '403' ||
-                      r.status === '404',
-                    )
+                    .filter((r) => r.status === 'ok' || r.status === '200' || r.status === '404')
                     .map((r) => r.participantJid),
                 );
                 remainingDemoted = remainingDemoted.filter((j) => !resolvedSet.has(j));
@@ -542,7 +548,6 @@ export class ArcadeService implements Service {
                       res.length > 0 &&
                       res[0]?.status !== 'ok' &&
                       res[0]?.status !== '200' &&
-                      res[0]?.status !== '403' &&
                       res[0]?.status !== '404'
                     ) {
                       stillPending.push(adminJid);
