@@ -10,7 +10,7 @@ import {
 import QRCode from 'qrcode'
 import { scanQrFromImage } from '../../services/qr-scanner.js'
 import { findEmojiMix, fetchEmojiMixBuffer } from '../../services/emojimix.js'
-import { upscaleImage } from '../../services/upscaler.js'
+import { getImageDimensions, tryAcquireUpscaleSlot, upscaleImage, UPSCALE_MAX_SIDE_PX } from '../../services/upscaler.js'
 import { setStickerExif } from '../../services/sticker-exif.js'
 import {
   startSpackSession,
@@ -543,6 +543,15 @@ export function registerMediaToolCommands(
           }
 
           if (!commandContext.whatsapp.downloadMedia || !commandContext.whatsapp.sendMedia) return
+
+          // Semaphore HD 1 slot global, pola G2 (cermin STT): coba-ambil
+          // SEBELUM kerja berat; penuh → tolak jujur, BUKAN antrean (D4).
+          const releaseUpscaleSlot = tryAcquireUpscaleSlot()
+          if (!releaseUpscaleSlot) {
+            commandContext.logger.warn('hd upscale busy')
+            await commandContext.reply('Lagi ada yang pakai HD nih, coba lagi sebentar ya~ 🙏')
+            return
+          }
           await commandContext.react('⏳')
 
           try {
@@ -550,21 +559,38 @@ export function registerMediaToolCommands(
               maxBytes: 10 * 1024 * 1024,
               timeoutMs: 30_000,
             })
+            const inputBuffer = Buffer.from(downloaded.data)
 
-            const upscaled = await upscaleImage(Buffer.from(downloaded.data), {
-              mimeType: downloaded.mimeType,
-            })
+            // Pesan "lagi diproses" untuk input besar (≥1024 px, ~45 dtk di
+            // Colab). Input kecil (~14 dtk) cukup react ⏳. Dimensi tak
+            // terbaca — biarkan upscaleImage yang menolak dengan jelas.
+            try {
+              const dims = await getImageDimensions(inputBuffer)
+              if (Math.max(dims.width, dims.height) >= UPSCALE_MAX_SIDE_PX) {
+                await commandContext.reply('Lagi di-HD-in ya, gambar besar butuh waktu sekitar semenit~ ⏳')
+              }
+            } catch {
+              // Abaikan — upscaleImage memvalidasi ulang inputnya.
+            }
 
+            const upscaled = await upscaleImage(inputBuffer)
+
+            // D3: SEMUA hasil dikirim sebagai dokumen (WA pasti mengompres
+            // gambar 4096 px yang dikirim sebagai image) — byte utuh.
+            const outSide = upscaled.outputPx.split('x')[0] || '2048'
             await commandContext.whatsapp.sendMedia(commandContext.message.remoteJid, {
-              kind: 'image',
+              kind: 'document',
               data: new Uint8Array(upscaled.buffer),
-              mimeType: 'image/jpeg',
-              caption: `HD • ${(upscaled.latencyMs / 1000).toFixed(1)}s`,
+              mimeType: 'image/png',
+              fileName: `hd-${outSide}.png`,
+              caption: `HD • ${upscaled.model} • ${(upscaled.latencyMs / 1000).toFixed(1)}s`,
             })
           } catch (error) {
             commandContext.logger.warn({ error }, 'hd upscale failed')
             const msg = error instanceof Error ? error.message : 'Gagal memproses gambar.'
             await commandContext.reply(`Waduh, proses HD belum berhasil nih: ${msg} 🙏`)
+          } finally {
+            releaseUpscaleSlot()
           }
         },
       })
