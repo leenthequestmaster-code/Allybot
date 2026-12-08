@@ -1067,7 +1067,12 @@ export function createAiPlugin(options: AiPluginOptions = {}): Plugin {
               // tidak pernah berlaku.
               timeoutMs: 20_000,
             })
-            const transcript = await transcribeAudioBuffer(Buffer.from(downloaded.data))
+            // R2 (PR #52): teruskan durasi VN supaya transcribeAudioBuffer
+            // bisa menilai "transkrip mencurigakan" (terlalu sedikit kata
+            // untuk durasinya). Opsional — bila kosong, kriteria itu dilewati.
+            const transcript = await transcribeAudioBuffer(Buffer.from(downloaded.data), {
+              durationSeconds: message.media?.durationSeconds,
+            })
             if (transcript && transcript.length > 0) {
               instruction = transcript
             } else {

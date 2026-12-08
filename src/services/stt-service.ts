@@ -1,6 +1,6 @@
 import { spawn } from 'node:child_process'
 import type { ChildProcessWithoutNullStreams } from 'node:child_process'
-import { writeFileSync, unlinkSync, readdirSync, statSync } from 'node:fs'
+import { writeFileSync, unlinkSync, readdirSync, statSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { randomUUID } from 'node:crypto'
@@ -22,6 +22,15 @@ import { randomUUID } from 'node:crypto'
  * `transcribeAudioBuffer` dipanggil, dan slot dipegang selama percobaan
  * Groq juga. Transkrip kosong yang valid (hening) BUKAN kegagalan — tidak
  * memicu fallback.
+ *
+ * Revisi R2 (2026-12-08, disetujui Vallen ~13:49 WIB): pemicu fallback
+ * diperluas ke "transkrip mencurigakan" — transkrip lokal yang "sukses"
+ * tapi terlalu sedikit kata untuk durasinya, atau rata-rata probabilitas
+ * token whisper-nya rendah. Alasan: diagnosis 2026-12-08 membuktikan kasus
+ * Vallen ("jam berapa" → "jember/jembar apa") adalah transkrip buruk yang
+ * sukses, bukan kegagalan total — fallback PR #52 yang lama tidak akan
+ * pernah terpanggil untuk kasus itu. Ditambah normalisasi pasca-transkrip
+ * untuk varian salah-dengar nama "Chlona" yang terbukti ("kelona" dkk).
  */
 
 // (1) Cap durasi 60 detik — VN tipikal < 30 dtk; 60 dtk ≈ 17–33 dtk transkrip
@@ -53,6 +62,117 @@ export const STT_GROQ_API_URL = 'https://api.groq.com/openai/v1/audio/transcript
 // (300 dtk) meski lokal sudah menghabiskan timeout whisper 120 dtk.
 // Respons yang datang setelah timeout dibatalkan/diabaikan (AbortSignal).
 export const STT_GROQ_TIMEOUT_MS = 60_000
+
+// Revisi R2 — ambang "transkrip mencurigakan" (lihat laporan implementasi
+// PR #52 §R2 untuk kalibrasi + keterbatasan yang diketahui).
+//
+// (a) Terlalu sedikit kata untuk durasinya: VN >= 10 dtk dengan
+//     < 0,3 kata/detik. Ucapan normal ~2 kata/detik, jadi 0,3 ≈ 7x di
+//     bawah normal — hanya memicu bila sebagian besar audio tidak
+//     menghasilkan kata (terpotong / salah dengar berat). Durasi diambil
+//     dari opsi `durationSeconds`; bila tidak diketahui, kriteria ini
+//     dilewati (bukan ditebak).
+// (b) Rata-rata probabilitas token whisper rendah: whisper-cli
+//     `--output-json-full` menulis `p` per token di file JSON. Kalibrasi
+//     lab 2026-12-08 (13 klip TTS Bahasa Indonesia, model base): transkrip
+//     bagus mean_p 0,79–0,91; sampel paling garbled (WER 55,6%) 0,768.
+//     Ambang 0,70 berada DI BAWAH semua nilai lab — hanya memicu bila
+//     model jelas lebih tidak yakin daripada apa pun yang terukur di lab.
+//     Keterbatasan yang diketahui: garbled sedang (seperti sampel lab s07)
+//     TIDAK tertangkap ambang ini; ini jaring pengaman untuk ketidakpastian
+//     yang jelas, bukan obat untuk semua salah dengar.
+//
+// Hening valid (transkrip kosong) TETAP bukan pemicu — keputusan PR #52
+// dipertahankan. Bila Groq dipanggil untuk transkrip mencurigakan lalu
+// mengembalikan teks kosong, transkrip LOKAL yang dipakai (definisi
+// "terbaik": hasil Groq menang bila tidak kosong — model jauh lebih besar;
+// kosong kalah dari apa pun yang tidak kosong). Sekali percobaan Groq
+// saja, tanpa loop.
+export const STT_SUSPICIOUS_MIN_DURATION_SECONDS = 10
+export const STT_SUSPICIOUS_MIN_WORDS_PER_SECOND = 0.3
+export const STT_SUSPICIOUS_MIN_MEAN_TOKEN_PROBABILITY = 0.7
+
+/**
+ * Varian salah-dengar nama "Chlona" yang terbukti dari diagnosis/lab
+ * 2026-12-08 (WER lab + 3 VN live Vallen): "kelona" selalu, "clona"
+ * (mode auto-detect), "kolona" (varian fonetis). Daftar kecil dan sengaja
+ * TIDAK diperluas ke kata lain — hanya nama ini yang dinormalisasi, supaya
+ * tidak ada kata user lain yang ikut berubah.
+ */
+export const CHLONA_MISHEARD_VARIANTS = ['kelona', 'clona', 'kolona'] as const
+
+/**
+ * Normalisasi pasca-transkrip: varian salah-dengar di atas → "Chlona"
+ * (case-insensitive, batas kata — "kelonanya" tidak ikut berubah).
+ * Diterapkan pada transkrip AKHIR apa pun sumbernya (lokal maupun Groq)
+ * sebelum diteruskan ke AI.
+ */
+export function normalizeChlonaName(text: string): string {
+  return text.replace(/\b(kelona|clona|kolona)\b/gi, 'Chlona')
+}
+
+/**
+ * Apakah transkrip lokal "mencurigakan" (R2) — pemicu fallback Groq
+ * selain kegagalan total whisper. Hening valid (kosong) BUKAN mencurigakan.
+ *
+ * - `durationSeconds`: durasi VN; kriteria (a) hanya jalan bila durasi
+ *   diketahui dan >= `STT_SUSPICIOUS_MIN_DURATION_SECONDS`.
+ * - `meanTokenProbability`: rata-rata `p` token whisper (dari JSON
+ *   `--output-json-full`); kriteria (b) hanya jalan bila nilainya ada.
+ */
+export function isSuspiciousTranscript(
+  transcript: string,
+  durationSeconds?: number,
+  meanTokenProbability?: number | null,
+): boolean {
+  const trimmed = transcript.trim()
+  if (trimmed.length === 0) return false // Hening valid — bukan mencurigakan.
+  const wordCount = trimmed.split(/\s+/).length
+  if (
+    durationSeconds !== undefined &&
+    durationSeconds >= STT_SUSPICIOUS_MIN_DURATION_SECONDS &&
+    wordCount / durationSeconds < STT_SUSPICIOUS_MIN_WORDS_PER_SECOND
+  ) {
+    return true
+  }
+  if (
+    meanTokenProbability !== undefined &&
+    meanTokenProbability !== null &&
+    meanTokenProbability < STT_SUSPICIOUS_MIN_MEAN_TOKEN_PROBABILITY
+  ) {
+    return true
+  }
+  return false
+}
+
+/**
+ * Rata-rata probabilitas token dari file JSON `--output-json-full`
+ * whisper.cpp 1.9.5-dev (bentuk terverifikasi di VPS 2026-12-08):
+ * `{ transcription: [{ text, tokens: [{ text, p, ... }] }] }`. Perhatikan:
+ * `--output-json` (tanpa -full) TIDAK menyertakan `tokens`, jadi kriteria
+ * confidence memakai `-ojf`. Token spesial (`[_EOT_]` dkk) dikeluarkan.
+ * Mengembalikan `null` bila struktur tidak ada / tidak ada token yang
+ * valid — pemanggil lalu hanya memakai kriteria (a), bukan gagal.
+ */
+export function meanTokenProbabilityFromWhisperJson(data: unknown): number | null {
+  const transcription = (data as { transcription?: unknown } | null)?.transcription
+  if (!Array.isArray(transcription)) return null
+  let sum = 0
+  let count = 0
+  for (const segment of transcription) {
+    const tokens = (segment as { tokens?: unknown } | null)?.tokens
+    if (!Array.isArray(tokens)) continue
+    for (const token of tokens) {
+      const t = token as { text?: unknown; p?: unknown }
+      if (typeof t.p !== 'number' || !Number.isFinite(t.p)) continue
+      if (typeof t.text === 'string' && t.text.startsWith('[') && t.text.endsWith(']')) continue
+      sum += t.p
+      count += 1
+    }
+  }
+  if (count === 0) return null
+  return sum / count
+}
 
 /**
  * Kill-switch fallback Groq (`GROQ_STT_FALLBACK_ENABLED`, default true).
@@ -237,6 +357,13 @@ function runCommand(command: string, args: readonly string[], timeoutMs: number,
 export interface TranscribeOptions {
   readonly ffmpegTimeoutMs?: number
   readonly whisperTimeoutMs?: number
+  /**
+   * Durasi VN (detik) dari deskriptor pesan — dipakai R2 untuk kriteria
+   * "transkrip mencurigakan" (a). Opsional; bila tidak diisi, kriteria
+   * itu dilewati. Produksi: `ai.ts` meneruskan
+   * `message.media?.durationSeconds`.
+   */
+  readonly durationSeconds?: number
   /** Override kunci Groq untuk tes; produksi memakai `process.env.GROQ_API_KEY`. */
   readonly groqApiKey?: string
   /** Override kill-switch untuk tes; produksi memakai `GROQ_STT_FALLBACK_ENABLED`. */
@@ -261,7 +388,8 @@ export interface TranscribeOptions {
  * Dikirim: buffer audio OGG/Opus asli (Groq menerima OGG; tidak perlu
  * re-encode — file WAV hanya untuk whisper.cpp lokal). Privasi: audio
  * member keluar VPS HANYA di jalur ini, dan jalur ini hanya dicapai bila
- * whisper lokal sudah gagal (keputusan Vallen 2026-12-08 ~13:10 WIB).
+ * whisper lokal sudah gagal (keputusan Vallen 2026-12-08 ~13:10 WIB) atau
+ * transkrip lokalnya mencurigakan (revisi R2, disetujui ~13:49 WIB).
  * Transcript TIDAK PERNAH di-log; hanya status + HTTP status.
  */
 async function tryTranscribeViaGroq(
@@ -322,6 +450,11 @@ export async function transcribeAudioBuffer(buffer: Buffer, options: TranscribeO
   const id = randomUUID()
   const inPath = join(tmpdir(), `stt-${id}.ogg`)
   const wavPath = join(tmpdir(), `stt-${id}.wav`)
+  // `-of` whisper-cli menerima path TANPA ekstensi lalu menambahkan
+  // `.json` sendiri — file ini dibaca untuk kriteria confidence R2 (b)
+  // lalu dihapus di `finally` (penyapu /tmp hanya mengenal .ogg/.wav).
+  const jsonBasePath = join(tmpdir(), `stt-${id}`)
+  const jsonPath = `${jsonBasePath}.json`
   const ffmpegTimeoutMs = options.ffmpegTimeoutMs ?? STT_FFMPEG_TIMEOUT_MS
   const whisperTimeoutMs = options.whisperTimeoutMs ?? STT_WHISPER_TIMEOUT_MS
 
@@ -340,15 +473,54 @@ export async function transcribeAudioBuffer(buffer: Buffer, options: TranscribeO
     // timeout, exit non-zero). Kegagalan ffmpeg TIDAK di-fallback
     // (audio tak bisa di-decode lokal — dan transkrip kosong yang valid
     // alias hening juga BUKAN kegagalan, jadi tidak memicu fallback).
+    // Revisi R2: transkrip yang "sukses" tapi mencurigakan (terlalu
+    // sedikit kata untuk durasinya, atau rata-rata probabilitas token
+    // rendah) JUGA memicu satu percobaan Groq — lihat
+    // `isSuspiciousTranscript`. `--output-json-full` menulis file JSON
+    // berisi `p` per token; stdout tetap teks biasa seperti sebelumnya.
     let transcript: string
     try {
       const { stdout } = await runCommand(
         'whisper-cli',
-        ['-m', STT_WHISPER_MODEL_PATH, '-t', String(STT_WHISPER_THREADS), '-f', wavPath, '--no-timestamps', '-l', 'id'],
+        ['-m', STT_WHISPER_MODEL_PATH, '-t', String(STT_WHISPER_THREADS), '-f', wavPath, '--no-timestamps', '-l', 'id', '--output-json-full', '-of', jsonBasePath],
         whisperTimeoutMs,
         'whisper',
       )
       transcript = stdout.trim()
+      if (transcript.length > 0) {
+        let meanTokenProbability: number | null = null
+        try {
+          meanTokenProbability = meanTokenProbabilityFromWhisperJson(
+            JSON.parse(readFileSync(jsonPath, 'utf8')) as unknown,
+          )
+        } catch {
+          // File JSON tidak ada / rusak — kriteria confidence (b) dilewati;
+          // kriteria (a) tetap jalan. Transkripsi tidak gagal karenanya.
+          meanTokenProbability = null
+        }
+        if (isSuspiciousTranscript(transcript, options.durationSeconds, meanTokenProbability)) {
+          let groqTranscript: string | null = null
+          try {
+            groqTranscript = await tryTranscribeViaGroq(buffer, options)
+          } catch (groqErr) {
+            // Groq gagal di jalur ini: transkrip LOKAL tetap dipakai —
+            // meski mencurigakan, ia lebih baik daripada tidak ada.
+            // (Beda dengan jalur kegagalan total di bawah, yang melempar
+            // ulang kegagalan lokal bila Groq gagal.)
+            console.warn(
+              '[stt] Groq fallback failed for suspicious transcript, keeping local transcript:',
+              groqErr instanceof Error ? groqErr.message : 'UnknownError',
+            )
+          }
+          if (groqTranscript !== null && groqTranscript.length > 0) {
+            console.info('[stt] Groq fallback succeeded for suspicious local transcript')
+            transcript = groqTranscript
+          }
+          // groqTranscript null (dilewati: kill-switch mati / key tidak
+          // ada) atau '' (Groq mendengar hening) → transkrip lokal
+          // dipertahankan — definisi "terbaik" R2.
+        }
+      }
     } catch (localErr) {
       let groqTranscript: string | null
       try {
@@ -369,13 +541,18 @@ export async function transcribeAudioBuffer(buffer: Buffer, options: TranscribeO
       console.info('[stt] Groq fallback succeeded after local whisper failure')
       transcript = groqTranscript
     }
-    return transcript
+    // R2: normalisasi nama bot pada transkrip AKHIR apa pun sumbernya
+    // (lokal maupun Groq) sebelum diteruskan ke AI.
+    return normalizeChlonaName(transcript)
   } finally {
     try {
       unlinkSync(inPath)
     } catch {}
     try {
       unlinkSync(wavPath)
+    } catch {}
+    try {
+      unlinkSync(jsonPath)
     } catch {}
   }
 }
