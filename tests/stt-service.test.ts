@@ -24,6 +24,12 @@
  *    dicoba sekali; Groq kosong/gagal → transkrip lokal dipertahankan;
  *    normalisasi `kelona`/`clona`/`kolona` → `Chlona` pada transkrip akhir
  *    apa pun sumbernya.
+ * 8. STT via Google Colab (engine utama, mock-based, tanpa Colab live):
+ *    URL di-set + Colab sukses → transkrip dipakai, whisper lokal TIDAK
+ *    dipanggil; Colab gagal (timeout/HTTP/respons tak valid) → whisper
+ *    lokal dipanggil; URL tidak di-set / kill-switch mati → jalur lama;
+ *    transkrip Colab mencurigakan → Groq (seperti R2); normalisasi
+ *    diterapkan pada hasil Colab.
  */
 import assert from 'node:assert/strict'
 import { existsSync, mkdtempSync, rmSync, utimesSync, writeFileSync, readdirSync } from 'node:fs'
@@ -33,11 +39,14 @@ import { EventEmitter } from 'node:events'
 import { describe, test, vi, beforeEach } from 'vitest'
 import {
   checkSttPreconditions,
+  colabSttUrl,
+  isColabSttEnabled,
   isGroqSttFallbackEnabled,
   isSttSlotHeld,
   isSuspiciousTranscript,
   meanTokenProbabilityFromWhisperJson,
   normalizeChlonaName,
+  STT_COLAB_TIMEOUT_MS,
   STT_GROQ_API_URL,
   STT_GROQ_MODEL,
   STT_GROQ_TIMEOUT_MS,
@@ -788,5 +797,319 @@ describe('R2: transkrip mencurigakan → fallback Groq, normalisasi kelona → C
     })
     assert.equal(transcript, '')
     assert.equal(calls.length, 0)
+  })
+})
+
+describe('Colab STT primary (transcribeAudioBuffer, fetch di-injeksi — tanpa Colab live)', () => {
+  const COLAB_URL = 'https://abc123.ngrok-free.app'
+
+  interface CapturedCall {
+    url: string
+    init: RequestInit
+  }
+
+  function colabOkResponse(text: string): Response {
+    return {
+      ok: true,
+      status: 200,
+      json: async () => ({ text }),
+    } as Response
+  }
+
+  function colabErrorResponse(status: number): Response {
+    return {
+      ok: false,
+      status,
+      json: async () => ({ error: { message: 'boom' } }),
+    } as Response
+  }
+
+  function groqOkResponse(text: string): Response {
+    return {
+      ok: true,
+      status: 200,
+      json: async () => ({ text }),
+    } as Response
+  }
+
+  /** Mock fetch yang merutekan berdasarkan URL: Colab vs Groq. */
+  function makeRoutingFetchMock(
+    calls: CapturedCall[],
+    colabBehavior: (call: CapturedCall) => Promise<Response>,
+    groqBehavior: (call: CapturedCall) => Promise<Response>,
+  ): typeof fetch {
+    return (async (url: unknown, init?: RequestInit) => {
+      const call: CapturedCall = { url: String(url), init: init ?? {} }
+      calls.push(call)
+      if (call.url.startsWith(COLAB_URL)) return colabBehavior(call)
+      return groqBehavior(call)
+    }) as typeof fetch
+  }
+
+  function spawnLocalOk(stdoutText: string): void {
+    spawnMock.mockImplementation((command: string) => {
+      const child = makeFakeChild()
+      if (command === 'ffmpeg') {
+        setTimeout(() => child.emit('close', 0), 0)
+      } else {
+        setTimeout(() => {
+          child.stdout.emit('data', Buffer.from(stdoutText))
+          child.emit('close', 0)
+        }, 0)
+      }
+      return child as never
+    })
+  }
+
+  function assertColabRequestShape(calls: CapturedCall[]): void {
+    assert.equal(calls.length, 1)
+    assert.equal(calls[0].url, `${COLAB_URL}/transcribe`)
+    assert.equal(calls[0].init.method, 'POST')
+    // Notebook tanpa auth — tidak ada header Authorization.
+    assert.equal(calls[0].init.headers, undefined)
+    assert.ok(calls[0].init.signal instanceof AbortSignal)
+    const body = calls[0].init.body as FormData
+    const file = body.get('file')
+    assert.ok(file instanceof Blob)
+    assert.equal((file as File).name, 'audio.ogg')
+  }
+
+  test('colabSttUrl / isColabSttEnabled: unset → undefined/true; "false" → false; trailing slash dibuang', () => {
+    const savedUrl = process.env.COLAB_STT_URL
+    const savedEnabled = process.env.COLAB_STT_ENABLED
+    try {
+      delete process.env.COLAB_STT_URL
+      delete process.env.COLAB_STT_ENABLED
+      assert.equal(colabSttUrl(), undefined)
+      assert.equal(isColabSttEnabled(), true)
+      process.env.COLAB_STT_URL = 'https://abc123.ngrok-free.app///'
+      assert.equal(colabSttUrl(), 'https://abc123.ngrok-free.app')
+      process.env.COLAB_STT_ENABLED = 'false'
+      assert.equal(isColabSttEnabled(), false)
+      process.env.COLAB_STT_ENABLED = 'true'
+      assert.equal(isColabSttEnabled(), true)
+      assert.equal(STT_COLAB_TIMEOUT_MS, 60_000)
+    } finally {
+      if (savedUrl === undefined) delete process.env.COLAB_STT_URL
+      else process.env.COLAB_STT_URL = savedUrl
+      if (savedEnabled === undefined) delete process.env.COLAB_STT_ENABLED
+      else process.env.COLAB_STT_ENABLED = savedEnabled
+    }
+  })
+
+  test('Colab sukses → transkrip dipakai, whisper lokal TIDAK dipanggil (spawn 0×)', async () => {
+    const calls: CapturedCall[] = []
+    const fetchFn = makeRoutingFetchMock(
+      calls,
+      async () => colabOkResponse(' halo dari colab \n'),
+      async () => groqOkResponse('tidak boleh dipakai'),
+    )
+    const transcript = await transcribeAudioBuffer(Buffer.from('fake-opus-bytes'), {
+      colabUrl: COLAB_URL,
+      groqApiKey: 'test-key',
+      fetchFn,
+    })
+    assert.equal(transcript, 'halo dari colab')
+    assert.equal(spawnMock.mock.calls.length, 0)
+    assertColabRequestShape(calls)
+    // Audio yang dikirim ke Colab adalah buffer asli (OGG/Opus member).
+    const sentFile = (calls[0].init.body as FormData).get('file') as File
+    assert.deepEqual(Buffer.from(await sentFile.arrayBuffer()), Buffer.from('fake-opus-bytes'))
+  })
+
+  test('Colab sukses + "halo kelona" → ternormalisasi jadi "halo Chlona", lokal tidak dipanggil', async () => {
+    const calls: CapturedCall[] = []
+    const fetchFn = makeRoutingFetchMock(
+      calls,
+      async () => colabOkResponse('halo kelona selamat pagi apa kabar'),
+      async () => groqOkResponse('tidak boleh dipakai'),
+    )
+    const transcript = await transcribeAudioBuffer(Buffer.from('fake-opus-bytes'), {
+      colabUrl: COLAB_URL,
+      durationSeconds: 5,
+      groqApiKey: 'test-key',
+      fetchFn,
+    })
+    assert.equal(transcript, 'halo Chlona selamat pagi apa kabar')
+    assert.equal(spawnMock.mock.calls.length, 0)
+    assert.equal(calls.length, 1)
+  })
+
+  test('Colab gagal (HTTP 500) → whisper lokal dipanggil, transkripnya dipakai', async () => {
+    spawnLocalOk('halo dunia dari lokal')
+    const calls: CapturedCall[] = []
+    const fetchFn = makeRoutingFetchMock(
+      calls,
+      async () => colabErrorResponse(500),
+      async () => groqOkResponse('tidak boleh dipakai'),
+    )
+    const transcript = await transcribeAudioBuffer(Buffer.from('fake-opus-bytes'), {
+      colabUrl: COLAB_URL,
+      groqApiKey: 'test-key',
+      fetchFn,
+    })
+    assert.equal(transcript, 'halo dunia dari lokal')
+    assert.equal(spawnMock.mock.calls.length, 2)
+    assert.equal(calls.filter((c) => c.url.startsWith(COLAB_URL)).length, 1)
+    assert.equal(calls.filter((c) => c.url === STT_GROQ_API_URL).length, 0)
+  })
+
+  test('Colab gagal (network throw) → whisper lokal dipanggil', async () => {
+    spawnLocalOk('halo dunia dari lokal')
+    const calls: CapturedCall[] = []
+    const fetchFn = makeRoutingFetchMock(
+      calls,
+      async () => {
+        throw new Error('fetch failed')
+      },
+      async () => groqOkResponse('tidak boleh dipakai'),
+    )
+    const transcript = await transcribeAudioBuffer(Buffer.from('fake-opus-bytes'), {
+      colabUrl: COLAB_URL,
+      groqApiKey: 'test-key',
+      fetchFn,
+    })
+    assert.equal(transcript, 'halo dunia dari lokal')
+    assert.equal(spawnMock.mock.calls.length, 2)
+  })
+
+  test('Colab menggantung → timeout sendiri menyelamatkan, whisper lokal dipanggil', async () => {
+    spawnLocalOk('halo dunia dari lokal')
+    const calls: CapturedCall[] = []
+    const fetchFn = makeRoutingFetchMock(
+      calls,
+      async (call) => {
+        return new Promise<Response>((_resolve, reject) => {
+          call.init.signal?.addEventListener('abort', () => {
+            reject(new DOMException('The operation was aborted', 'AbortError'))
+          })
+        })
+      },
+      async () => groqOkResponse('tidak boleh dipakai'),
+    )
+    const transcript = await transcribeAudioBuffer(Buffer.from('fake-opus-bytes'), {
+      colabUrl: COLAB_URL,
+      colabTimeoutMs: 50,
+      groqApiKey: 'test-key',
+      fetchFn,
+    })
+    assert.equal(transcript, 'halo dunia dari lokal')
+    assert.equal(spawnMock.mock.calls.length, 2)
+  })
+
+  test('Colab respons tak valid (tanpa field text) → whisper lokal dipanggil', async () => {
+    spawnLocalOk('halo dunia dari lokal')
+    const calls: CapturedCall[] = []
+    const fetchFn = makeRoutingFetchMock(
+      calls,
+      async () => ({ ok: true, status: 200, json: async () => ({ nope: true }) }) as Response,
+      async () => groqOkResponse('tidak boleh dipakai'),
+    )
+    const transcript = await transcribeAudioBuffer(Buffer.from('fake-opus-bytes'), {
+      colabUrl: COLAB_URL,
+      groqApiKey: 'test-key',
+      fetchFn,
+    })
+    assert.equal(transcript, 'halo dunia dari lokal')
+    assert.equal(spawnMock.mock.calls.length, 2)
+  })
+
+  test('URL tidak di-set → Colab TIDAK dicoba (fetch 0×), jalur lokal dipakai', async () => {
+    const saved = process.env.COLAB_STT_URL
+    try {
+      delete process.env.COLAB_STT_URL
+      spawnLocalOk('halo dunia dari lokal')
+      const calls: CapturedCall[] = []
+      const fetchFn = makeRoutingFetchMock(
+        calls,
+        async () => colabOkResponse('tidak boleh dipakai'),
+        async () => groqOkResponse('tidak boleh dipakai'),
+      )
+      const transcript = await transcribeAudioBuffer(Buffer.from('fake-opus-bytes'), {
+        groqApiKey: 'test-key',
+        fetchFn,
+      })
+      assert.equal(transcript, 'halo dunia dari lokal')
+      assert.equal(calls.length, 0)
+      assert.equal(spawnMock.mock.calls.length, 2)
+    } finally {
+      if (saved === undefined) delete process.env.COLAB_STT_URL
+      else process.env.COLAB_STT_URL = saved
+    }
+  })
+
+  test('kill-switch mati → Colab TIDAK dicoba, jalur lokal dipakai', async () => {
+    spawnLocalOk('halo dunia dari lokal')
+    const calls: CapturedCall[] = []
+    const fetchFn = makeRoutingFetchMock(
+      calls,
+      async () => colabOkResponse('tidak boleh dipakai'),
+      async () => groqOkResponse('tidak boleh dipakai'),
+    )
+    const transcript = await transcribeAudioBuffer(Buffer.from('fake-opus-bytes'), {
+      colabUrl: COLAB_URL,
+      colabEnabled: false,
+      groqApiKey: 'test-key',
+      fetchFn,
+    })
+    assert.equal(transcript, 'halo dunia dari lokal')
+    assert.equal(calls.length, 0)
+    assert.equal(spawnMock.mock.calls.length, 2)
+  })
+
+  test('transkrip Colab mencurigakan (2 kata / 30 dtk) → Groq dipanggil, transkripnya dipakai', async () => {
+    const calls: CapturedCall[] = []
+    const fetchFn = makeRoutingFetchMock(
+      calls,
+      async () => colabOkResponse('satu dua'),
+      async () => groqOkResponse('hasil groq yang jelas sekali'),
+    )
+    const transcript = await transcribeAudioBuffer(Buffer.from('fake-opus-bytes'), {
+      colabUrl: COLAB_URL,
+      durationSeconds: 30,
+      groqApiKey: 'test-key',
+      fetchFn,
+    })
+    assert.equal(transcript, 'hasil groq yang jelas sekali')
+    assert.equal(calls.filter((c) => c.url.startsWith(COLAB_URL)).length, 1)
+    assert.equal(calls.filter((c) => c.url === STT_GROQ_API_URL).length, 1)
+    assert.equal(spawnMock.mock.calls.length, 0)
+  })
+
+  test('transkrip Colab mencurigakan + Groq gagal → transkrip Colab dipertahankan, lokal tidak dipanggil', async () => {
+    const calls: CapturedCall[] = []
+    const fetchFn = makeRoutingFetchMock(
+      calls,
+      async () => colabOkResponse('satu dua'),
+      async () => {
+        throw new Error('fetch failed')
+      },
+    )
+    const transcript = await transcribeAudioBuffer(Buffer.from('fake-opus-bytes'), {
+      colabUrl: COLAB_URL,
+      durationSeconds: 30,
+      groqApiKey: 'test-key',
+      fetchFn,
+    })
+    assert.equal(transcript, 'satu dua')
+    assert.equal(spawnMock.mock.calls.length, 0)
+  })
+
+  test('Colab hening (teks kosong) → kosong dikembalikan, lokal + Groq TIDAK dipanggil', async () => {
+    const calls: CapturedCall[] = []
+    const fetchFn = makeRoutingFetchMock(
+      calls,
+      async () => colabOkResponse('   '),
+      async () => groqOkResponse('tidak boleh dipakai'),
+    )
+    const transcript = await transcribeAudioBuffer(Buffer.from('fake-opus-bytes'), {
+      colabUrl: COLAB_URL,
+      durationSeconds: 30,
+      groqApiKey: 'test-key',
+      fetchFn,
+    })
+    assert.equal(transcript, '')
+    assert.equal(calls.length, 1)
+    assert.equal(spawnMock.mock.calls.length, 0)
   })
 })
