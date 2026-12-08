@@ -1,60 +1,251 @@
 /**
  * Image Upscaler Service for Allybot
- * Integrates directly with PicWish Cloud API using native Node.js crypto and fetch.
- * Includes in-memory SHA-256 caching (TTL 1 hour) and input/output bounds.
+ *
+ * Engine UTAMA: Google Colab Real-ESRGAN (`animevideov3`) — TANPA fallback
+ * PicWish (keputusan Vallen 2026-12-08 ~22:46 WIB, D1: konsistensi hasil).
+ * Colab gagal → error jujur. Kode PicWish lama dihapus dari rantai ini
+ * (riwayat git menyimpan kode lama bila kelak dibutuhkan).
+ *
+ * Termasuk cache SHA-256 sadar-engine (TTL 1 jam) dan batas input/output.
+ * Input di-downscale ke sisi terpanjang 1024 px sebelum dikirim (teruji
+ * live 2026-12-08: 1024 px ~45 dtk; 2048 px hampir pasti menabrak batas
+ * mati ~270 dtk). Gambar member dikirim ke Colab (akun Google Vallen) —
+ * disetujui Vallen 2026-12-08 ~22:46 WIB (D2: hanya ke Colab).
+ * URL Colab TIDAK PERNAH di-log (pola yang sama dengan STT).
  */
 
 import crypto from 'node:crypto'
+import sharp from 'sharp'
 
 export interface UpscaleResult {
   readonly buffer: Buffer
   readonly latencyMs: number
   readonly fromCache: boolean
+  /** Model Colab yang dipakai, mis. 'animevideov3'. */
+  readonly model: string
+  /** Dimensi output, mis. '2048x2048' — dipakai nama file dokumen. */
+  readonly outputPx: string
 }
 
-const PICWISH_BASE_URL = 'https://gw.aoscdn.com/app/picwish'
-const PICWISH_API_VERSION = 'v2'
-const PICWISH_PRODUCT_ID = 482
-const PICWISH_LANGUAGE = 'en'
+export interface UpscaleOptions {
+  /** Override URL Colab untuk tes; produksi memakai `process.env.COLAB_UPSCALE_URL`. */
+  readonly colabUrl?: string
+  /** Override kill-switch untuk tes; produksi memakai `COLAB_UPSCALE_ENABLED`. */
+  readonly colabEnabled?: boolean
+  /** Override model untuk tes; produksi memakai `UPSCALE_MODEL`. */
+  readonly model?: string
+  readonly colabTimeoutMs?: number
+  /** Injeksi fetch untuk tes (mock-based, tanpa panggil Colab live). */
+  readonly fetchFn?: typeof fetch
+}
+
+/**
+ * Timeout satu request Colab 180 dtk: kasus 1024 px ~45 dtk live + load
+ * bobot pertama + margin — masih jauh di bawah deadline turn G8 (300 dtk)
+ * sehingga masih ada ruang untuk unduh + kirim.
+ */
+export const UPSCALE_COLAB_TIMEOUT_MS = 180_000
+/** Sisi terpanjang input yang dikirim ke Colab (lebih besar di-downscale). */
+export const UPSCALE_MAX_SIDE_PX = 1024
+/** Model Colab default (lisensi BSD-3-Clause, resmi Real-ESRGAN). */
+export const UPSCALE_DEFAULT_MODEL = 'animevideov3'
 
 const MAX_INPUT_BYTES = 10 * 1024 * 1024 // 10 MB
 const MAX_OUTPUT_BYTES = 20 * 1024 * 1024 // 20 MB
 
 const UPSCALE_CACHE_TTL_MS = 3600_000 // 1 hour
 const UPSCALE_CACHE_MAX = 200
-const _upscaleCache = new Map<string, { ts: number; data: Buffer }>()
+const _upscaleCache = new Map<string, { ts: number; data: Buffer; outputPx: string }>()
 
 function sha256(buf: Buffer): string {
   return crypto.createHash('sha256').update(buf).digest('hex')
 }
 
-function getCachedUpscale(hash: string): Buffer | null {
-  const entry = _upscaleCache.get(hash)
+function getCachedUpscale(key: string): { data: Buffer; outputPx: string } | null {
+  const entry = _upscaleCache.get(key)
   if (!entry) return null
   if (Date.now() - entry.ts > UPSCALE_CACHE_TTL_MS) {
-    _upscaleCache.delete(hash)
+    _upscaleCache.delete(key)
     return null
   }
-  return entry.data
+  return { data: entry.data, outputPx: entry.outputPx }
 }
 
-function putCachedUpscale(hash: string, data: Buffer): void {
+function putCachedUpscale(key: string, data: Buffer, outputPx: string): void {
   if (_upscaleCache.size >= UPSCALE_CACHE_MAX) {
     const oldestKey = _upscaleCache.keys().next().value
     if (oldestKey) _upscaleCache.delete(oldestKey)
   }
-  _upscaleCache.set(hash, { ts: Date.now(), data })
+  _upscaleCache.set(key, { ts: Date.now(), data, outputPx })
 }
 
-function generatePicWishToken(): string {
-  const randNum = Math.floor(10_000_000 + Math.random() * 90_000_000)
-  const uuid = crypto.randomUUID().replace(/-/g, '')
-  return `${PICWISH_API_VERSION},${randNum},${PICWISH_PRODUCT_ID},${uuid}`
+/**
+ * URL server upscale Colab dari env (`COLAB_UPSCALE_URL`) — tanpa URL,
+ * Colab tidak pernah dicoba dan `upscaleImage` melempar error jujur.
+ * Trailing slash dibuang supaya `${url}/upscale` selalu benar.
+ * Mengembalikan `undefined` bila unset/kosong.
+ */
+export function colabUpscaleUrl(env: NodeJS.ProcessEnv = process.env): string | undefined {
+  const url = env.COLAB_UPSCALE_URL?.trim()
+  return url ? url.replace(/\/+$/, '') : undefined
+}
+
+/**
+ * Kill-switch Colab (`COLAB_UPSCALE_ENABLED`, default true). `false` =
+ * jangan pernah panggil Colab; `upscaleImage` melempar error jujur.
+ */
+export function isColabUpscaleEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
+  return env.COLAB_UPSCALE_ENABLED !== 'false'
+}
+
+/** Model Colab yang dipakai (`UPSCALE_MODEL`, default `animevideov3`). */
+export function upscaleModel(env: NodeJS.ProcessEnv = process.env): string {
+  return env.UPSCALE_MODEL?.trim() || UPSCALE_DEFAULT_MODEL
+}
+
+// Semaphore upscale 1 slot global, pola G2 (cermin tryAcquireSttSlot):
+// coba-ambil, gagal → null. BUKAN antrean — antrean menumpuk beban di
+// single instance. Pemanggil memegang slot selama request Colab, lalu
+// memanggil pelepasnya.
+let upscaleSlotHeld = false
+
+export function tryAcquireUpscaleSlot(): (() => void) | null {
+  if (upscaleSlotHeld) return null
+  upscaleSlotHeld = true
+  let released = false
+  return () => {
+    if (released) return
+    released = true
+    upscaleSlotHeld = false
+  }
+}
+
+export function isUpscaleSlotHeld(): boolean {
+  return upscaleSlotHeld
+}
+
+/**
+ * Observabilitas HD (cermin `logSttAttempt` PR #54): satu baris log per
+ * upaya Colab — engine, hasil, durasi, dimensi input/output, alasan.
+ * TIDAK PERNAH me-log isi gambar atau URL Colab. Gagal → `console.warn`,
+ * sisanya `console.info` (pola `[stt]` yang sudah ada).
+ */
+export interface HdAttemptLog {
+  readonly engine: 'colab'
+  readonly outcome: 'success' | 'failed' | 'skipped'
+  readonly latencyMs: number
+  readonly inputPx?: string
+  readonly outputPx?: string
+  readonly reason?: string
+  readonly error?: string
+}
+
+function logHdAttempt(entry: HdAttemptLog): void {
+  const parts = [`engine=${entry.engine}`, `outcome=${entry.outcome}`, `latencyMs=${entry.latencyMs}`]
+  if (entry.inputPx) parts.push(`inputPx=${entry.inputPx}`)
+  if (entry.outputPx) parts.push(`outputPx=${entry.outputPx}`)
+  if (entry.reason) parts.push(`reason=${entry.reason}`)
+  if (entry.error) parts.push(`error=${entry.error.replace(/[\r\n]+/g, ' ').slice(0, 300)}`)
+  const line = `[hd] attempt ${parts.join(' ')}`
+  if (entry.outcome === 'failed') console.warn(line)
+  else console.info(line)
+}
+
+/** Dimensi gambar dari metadata (tanpa decode penuh). */
+export async function getImageDimensions(buffer: Buffer): Promise<{ width: number; height: number }> {
+  const meta = await sharp(buffer, { page: 0 }).metadata().catch(() => {
+    throw new Error('Gambar tidak bisa dibaca.')
+  })
+  if (!meta.width || !meta.height) {
+    throw new Error('Gambar tidak bisa dibaca.')
+  }
+  return { width: meta.width, height: meta.height }
+}
+
+/** Dimensi output dari metadata buffer hasil (fallback bila header tak ada). */
+async function outputPxOf(buffer: Buffer): Promise<string> {
+  try {
+    const dims = await getImageDimensions(buffer)
+    return `${dims.width}x${dims.height}`
+  } catch {
+    return '?'
+  }
+}
+
+/**
+ * Downscale ke sisi terpanjang `maxSide` (fit inside, tanpa pembesaran).
+ * Input yang sudah ≤ `maxSide` dikembalikan apa adanya (tanpa re-encode).
+ * Output selalu PNG — Colab menerima format apa pun dan hasil akhirnya
+ * memang PNG; stiker WebP (termasuk animasi, diambil frame pertama) pun
+ * tertangani.
+ */
+async function downscaleToMaxSide(buffer: Buffer, maxSide: number): Promise<Buffer> {
+  const dims = await getImageDimensions(buffer)
+  if (Math.max(dims.width, dims.height) <= maxSide) return buffer
+  return sharp(buffer, { page: 0 })
+    .resize(maxSide, maxSide, { fit: 'inside', withoutEnlargement: true })
+    .png()
+    .toBuffer()
+}
+
+/**
+ * Satu percobaan upscale via Colab (`POST {url}/upscale`, multipart `file`
+ * + form `model`). Tanpa auth header — notebook tidak memakai autentikasi;
+ * URL ngrok yang tak bisa ditebak adalah satu-satunya perlindungan
+ * endpoint. Throw bila Colab dicoba tapi gagal (timeout, tidak terjangkau,
+ * HTTP non-2xx, respons bukan PNG) — pemanggil TIDAK jatuh ke PicWish
+ * (D1) dan meneruskan error jujur ke user.
+ */
+async function tryUpscaleViaColab(
+  imageBuffer: Buffer,
+  model: string,
+  url: string,
+  options: UpscaleOptions,
+): Promise<{ buffer: Buffer; outputPx: string }> {
+  const fetchFn = options.fetchFn ?? globalThis.fetch
+  const timeoutMs = options.colabTimeoutMs ?? UPSCALE_COLAB_TIMEOUT_MS
+  const form = new FormData()
+  form.append('file', new Blob([imageBuffer], { type: 'image/png' }), 'image.png')
+  form.append('model', model)
+  let res: Response
+  try {
+    res = await fetchFn(`${url}/upscale`, {
+      method: 'POST',
+      body: form,
+      signal: AbortSignal.timeout(timeoutMs),
+    })
+  } catch (err) {
+    // Termasuk AbortError saat timeout — respons telat diabaikan.
+    throw new Error(
+      `Server HD tidak bisa dijangkau (${err instanceof Error ? err.name : 'UnknownError'}). Coba lagi nanti ya~`,
+    )
+  }
+  if (!res.ok) {
+    if (res.status === 413) {
+      throw new Error('Gambar terlalu besar untuk server HD.')
+    }
+    throw new Error(`Server HD gagal memproses gambar (${res.status}). Coba lagi nanti ya~`)
+  }
+  const arrayBuffer = await res.arrayBuffer()
+  if (arrayBuffer.byteLength === 0) {
+    throw new Error('Server HD mengembalikan gambar kosong.')
+  }
+  if (arrayBuffer.byteLength > MAX_OUTPUT_BYTES) {
+    throw new Error('Ukuran hasil HD melebihi batas 20 MB.')
+  }
+  const resultBuffer = Buffer.from(arrayBuffer)
+  // Colab selalu mengembalikan PNG — respons 200 yang bukan PNG (mis.
+  // halaman peringatan ngrok) ditolak supaya tidak terkirim ke user.
+  if (resultBuffer.length < 8 || resultBuffer.subarray(0, 8).toString('hex') !== '89504e470d0a1a0a') {
+    throw new Error('Server HD mengembalikan data yang bukan gambar.')
+  }
+  const outputPx = res.headers.get('x-output-px')?.trim() || (await outputPxOf(resultBuffer))
+  return { buffer: resultBuffer, outputPx }
 }
 
 export async function upscaleImage(
   imageBuffer: Buffer,
-  options?: { mimeType?: string; timeoutMs?: number },
+  options: UpscaleOptions = {},
 ): Promise<UpscaleResult> {
   const t0 = Date.now()
 
@@ -65,180 +256,73 @@ export async function upscaleImage(
     throw new Error(`Gambar terlalu besar (maksimal ${MAX_INPUT_BYTES / (1024 * 1024)} MB).`)
   }
 
-  const hash = sha256(imageBuffer)
-  const cached = getCachedUpscale(hash)
+  const colabUrl = options.colabUrl ?? colabUpscaleUrl()
+  const colabEnabled = options.colabEnabled ?? isColabUpscaleEnabled()
+  const model = options.model ?? upscaleModel()
+  if (!colabEnabled || !colabUrl) {
+    logHdAttempt({
+      engine: 'colab',
+      outcome: 'skipped',
+      latencyMs: Date.now() - t0,
+      reason: !colabEnabled ? 'disabled' : 'no-url',
+    })
+    throw new Error('Server HD sedang tidak tersedia. Coba lagi nanti ya~')
+  }
+
+  // Cap input 1024 px (downscale bila perlu) — lihat komentar modul.
+  let input: Buffer
+  let inputPx: string
+  try {
+    const dims = await getImageDimensions(imageBuffer)
+    inputPx = `${dims.width}x${dims.height}`
+    input = await downscaleToMaxSide(imageBuffer, UPSCALE_MAX_SIDE_PX)
+  } catch (err) {
+    if (err instanceof Error && err.message === 'Gambar tidak bisa dibaca.') throw err
+    throw new Error('Gambar tidak bisa dibaca.')
+  }
+
+  // Cache sadar-engine: kunci membawa model supaya hasil satu engine
+  // tidak pernah tertukar dengan engine lain (pelajaran cache suara TTS).
+  const cacheKey = `colab-${model}:${sha256(input)}`
+  const cached = getCachedUpscale(cacheKey)
   if (cached) {
     return {
-      buffer: cached,
+      buffer: cached.data,
       latencyMs: Date.now() - t0,
       fromCache: true,
+      model,
+      outputPx: cached.outputPx,
     }
   }
 
-  const mimeType = options?.mimeType || 'image/png'
-  const token = generatePicWishToken()
-  const headers = {
-    'Authorization': `Bearer ${token}`,
-    'User-Agent':
-      'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36',
-    'Content-Type': 'application/json',
+  let result: { buffer: Buffer; outputPx: string }
+  try {
+    result = await tryUpscaleViaColab(input, model, colabUrl, options)
+  } catch (err) {
+    logHdAttempt({
+      engine: 'colab',
+      outcome: 'failed',
+      latencyMs: Date.now() - t0,
+      inputPx,
+      reason: 'colab-error',
+      error: err instanceof Error ? err.message : 'UnknownError',
+    })
+    throw err
   }
-
-  const filename = mimeType.includes('jpeg') || mimeType.includes('jpg') ? 'image.jpg' : 'image.png'
-
-  // 1. Authorize OSS upload
-  const ossRes = await fetch(
-    `${PICWISH_BASE_URL}/authorizations/oss?product_id=${PICWISH_PRODUCT_ID}&language=${PICWISH_LANGUAGE}`,
-    {
-      method: 'POST',
-      headers,
-      body: JSON.stringify({ filenames: [filename] }),
-      signal: AbortSignal.timeout(15_000),
-    },
-  )
-  if (!ossRes.ok) {
-    throw new Error(`Gagal otorisasi upload PicWish (${ossRes.status})`)
-  }
-  const ossJson = (await ossRes.json()) as any
-  const oss = ossJson?.data
-  if (!oss || !oss.credential) {
-    throw new Error('Respons otorisasi PicWish tidak valid.')
-  }
-
-  const cred = oss.credential
-  const accessKeyId = cred.access_key_id
-  const accessKeySecret = cred.access_key_secret
-  const securityToken = cred.security_token
-  const accelerate = oss.accelerate
-  const bucket = oss.bucket
-  const objectKey = Object.values(oss.objects)[0] as string
-  const dateStr = new Date().toUTCString()
-
-  const callbackPayload = Buffer.from(
-    JSON.stringify({
-      callbackUrl: oss.callback.url,
-      callbackBody: oss.callback.body,
-      callbackBodyType: oss.callback.type,
-    }),
-  ).toString('base64')
-
-  const ossHeaders: Record<string, string> = {
-    'content-type': mimeType,
-    'x-oss-callback': callbackPayload,
-    'x-oss-date': dateStr,
-    'x-oss-security-token': securityToken,
-  }
-
-  const canonicalOssHeaders = Object.keys(ossHeaders)
-    .filter((k) => k.startsWith('x-oss-'))
-    .sort()
-    .map((k) => `${k}:${ossHeaders[k]}`)
-    .join('\n')
-
-  const canonicalResource = `/${bucket}/${objectKey}`
-  const stringToSign = ['PUT', '', ossHeaders['content-type'], ossHeaders['x-oss-date'], canonicalOssHeaders, canonicalResource].join('\n')
-
-  const signature = crypto.createHmac('sha1', accessKeySecret).update(stringToSign, 'utf8').digest('base64')
-
-  const putHeaders = {
-    'Authorization': `OSS ${accessKeyId}:${signature}`,
-    'Content-Type': mimeType,
-    'X-Oss-Date': dateStr,
-    'X-Oss-Security-Token': securityToken,
-    'X-Oss-Callback': callbackPayload,
-  }
-
-  const putUrl = `https://${bucket}.${accelerate}/${objectKey}`
-  const putRes = await fetch(putUrl, {
-    method: 'PUT',
-    headers: putHeaders,
-    body: imageBuffer,
-    signal: AbortSignal.timeout(30_000),
+  logHdAttempt({
+    engine: 'colab',
+    outcome: 'success',
+    latencyMs: Date.now() - t0,
+    inputPx,
+    outputPx: result.outputPx,
   })
-
-  if (!putRes.ok) {
-    throw new Error(`Upload gambar ke PicWish gagal (${putRes.status})`)
-  }
-  const putJson = (await putRes.json()) as any
-  const resourceId = putJson?.data?.resource_id
-  if (!resourceId) {
-    throw new Error('Resource ID PicWish tidak ditemukan.')
-  }
-
-  // 2. Create enhance task (type 2 = face enhancement)
-  const taskRes = await fetch(
-    `${PICWISH_BASE_URL}/tasks/login/scale?product_id=${PICWISH_PRODUCT_ID}&language=${PICWISH_LANGUAGE}`,
-    {
-      method: 'POST',
-      headers,
-      body: JSON.stringify({
-        website: 'en',
-        source_resource_id: resourceId,
-        type: 2,
-      }),
-      signal: AbortSignal.timeout(15_000),
-    },
-  )
-  if (!taskRes.ok) {
-    throw new Error(`Pembuatan tugas HD PicWish gagal (${taskRes.status})`)
-  }
-  const taskJson = (await taskRes.json()) as any
-  const taskId = taskJson?.data?.task_id
-  if (!taskId) {
-    throw new Error('Task ID PicWish tidak ditemukan.')
-  }
-
-  // 3. Poll for completion (up to ~30 seconds)
-  let isDone = false
-  for (let i = 0; i < 30; i++) {
-    await new Promise((r) => setTimeout(r, 800))
-    const pollRes = await fetch(
-      `${PICWISH_BASE_URL}/tasks/login/scale/${taskId}?product_id=${PICWISH_PRODUCT_ID}&language=${PICWISH_LANGUAGE}`,
-      { headers, signal: AbortSignal.timeout(10_000) },
-    )
-    if (pollRes.ok) {
-      const pollJson = (await pollRes.json()) as any
-      if (pollJson?.data?.progress === 100 || pollJson?.data?.image) {
-        isDone = true
-        break
-      }
-    }
-  }
-
-  if (!isDone) {
-    throw new Error('Waktu proses HD habis (timeout). Coba lagi nanti ya~')
-  }
-
-  // 4. Get final image URL without watermark
-  const imgUrlRes = await fetch(
-    `${PICWISH_BASE_URL}/tasks/login/image-url/scale/${taskId}?product_id=${PICWISH_PRODUCT_ID}&language=${PICWISH_LANGUAGE}&pic_quality=free`,
-    { headers, signal: AbortSignal.timeout(15_000) },
-  )
-  if (!imgUrlRes.ok) {
-    throw new Error('Gagal mengambil link hasil HD dari PicWish.')
-  }
-  const imgUrlJson = (await imgUrlRes.json()) as any
-  const finalUrl = imgUrlJson?.data?.image
-  if (!finalUrl) {
-    throw new Error('Link hasil gambar HD tidak tersedia.')
-  }
-
-  // 5. Download final enhanced image buffer
-  const dlRes = await fetch(finalUrl, { signal: AbortSignal.timeout(20_000) })
-  if (!dlRes.ok) {
-    throw new Error('Gagal mengunduh gambar hasil HD.')
-  }
-  const arrayBuffer = await dlRes.arrayBuffer()
-  if (arrayBuffer.byteLength > MAX_OUTPUT_BYTES) {
-    throw new Error('Ukuran hasil HD melebihi batas 20 MB.')
-  }
-
-  const resultBuffer = Buffer.from(arrayBuffer)
-  putCachedUpscale(hash, resultBuffer)
+  putCachedUpscale(cacheKey, result.buffer, result.outputPx)
 
   return {
-    buffer: resultBuffer,
+    buffer: result.buffer,
     latencyMs: Date.now() - t0,
     fromCache: false,
+    model,
+    outputPx: result.outputPx,
   }
 }
