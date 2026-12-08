@@ -14,6 +14,14 @@ import { randomUUID } from 'node:crypto'
  * dan permintaan timeout download berbohong (30 dtk diminta, 20 dtk efektif).
  * Paket ini menutup semuanya tanpa mengubah engine, model, atau privasi
  * (audio tetap di VPS; TIDAK ada fallback API — itu butuh keputusan Vallen).
+ *
+ * Fallback Groq (PR feat/stt-groq-fallback, 2026-12-08): disetujui Vallen
+ * 2026-12-08 ~13:10 WIB — audio member BOLEH keluar VPS ke Groq, HANYA bila
+ * whisper lokal gagal. Fallback ini hidup DI DALAM alur berpagar: cap durasi,
+ * gate G1, dan semaphore 1 slot tetap ditegakkan pemanggil SEBELUM
+ * `transcribeAudioBuffer` dipanggil, dan slot dipegang selama percobaan
+ * Groq juga. Transkrip kosong yang valid (hening) BUKAN kegagalan — tidak
+ * memicu fallback.
  */
 
 // (1) Cap durasi 60 detik — VN tipikal < 30 dtk; 60 dtk ≈ 17–33 dtk transkrip
@@ -32,6 +40,29 @@ export const STT_WHISPER_TIMEOUT_MS = 120_000
 export const STT_TEMP_FILE_MAX_AGE_MS = 3_600_000
 
 export const STT_WHISPER_MODEL_PATH = '/opt/tools/whisper.cpp/models/ggml-base.bin'
+
+// Fallback Groq — HANYA bila whisper lokal gagal (spawn error, timeout
+// 120 dtk, exit non-zero). Model `whisper-large-v3-turbo`, $0,04/jam audio
+// (docs Groq, diverifikasi 2026-12-08; tagihan minimum 10 dtk/request, jadi
+// satu VN pendek ≈ $0,00011). Endpoint kompatibel OpenAI; tanpa dependency
+// baru (fetch + FormData global Node 22).
+export const STT_GROQ_MODEL = 'whisper-large-v3-turbo'
+export const STT_GROQ_API_URL = 'https://api.groq.com/openai/v1/audio/transcriptions'
+// Timeout panggilan Groq 60 dtk: Groq ~216× realtime (docs) → VN 60 dtk
+// ≈ < 1 dtk; 60 dtk longgar, dan tetap muat di sisa deadline turn G8
+// (300 dtk) meski lokal sudah menghabiskan timeout whisper 120 dtk.
+// Respons yang datang setelah timeout dibatalkan/diabaikan (AbortSignal).
+export const STT_GROQ_TIMEOUT_MS = 60_000
+
+/**
+ * Kill-switch fallback Groq (`GROQ_STT_FALLBACK_ENABLED`, default true).
+ * `false` = jangan pernah panggil Groq; kegagalan lokal dikembalikan apa
+ * adanya. Nilai lain selain string 'false' (termasuk unset) = aktif.
+ * Kunci API dibaca dari env SAJA (`GROQ_API_KEY`) — tidak pernah hardcode.
+ */
+export function isGroqSttFallbackEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
+  return env.GROQ_STT_FALLBACK_ENABLED !== 'false'
+}
 
 export class SttTooLongError extends Error {
   readonly durationSeconds?: number
@@ -206,6 +237,79 @@ function runCommand(command: string, args: readonly string[], timeoutMs: number,
 export interface TranscribeOptions {
   readonly ffmpegTimeoutMs?: number
   readonly whisperTimeoutMs?: number
+  /** Override kunci Groq untuk tes; produksi memakai `process.env.GROQ_API_KEY`. */
+  readonly groqApiKey?: string
+  /** Override kill-switch untuk tes; produksi memakai `GROQ_STT_FALLBACK_ENABLED`. */
+  readonly groqFallbackEnabled?: boolean
+  readonly groqTimeoutMs?: number
+  /** Injeksi fetch untuk tes (mock-based, tanpa panggil Groq live). */
+  readonly fetchFn?: typeof fetch
+}
+
+/**
+ * Satu percobaan transkripsi via Groq (`whisper-large-v3-turbo`).
+ *
+ * Mengembalikan:
+ * - `string` — transkrip Groq (sudah di-trim; bisa kosong bila Groq
+ *   mengembalikan teks kosong, itu tetap hasil valid, bukan pemicu ulang).
+ * - `null` — fallback dilewati: kill-switch mati, atau `GROQ_API_KEY` tidak
+ *   ada (satu baris log; pemanggil mengembalikan kegagalan lokal apa adanya).
+ * - throw — Groq dicoba tapi gagal (timeout, HTTP non-2xx, JSON tak valid,
+ *   tanpa field `text`); pemanggil mencatat satu baris lalu mengembalikan
+ *   kegagalan LOKAL (bukan error Groq), supaya pesan gagal ke user tak berubah.
+ *
+ * Dikirim: buffer audio OGG/Opus asli (Groq menerima OGG; tidak perlu
+ * re-encode — file WAV hanya untuk whisper.cpp lokal). Privasi: audio
+ * member keluar VPS HANYA di jalur ini, dan jalur ini hanya dicapai bila
+ * whisper lokal sudah gagal (keputusan Vallen 2026-12-08 ~13:10 WIB).
+ * Transcript TIDAK PERNAH di-log; hanya status + HTTP status.
+ */
+async function tryTranscribeViaGroq(
+  audio: Buffer,
+  options: TranscribeOptions,
+): Promise<string | null> {
+  const fallbackEnabled = options.groqFallbackEnabled ?? isGroqSttFallbackEnabled()
+  if (!fallbackEnabled) {
+    return null
+  }
+  const apiKey = options.groqApiKey ?? process.env.GROQ_API_KEY
+  if (!apiKey) {
+    console.warn('[stt] Groq fallback skipped: GROQ_API_KEY not set, returning local failure as-is')
+    return null
+  }
+  const fetchFn = options.fetchFn ?? globalThis.fetch
+  const timeoutMs = options.groqTimeoutMs ?? STT_GROQ_TIMEOUT_MS
+  const form = new FormData()
+  form.append('file', new Blob([audio], { type: 'audio/ogg' }), 'audio.ogg')
+  form.append('model', STT_GROQ_MODEL)
+  form.append('language', 'id')
+  form.append('response_format', 'json')
+  let res: Response
+  try {
+    res = await fetchFn(STT_GROQ_API_URL, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${apiKey}` },
+      body: form,
+      signal: AbortSignal.timeout(timeoutMs),
+    })
+  } catch (err) {
+    // Termasuk AbortError saat timeout — respons telat diabaikan.
+    throw new Error(`Groq request failed: ${err instanceof Error ? err.message : 'UnknownError'}`)
+  }
+  if (!res.ok) {
+    throw new Error(`Groq request failed with HTTP ${res.status}`)
+  }
+  let data: unknown
+  try {
+    data = (await res.json()) as unknown
+  } catch {
+    throw new Error('Groq returned invalid JSON')
+  }
+  const text = (data as { text?: unknown } | null)?.text
+  if (typeof text !== 'string') {
+    throw new Error('Groq response missing text field')
+  }
+  return text.trim()
 }
 
 export async function transcribeAudioBuffer(buffer: Buffer, options: TranscribeOptions = {}): Promise<string> {
@@ -232,13 +336,40 @@ export async function transcribeAudioBuffer(buffer: Buffer, options: TranscribeO
     )
 
     // Transcribe with whisper-cli (`-t 2`: sisakan core untuk bot).
-    const { stdout } = await runCommand(
-      'whisper-cli',
-      ['-m', STT_WHISPER_MODEL_PATH, '-t', String(STT_WHISPER_THREADS), '-f', wavPath, '--no-timestamps', '-l', 'id'],
-      whisperTimeoutMs,
-      'whisper',
-    )
-    return stdout.trim()
+    // HANYA kegagalan whisper yang memicu fallback Groq (spawn error,
+    // timeout, exit non-zero). Kegagalan ffmpeg TIDAK di-fallback
+    // (audio tak bisa di-decode lokal — dan transkrip kosong yang valid
+    // alias hening juga BUKAN kegagalan, jadi tidak memicu fallback).
+    let transcript: string
+    try {
+      const { stdout } = await runCommand(
+        'whisper-cli',
+        ['-m', STT_WHISPER_MODEL_PATH, '-t', String(STT_WHISPER_THREADS), '-f', wavPath, '--no-timestamps', '-l', 'id'],
+        whisperTimeoutMs,
+        'whisper',
+      )
+      transcript = stdout.trim()
+    } catch (localErr) {
+      let groqTranscript: string | null
+      try {
+        groqTranscript = await tryTranscribeViaGroq(buffer, options)
+      } catch (groqErr) {
+        // Groq dicoba tapi gagal — kembalikan kegagalan LOKAL supaya pesan
+        // gagal ke user dan identitas error tak berubah.
+        console.warn(
+          '[stt] Groq fallback failed, returning local failure:',
+          groqErr instanceof Error ? groqErr.message : 'UnknownError',
+        )
+        throw localErr
+      }
+      if (groqTranscript === null) {
+        // Fallback dilewati (kill-switch mati / key tidak ada).
+        throw localErr
+      }
+      console.info('[stt] Groq fallback succeeded after local whisper failure')
+      transcript = groqTranscript
+    }
+    return transcript
   } finally {
     try {
       unlinkSync(inPath)

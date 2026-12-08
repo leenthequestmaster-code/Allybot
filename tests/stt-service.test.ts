@@ -13,6 +13,12 @@
  *    `SttTimeoutError`; the happy path passes `-t 2` and returns the
  *    trimmed transcript.
  * 5. `/tmp` sweeper removes only stale `stt-*` audio files.
+ * 6. Groq fallback (`whisper-large-v3-turbo`, mock-based, no live Groq):
+ *    local whisper failure → Groq tried once, its transcript used; local
+ *    success or valid empty transcript → Groq NOT called; missing key or
+ *    kill-switch off → local failure returned as-is; Groq failure/timeout
+ *    → local failure returned (old failure message unchanged); ffmpeg
+ *    failure never triggers the fallback.
  */
 import assert from 'node:assert/strict'
 import { existsSync, mkdtempSync, rmSync, utimesSync, writeFileSync, readdirSync } from 'node:fs'
@@ -22,7 +28,11 @@ import { EventEmitter } from 'node:events'
 import { describe, test, vi, beforeEach } from 'vitest'
 import {
   checkSttPreconditions,
+  isGroqSttFallbackEnabled,
   isSttSlotHeld,
+  STT_GROQ_API_URL,
+  STT_GROQ_MODEL,
+  STT_GROQ_TIMEOUT_MS,
   STT_MAX_DURATION_SECONDS,
   STT_TEMP_FILE_MAX_AGE_MS,
   STT_WHISPER_MODEL_PATH,
@@ -210,5 +220,266 @@ describe('sweepStaleSttTempFiles (penyapu /tmp)', () => {
     } finally {
       rmSync(dir, { recursive: true, force: true })
     }
+  })
+})
+
+describe('isGroqSttFallbackEnabled (kill-switch GROQ_STT_FALLBACK_ENABLED, default true)', () => {
+  test('unset → true; "false" → false; "true" → true', () => {
+    const saved = process.env.GROQ_STT_FALLBACK_ENABLED
+    try {
+      delete process.env.GROQ_STT_FALLBACK_ENABLED
+      assert.equal(isGroqSttFallbackEnabled(), true)
+      process.env.GROQ_STT_FALLBACK_ENABLED = 'false'
+      assert.equal(isGroqSttFallbackEnabled(), false)
+      process.env.GROQ_STT_FALLBACK_ENABLED = 'true'
+      assert.equal(isGroqSttFallbackEnabled(), true)
+    } finally {
+      if (saved === undefined) delete process.env.GROQ_STT_FALLBACK_ENABLED
+      else process.env.GROQ_STT_FALLBACK_ENABLED = saved
+    }
+  })
+})
+
+describe('Groq fallback (transcribeAudioBuffer, fetch di-injeksi — tanpa Groq live)', () => {
+  interface CapturedGroqCall {
+    url: string
+    init: RequestInit
+  }
+
+  function groqOkResponse(text: string): Response {
+    return {
+      ok: true,
+      status: 200,
+      json: async () => ({ text }),
+    } as Response
+  }
+
+  function groqErrorResponse(status: number): Response {
+    return {
+      ok: false,
+      status,
+      json: async () => ({ error: { message: 'boom' } }),
+    } as Response
+  }
+
+  /** ffmpeg sukses, whisper gagal sesuai mode ('hang' = tidak pernah selesai). */
+  function spawnFfmpegOkWhisperFails(mode: 'exit' | 'error' | 'hang'): void {
+    spawnMock.mockImplementation((command: string) => {
+      const child = makeFakeChild()
+      if (command === 'ffmpeg') {
+        setTimeout(() => child.emit('close', 0), 0)
+      } else if (mode === 'exit') {
+        setTimeout(() => {
+          child.stderr.emit('data', Buffer.from('whisper: boom'))
+          child.emit('close', 1)
+        }, 0)
+      } else if (mode === 'error') {
+        setTimeout(() => child.emit('error', new Error('spawn whisper-cli ENOENT')), 0)
+      }
+      // 'hang': tidak pernah emit close — hanya timeout yang menyelamatkan.
+      return child as never
+    })
+  }
+
+  function spawnBothOk(stdoutText: string): void {
+    spawnMock.mockImplementation((command: string) => {
+      const child = makeFakeChild()
+      if (command === 'ffmpeg') {
+        setTimeout(() => child.emit('close', 0), 0)
+      } else {
+        setTimeout(() => {
+          child.stdout.emit('data', Buffer.from(stdoutText))
+          child.emit('close', 0)
+        }, 0)
+      }
+      return child as never
+    })
+  }
+
+  function makeFetchMock(
+    calls: CapturedGroqCall[],
+    behavior: (call: CapturedGroqCall) => Promise<Response>,
+  ): typeof fetch {
+    return (async (url: unknown, init?: RequestInit) => {
+      const call: CapturedGroqCall = { url: String(url), init: init ?? {} }
+      calls.push(call)
+      return behavior(call)
+    }) as typeof fetch
+  }
+
+  function assertGroqRequestShape(calls: CapturedGroqCall[]): void {
+    assert.equal(calls.length, 1)
+    assert.equal(calls[0].url, STT_GROQ_API_URL)
+    assert.equal(calls[0].init.method, 'POST')
+    const headers = calls[0].init.headers as Record<string, string>
+    assert.equal(headers.Authorization, 'Bearer test-key')
+    assert.ok(calls[0].init.signal instanceof AbortSignal)
+    const body = calls[0].init.body as FormData
+    assert.equal(body.get('model'), STT_GROQ_MODEL)
+    assert.equal(body.get('model'), 'whisper-large-v3-turbo')
+    assert.equal(body.get('language'), 'id')
+    const file = body.get('file')
+    assert.ok(file instanceof Blob)
+    assert.equal((file as File).name, 'audio.ogg')
+  }
+
+  test('lokal gagal (exit non-zero) → Groq dipanggil sekali, transkripnya dipakai', async () => {
+    spawnFfmpegOkWhisperFails('exit')
+    const audio = Buffer.from('fake-opus-bytes')
+    const calls: CapturedGroqCall[] = []
+    const fetchFn = makeFetchMock(calls, async () => groqOkResponse(' halo dari groq \n'))
+    const transcript = await transcribeAudioBuffer(audio, { groqApiKey: 'test-key', fetchFn })
+    assert.equal(transcript, 'halo dari groq')
+    // Lokal TIDAK di-retry: ffmpeg + whisper masing-masing sekali.
+    assert.equal(spawnMock.mock.calls.length, 2)
+    assertGroqRequestShape(calls)
+    // Audio yang dikirim ke Groq adalah buffer asli (OGG/Opus member).
+    const sentFile = (calls[0].init.body as FormData).get('file') as File
+    assert.deepEqual(Buffer.from(await sentFile.arrayBuffer()), audio)
+  })
+
+  test('lokal gagal (timeout whisper) → Groq dipanggil, transkripnya dipakai', async () => {
+    spawnFfmpegOkWhisperFails('hang')
+    const calls: CapturedGroqCall[] = []
+    const fetchFn = makeFetchMock(calls, async () => groqOkResponse('hasil groq setelah timeout'))
+    const transcript = await transcribeAudioBuffer(Buffer.from('fake-opus-bytes'), {
+      whisperTimeoutMs: 50,
+      ffmpegTimeoutMs: 5_000,
+      groqApiKey: 'test-key',
+      fetchFn,
+    })
+    assert.equal(transcript, 'hasil groq setelah timeout')
+    assert.equal(calls.length, 1)
+  })
+
+  test('lokal gagal (spawn error) → Groq dipanggil, transkripnya dipakai', async () => {
+    spawnFfmpegOkWhisperFails('error')
+    const calls: CapturedGroqCall[] = []
+    const fetchFn = makeFetchMock(calls, async () => groqOkResponse('groq menyelamatkan'))
+    const transcript = await transcribeAudioBuffer(Buffer.from('fake-opus-bytes'), {
+      groqApiKey: 'test-key',
+      fetchFn,
+    })
+    assert.equal(transcript, 'groq menyelamatkan')
+    assert.equal(calls.length, 1)
+  })
+
+  test('lokal berhasil → Groq TIDAK dipanggil', async () => {
+    spawnBothOk(' halo dunia \n')
+    const calls: CapturedGroqCall[] = []
+    const fetchFn = makeFetchMock(calls, async () => groqOkResponse('tidak boleh dipakai'))
+    const transcript = await transcribeAudioBuffer(Buffer.from('fake-opus-bytes'), {
+      groqApiKey: 'test-key',
+      fetchFn,
+    })
+    assert.equal(transcript, 'halo dunia')
+    assert.equal(calls.length, 0)
+  })
+
+  test('transkrip lokal kosong (hening, valid) → TIDAK fallback, kosong dikembalikan', async () => {
+    spawnBothOk('  \n')
+    const calls: CapturedGroqCall[] = []
+    const fetchFn = makeFetchMock(calls, async () => groqOkResponse('tidak boleh dipakai'))
+    const transcript = await transcribeAudioBuffer(Buffer.from('fake-opus-bytes'), {
+      groqApiKey: 'test-key',
+      fetchFn,
+    })
+    assert.equal(transcript, '')
+    assert.equal(calls.length, 0)
+  })
+
+  test('key tidak ada → fallback dilewati, kegagalan lokal dikembalikan', async () => {
+    const saved = process.env.GROQ_API_KEY
+    try {
+      delete process.env.GROQ_API_KEY
+      spawnFfmpegOkWhisperFails('exit')
+      const calls: CapturedGroqCall[] = []
+      const fetchFn = makeFetchMock(calls, async () => groqOkResponse('tidak boleh dipakai'))
+      await assert.rejects(
+        transcribeAudioBuffer(Buffer.from('fake-opus-bytes'), { fetchFn }),
+        (err: unknown) => err instanceof Error && /whisper-cli exited with code 1/.test(err.message),
+      )
+      assert.equal(calls.length, 0)
+    } finally {
+      if (saved === undefined) delete process.env.GROQ_API_KEY
+      else process.env.GROQ_API_KEY = saved
+    }
+  })
+
+  test('kill-switch mati → Groq TIDAK dipanggil, kegagalan lokal dikembalikan', async () => {
+    spawnFfmpegOkWhisperFails('exit')
+    const calls: CapturedGroqCall[] = []
+    const fetchFn = makeFetchMock(calls, async () => groqOkResponse('tidak boleh dipakai'))
+    await assert.rejects(
+      transcribeAudioBuffer(Buffer.from('fake-opus-bytes'), {
+        groqApiKey: 'test-key',
+        groqFallbackEnabled: false,
+        fetchFn,
+      }),
+      (err: unknown) => err instanceof Error && /whisper-cli exited with code 1/.test(err.message),
+    )
+    assert.equal(calls.length, 0)
+  })
+
+  test('Groq gagal (HTTP 500) → kegagalan LOKAL yang dikembalikan, bukan error Groq', async () => {
+    spawnFfmpegOkWhisperFails('exit')
+    const calls: CapturedGroqCall[] = []
+    const fetchFn = makeFetchMock(calls, async () => groqErrorResponse(500))
+    await assert.rejects(
+      transcribeAudioBuffer(Buffer.from('fake-opus-bytes'), { groqApiKey: 'test-key', fetchFn }),
+      (err: unknown) => err instanceof Error && /whisper-cli exited with code 1/.test(err.message),
+    )
+    assert.equal(calls.length, 1)
+  })
+
+  test('Groq gagal (network throw) → kegagalan LOKAL yang dikembalikan', async () => {
+    spawnFfmpegOkWhisperFails('exit')
+    const calls: CapturedGroqCall[] = []
+    const fetchFn = makeFetchMock(calls, async () => {
+      throw new Error('fetch failed')
+    })
+    await assert.rejects(
+      transcribeAudioBuffer(Buffer.from('fake-opus-bytes'), { groqApiKey: 'test-key', fetchFn }),
+      (err: unknown) => err instanceof Error && /whisper-cli exited with code 1/.test(err.message),
+    )
+    assert.equal(calls.length, 1)
+  })
+
+  test('Groq menggantung → timeout sendiri menyelamatkan, kegagalan lokal dikembalikan', async () => {
+    spawnFfmpegOkWhisperFails('exit')
+    const calls: CapturedGroqCall[] = []
+    const fetchFn = makeFetchMock(calls, async (call) => {
+      // Tiru pola voice-service.test.ts: tolak saat signal di-abort.
+      return new Promise<Response>((_resolve, reject) => {
+        call.init.signal?.addEventListener('abort', () => {
+          reject(new DOMException('The operation was aborted', 'AbortError'))
+        })
+      })
+    })
+    await assert.rejects(
+      transcribeAudioBuffer(Buffer.from('fake-opus-bytes'), {
+        groqApiKey: 'test-key',
+        groqTimeoutMs: 50,
+        fetchFn,
+      }),
+      (err: unknown) => err instanceof Error && /whisper-cli exited with code 1/.test(err.message),
+    )
+    assert.equal(calls.length, 1)
+    assert.equal(STT_GROQ_TIMEOUT_MS, 60_000)
+  })
+
+  test('ffmpeg gagal → TIDAK fallback (hanya kegagalan whisper yang memicu Groq)', async () => {
+    spawnMock.mockImplementation((command: string) => {
+      const child = makeFakeChild()
+      setTimeout(() => child.emit('close', command === 'ffmpeg' ? 1 : 0), 0)
+      return child as never
+    })
+    const calls: CapturedGroqCall[] = []
+    const fetchFn = makeFetchMock(calls, async () => groqOkResponse('tidak boleh dipakai'))
+    await assert.rejects(
+      transcribeAudioBuffer(Buffer.from('fake-opus-bytes'), { groqApiKey: 'test-key', fetchFn }),
+      (err: unknown) => err instanceof Error && /ffmpeg exited with code 1/.test(err.message),
+    )
+    assert.equal(calls.length, 0)
   })
 })
