@@ -158,6 +158,16 @@ function usage(context: CommandContext): string {
   ].join("\n")
 }
 
+function vnUsage(context: CommandContext): string {
+  return [
+    "*Chlona (Voice Note)*",
+    `Format: ${context.prefix}vn <pertanyaan atau instruksi>`,
+    "Sama seperti `!ai`, tapi jawabannya dikirim sebagai pesan suara.",
+    `Contoh: ${context.prefix}vn ceritakan dongeng singkat sebelum tidur`,
+    "*© Allyssea Roleplay Community*",
+  ].join("\n")
+}
+
 function pipeInput(context: CommandContext): { target: string; text: string } | undefined {
   const separator = context.args.join(' ').indexOf('|')
   if (separator < 0) return undefined
@@ -574,6 +584,287 @@ export function createAiPlugin(options: AiPluginOptions = {}): Plugin {
         return context.config.commandPrefix
       }
 
+      // Satu-satunya tempat balasan AI diubah menjadi voice note
+      // (dipakai !ai, !vn, dan mention/ambient). Mengembalikan true bila
+      // VN terkirim; false bila sintesis/kirim gagal — pemanggil lalu
+      // jatuh kembali ke balasan teks (semantik yang sama seperti !ai
+      // sebelum refactor ini). Speech director HANYA di sini: !tts tetap
+      // literal dan tidak pernah lewat helper ini.
+      const deliverAiVoiceReply = async (args: {
+        readonly remoteJid: string
+        readonly isDM: boolean
+        readonly formattedReply: string
+        readonly whatsapp: WhatsAppPort
+        readonly logger: CommandContext['logger']
+        readonly sendPresence?: CommandContext['sendPresence']
+        readonly notifyFallback: () => Promise<void>
+        readonly source: string
+      }): Promise<boolean> => {
+        // Tanpa sendMedia, voice note tidak mungkin terkirim — pemanggil
+        // jatuh kembali ke balasan teks.
+        if (!args.whatsapp.sendMedia) return false
+        try {
+          if (args.sendPresence) await args.sendPresence('recording')
+          const cleanSpeech = cleanTextForSpeech(args.formattedReply)
+          // Speech director: balasan AI diarahkan dulu menjadi naskah
+          // bertag Fish S3 (emosi/tempo/jeda/tawa ala Chlona) sebelum
+          // sintesis. `handler` di sini adalah jalur AI yang sama
+          // (createAiHandler, G1: ikut limit harian).
+          const plainSpeech = truncateSpeechText(cleanSpeech)
+          const directedSpeech = await directSpeechScript(plainSpeech, {
+            isDM: args.isDM,
+            generate: handler,
+            enabled: options.speechDirectorEnabled ?? isSpeechDirectorEnabled(),
+            logger: args.logger,
+          })
+          const speech = await synthesizeNaturalSpeech(directedSpeech, { logger: args.logger })
+          await args.whatsapp.sendMedia(args.remoteJid, {
+            kind: 'audio',
+            data: speech.audioData,
+            mimeType: speech.mimeType,
+            waveform: speech.waveform,
+            durationSeconds: speech.durationSeconds,
+            ptt: true,
+          })
+          if (speech.provider === 'google') {
+            try {
+              await args.notifyFallback()
+            } catch {}
+          }
+          return true
+        } catch (err) {
+          args.logger.warn({ err }, `failed generating voice reply for ${args.source}`)
+          return false
+        }
+      }
+
+      // Jalur turn AI yang sama untuk !ai dan !vn: limit harian (G1),
+      // cap konkurensi, dan aturan AI-diam-saat-Arcade berlaku identik —
+      // !vn hanya memaksa balasan lewat deliverAiVoiceReply.
+      const runAiTurn = async (
+        commandContext: CommandContext,
+        opts: { forceVoiceNote?: boolean } = {},
+      ): Promise<void> => {
+        const rawPrompt = commandContext.args.join(' ').trim()
+        const quotedText = commandContext.message.quotedText?.trim()
+        const imageSource = extractImageSource(commandContext)
+        const senderJid = commandContext.message.senderJid ?? commandContext.message.remoteJid
+        const memory = getMemoryService()
+
+        // Subcommand: !ai reset / !ai clear
+        if (/^(?:reset|clear|hapus|lupakan)$/i.test(rawPrompt) && !quotedText && !imageSource) {
+          await memory?.clearHistory(commandContext.message.remoteJid, senderJid)
+          await commandContext.reply('🧹 Oke, ingatan obrolan kita udah di-reset ya! Yuk mulai topik baru~')
+          return
+        }
+
+        // Guardrail: Block automatic execution of Vela transfers / Bank / Tax mutations
+        if (isManualOnlyTransactionIntent(rawPrompt)) {
+          await commandContext.reply(
+            `🛡️ Demi keamanan saldo Vela kamu, transaksi seperti transfer, bank, atau pembayaran pajak tetap wajib diketik manual pakai command ya (misalnya *${commandContext.prefix}pay @user nominal* atau *${commandContext.prefix}bank*)~`,
+          )
+          return
+        }
+
+        // Stage 1: Fast-Path Direct Command/Alias Match (e.g. "!ai play Duka Last Child")
+        const [firstWord, ...restTokens] = rawPrompt.split(/\s+/)
+        if (firstWord && !quotedText && !imageSource) {
+          const directCmd = context.commands.get(firstWord.toLowerCase())
+          if (directCmd && isAllowedPublicMenuCommand(directCmd) && directCmd.name !== 'ai') {
+            const syntheticText = `${commandContext.prefix}${directCmd.name}${restTokens.length > 0 ? ` ${restTokens.join(' ')}` : ''}`
+            await context.commands.dispatch({ ...commandContext.message, text: syntheticText })
+            return
+          }
+        }
+
+        // Stage 2: Deterministic Natural Language Command Matcher (e.g. "!ai tolong jadikan stiker")
+        if (rawPrompt && !quotedText && !imageSource) {
+          const matchedNlu = matchNaturalLanguageCommand(rawPrompt, commandContext.message)
+          if (matchedNlu && matchedNlu.commandName !== 'ai') {
+            const targetCmd = context.commands.get(matchedNlu.commandName)
+            if (targetCmd && isAllowedPublicMenuCommand(targetCmd)) {
+              const syntheticText = `${commandContext.prefix}${targetCmd.name}${matchedNlu.argsText ? ` ${matchedNlu.argsText}` : ''}`
+              await context.commands.dispatch({ ...commandContext.message, text: syntheticText })
+              return
+            }
+          }
+        }
+
+        // 1A. Multimodal Vision Handling (Direct Image or Quoted Image)
+        if (imageSource) {
+          if (!commandContext.whatsapp.downloadMedia) {
+            await commandContext.reply('Waduh, belum bisa ambil gambarnya nih. Coba kirim ulang ya~ 📥')
+            return
+          }
+          // A-H2/G1: vision tidak lewat runMemberAgent — tolak di sini
+          // sebelum mengunduh/membakar token (balasan = pesan §9.2).
+          if (isDailyCapReached()) {
+            await commandContext.reply(DAILY_USAGE_LIMIT_MESSAGE)
+            return
+          }
+          try {
+            const downloaded = await commandContext.whatsapp.downloadMedia(commandContext.message, imageSource.source, {
+              maxBytes: 10 * 1024 * 1024,
+              timeoutMs: 25_000,
+            })
+            const base64 = Buffer.from(downloaded.data).toString('base64')
+            const mime = downloaded.mimeType || 'image/jpeg'
+            const dataUrl = `data:${mime};base64,${base64}`
+
+            const prompt = rawPrompt || (quotedText ? `Perhatikan gambar ini berdasarkan konteks berikut:\n"${quotedText}"` : undefined)
+            const result = await describeImageWithAi(dataUrl, prompt, { onUsage: recordVisionUsage })
+            const formattedResult = formatToWhatsApp(sanitizeReply(result, commandContext.logger))
+            await memory?.appendExchange(commandContext.message.remoteJid, senderJid, prompt ?? '[Kirim Gambar]', formattedResult)
+            // !vn: balasan vision juga dipaksa jadi voice note; bila
+            // sintesis/kirim gagal, jatuh kembali ke balasan teks.
+            let visionVoiceSent = false
+            if (opts.forceVoiceNote === true && commandContext.whatsapp.sendMedia) {
+              visionVoiceSent = await deliverAiVoiceReply({
+                remoteJid: commandContext.message.remoteJid,
+                isDM: !isGroupJid(commandContext.message.remoteJid),
+                formattedReply: formattedResult,
+                whatsapp: commandContext.whatsapp,
+                logger: commandContext.logger,
+                sendPresence: commandContext.sendPresence,
+                notifyFallback: async () => {
+                  await commandContext.reply(VOICE_FALLBACK_NOTICE)
+                },
+                source: '!vn',
+              })
+            }
+            if (!visionVoiceSent) await commandContext.reply(formattedResult)
+          } catch (error) {
+            commandContext.logger.warn({ errorName: error instanceof Error ? error.name : 'UnknownError' }, 'ai vision failed')
+            await commandContext.reply('Gambarnya kurang jelas atau lagi gagal diproses nih, coba foto yang lebih terang ya~ 🔍📷')
+          }
+          return
+        }
+
+        // 1B. Text Handling (Standalone or Quoted Message Context)
+        let finalPrompt = rawPrompt
+        if (quotedText) {
+          if (rawPrompt) {
+            finalPrompt = `Rujukan pesan yang dibalas:\n"${quotedText}"\n\nInstruksi pengguna:\n${rawPrompt}`
+          } else {
+            finalPrompt = `Ringkas dan jelaskan inti dari pesan berikut secara singkat dalam bahasa Indonesia:\n"${quotedText}"`
+          }
+        }
+
+        if (!finalPrompt) {
+          await commandContext.reply(opts.forceVoiceNote === true ? vnUsage(commandContext) : usage(commandContext))
+          return
+        }
+
+        if (finalPrompt.length > MAX_AI_INPUT_LENGTH) {
+          await commandContext.reply(`Pertanyaannya kepanjangan nih, maksimal ${MAX_AI_INPUT_LENGTH} karakter ya~ ✍️`)
+          return
+        }
+
+        try {
+          await commandContext.sendPresence?.('composing')
+          const history = (await memory?.getHistory(commandContext.message.remoteJid, senderJid)) ?? []
+          const agentSvc = getAgentService()
+          let rawReply: string
+          if (agentSvc) {
+            const agentRes = await agentSvc.runMemberAgent({
+              message: commandContext.message,
+              instruction: finalPrompt,
+              prefix: commandContext.prefix,
+              contextPolicy: getContextPolicyFor(commandContext.message.remoteJid),
+              history,
+              persona: options.persona,
+              services: context.services,
+              commands: context.commands,
+              whatsapp: commandContext.whatsapp,
+            })
+            rawReply = agentRes.text
+          } else {
+            const personaPrompt =
+              buildPersonaSystemPrompt(
+                {
+                  senderName: commandContext.message.pushName,
+                  isGroup: isGroupJid(commandContext.message.remoteJid),
+                  groupName: commandContext.message.groupName,
+                },
+                options.persona ?? DEFAULT_CHLONA_PERSONA,
+              ) + buildPublicMenuCatalogPrompt(context, commandContext.message)
+
+            // Fase 1 diet (T3): persona tidak lagi membawa timestamp /
+            // nama pengirim — suntik header [NOW_WIB] di pesan user
+            // terakhir. Hanya di argumen handler (bukan finalPrompt)
+            // supaya header tidak tersimpan ke history/memory.
+            const nowWibHeader = buildNowWibHeader({
+              senderName: commandContext.message.pushName,
+              isGroup: isGroupJid(commandContext.message.remoteJid),
+              groupName: commandContext.message.groupName,
+            })
+            rawReply = await handler(`${nowWibHeader}\n${finalPrompt}`, {
+              history,
+              systemPrompt: personaPrompt,
+            })
+          }
+
+          // Check if the LLM routed the request to a public !menu command: [RUN_CMD: <name> <args>]
+          const cmdMatch = rawReply.trim().match(/^\[RUN_CMD:\s*([a-z0-9_-]+)(?:\s+([^\]]*))?\]$/i)
+          if (cmdMatch?.[1]) {
+            const cmdName = cmdMatch[1].toLowerCase()
+            const cmdArgs = (cmdMatch[2] ?? '').trim()
+            if (isManualOnlyTransactionIntent(`${cmdName} ${cmdArgs}`)) {
+              await commandContext.reply(
+                `🛡️ Demi keamanan saldo Vela kamu, transaksi seperti *${commandContext.prefix}${cmdName}* wajib diketik manual pakai command ya~`,
+              )
+              return
+            }
+            const targetCmd = context.commands.get(cmdName)
+            if (targetCmd && isAllowedPublicMenuCommand(targetCmd) && targetCmd.name !== 'ai') {
+              const syntheticText = `${commandContext.prefix}${targetCmd.name}${cmdArgs ? ` ${cmdArgs}` : ''}`
+              await context.commands.dispatch({ ...commandContext.message, text: syntheticText })
+              return
+            }
+          }
+
+          const formattedReply = formatToWhatsApp(sanitizeReply(rawReply, commandContext.logger))
+          const typingDelayMs =
+            options.humanTypingDelayMs !== undefined
+              ? options.humanTypingDelayMs
+              : process.env.NODE_ENV === 'test'
+                ? 0
+                : Math.min(1200, Math.max(300, Math.round(formattedReply.length * 8)))
+
+          if (typingDelayMs > 0) {
+            await new Promise((resolve) => setTimeout(resolve, typingDelayMs))
+          }
+
+          await memory?.appendExchange(commandContext.message.remoteJid, senderJid, finalPrompt, formattedReply)
+
+          // !vn memaksa voice note tanpa peduli isi prompt (bahkan bila
+          // prompt minta teks — paksa menang, sesuai spek !vn). !ai
+          // tetap memakai deteksi isVoiceResponseRequested.
+          const wantsVoice = opts.forceVoiceNote === true || isVoiceResponseRequested(rawPrompt)
+          // P1.4 (a) VN ATAU teks — bila VN berhasil terkirim, teks tidak dikirim lagi.
+          let voiceReplySent = false
+          if (wantsVoice && commandContext.whatsapp.sendMedia) {
+            voiceReplySent = await deliverAiVoiceReply({
+              remoteJid: commandContext.message.remoteJid,
+              isDM: !isGroupJid(commandContext.message.remoteJid),
+              formattedReply,
+              whatsapp: commandContext.whatsapp,
+              logger: commandContext.logger,
+              sendPresence: commandContext.sendPresence,
+              notifyFallback: async () => {
+                await commandContext.reply(VOICE_FALLBACK_NOTICE)
+              },
+              source: opts.forceVoiceNote === true ? '!vn' : '!ai',
+            })
+          }
+
+          if (!voiceReplySent) await commandContext.reply(formattedReply)
+        } catch (error) {
+          commandContext.logger.warn({ errorName: error instanceof Error ? error.name : 'UnknownError' }, 'AI command failed safely')
+          await commandContext.reply(safeFailureMessage(error))
+        }
+      }
+
       // 1. Omni-AI: Single entry point for general chat, contextual reply, multi-turn memory, and vision
       context.commands.register({
         name: 'ai',
@@ -582,227 +873,27 @@ export function createAiPlugin(options: AiPluginOptions = {}): Plugin {
         category: 'tools',
         menuOrder: 1,
         cooldownMs: AI_COMMAND_COOLDOWN_MS,
-        handler: async (commandContext) => {
-          const rawPrompt = commandContext.args.join(' ').trim()
-          const quotedText = commandContext.message.quotedText?.trim()
-          const imageSource = extractImageSource(commandContext)
-          const senderJid = commandContext.message.senderJid ?? commandContext.message.remoteJid
-          const memory = getMemoryService()
+        handler: async (commandContext) => runAiTurn(commandContext),
+      })
 
-          // Subcommand: !ai reset / !ai clear
-          if (/^(?:reset|clear|hapus|lupakan)$/i.test(rawPrompt) && !quotedText && !imageSource) {
-            await memory?.clearHistory(commandContext.message.remoteJid, senderJid)
-            await commandContext.reply('🧹 Oke, ingatan obrolan kita udah di-reset ya! Yuk mulai topik baru~')
-            return
-          }
-
-          // Guardrail: Block automatic execution of Vela transfers / Bank / Tax mutations
-          if (isManualOnlyTransactionIntent(rawPrompt)) {
-            await commandContext.reply(
-              `🛡️ Demi keamanan saldo Vela kamu, transaksi seperti transfer, bank, atau pembayaran pajak tetap wajib diketik manual pakai command ya (misalnya *${commandContext.prefix}pay @user nominal* atau *${commandContext.prefix}bank*)~`,
-            )
-            return
-          }
-
-          // Stage 1: Fast-Path Direct Command/Alias Match (e.g. "!ai play Duka Last Child")
-          const [firstWord, ...restTokens] = rawPrompt.split(/\s+/)
-          if (firstWord && !quotedText && !imageSource) {
-            const directCmd = context.commands.get(firstWord.toLowerCase())
-            if (directCmd && isAllowedPublicMenuCommand(directCmd) && directCmd.name !== 'ai') {
-              const syntheticText = `${commandContext.prefix}${directCmd.name}${restTokens.length > 0 ? ` ${restTokens.join(' ')}` : ''}`
-              await context.commands.dispatch({ ...commandContext.message, text: syntheticText })
-              return
-            }
-          }
-
-          // Stage 2: Deterministic Natural Language Command Matcher (e.g. "!ai tolong jadikan stiker")
-          if (rawPrompt && !quotedText && !imageSource) {
-            const matchedNlu = matchNaturalLanguageCommand(rawPrompt, commandContext.message)
-            if (matchedNlu && matchedNlu.commandName !== 'ai') {
-              const targetCmd = context.commands.get(matchedNlu.commandName)
-              if (targetCmd && isAllowedPublicMenuCommand(targetCmd)) {
-                const syntheticText = `${commandContext.prefix}${targetCmd.name}${matchedNlu.argsText ? ` ${matchedNlu.argsText}` : ''}`
-                await context.commands.dispatch({ ...commandContext.message, text: syntheticText })
-                return
-              }
-            }
-          }
-
-          // 1A. Multimodal Vision Handling (Direct Image or Quoted Image)
-          if (imageSource) {
-            if (!commandContext.whatsapp.downloadMedia) {
-              await commandContext.reply('Waduh, belum bisa ambil gambarnya nih. Coba kirim ulang ya~ 📥')
-              return
-            }
-            // A-H2/G1: vision tidak lewat runMemberAgent — tolak di sini
-            // sebelum mengunduh/membakar token (balasan = pesan §9.2).
-            if (isDailyCapReached()) {
-              await commandContext.reply(DAILY_USAGE_LIMIT_MESSAGE)
-              return
-            }
-            try {
-              const downloaded = await commandContext.whatsapp.downloadMedia(commandContext.message, imageSource.source, {
-                maxBytes: 10 * 1024 * 1024,
-                timeoutMs: 25_000,
-              })
-              const base64 = Buffer.from(downloaded.data).toString('base64')
-              const mime = downloaded.mimeType || 'image/jpeg'
-              const dataUrl = `data:${mime};base64,${base64}`
-
-              const prompt = rawPrompt || (quotedText ? `Perhatikan gambar ini berdasarkan konteks berikut:\n"${quotedText}"` : undefined)
-              const result = await describeImageWithAi(dataUrl, prompt, { onUsage: recordVisionUsage })
-              const formattedResult = formatToWhatsApp(sanitizeReply(result, commandContext.logger))
-              await memory?.appendExchange(commandContext.message.remoteJid, senderJid, prompt ?? '[Kirim Gambar]', formattedResult)
-              await commandContext.reply(formattedResult)
-            } catch (error) {
-              commandContext.logger.warn({ errorName: error instanceof Error ? error.name : 'UnknownError' }, 'ai vision failed')
-              await commandContext.reply('Gambarnya kurang jelas atau lagi gagal diproses nih, coba foto yang lebih terang ya~ 🔍📷')
-            }
-            return
-          }
-
-          // 1B. Text Handling (Standalone or Quoted Message Context)
-          let finalPrompt = rawPrompt
-          if (quotedText) {
-            if (rawPrompt) {
-              finalPrompt = `Rujukan pesan yang dibalas:\n"${quotedText}"\n\nInstruksi pengguna:\n${rawPrompt}`
-            } else {
-              finalPrompt = `Ringkas dan jelaskan inti dari pesan berikut secara singkat dalam bahasa Indonesia:\n"${quotedText}"`
-            }
-          }
-
-          if (!finalPrompt) {
-            await commandContext.reply(usage(commandContext))
-            return
-          }
-
-          if (finalPrompt.length > MAX_AI_INPUT_LENGTH) {
-            await commandContext.reply(`Pertanyaannya kepanjangan nih, maksimal ${MAX_AI_INPUT_LENGTH} karakter ya~ ✍️`)
-            return
-          }
-
-          try {
-            await commandContext.sendPresence?.('composing')
-            const history = (await memory?.getHistory(commandContext.message.remoteJid, senderJid)) ?? []
-            const agentSvc = getAgentService()
-            let rawReply: string
-            if (agentSvc) {
-              const agentRes = await agentSvc.runMemberAgent({
-                message: commandContext.message,
-                instruction: finalPrompt,
-                prefix: commandContext.prefix,
-                contextPolicy: getContextPolicyFor(commandContext.message.remoteJid),
-                history,
-                persona: options.persona,
-                services: context.services,
-                commands: context.commands,
-                whatsapp: commandContext.whatsapp,
-              })
-              rawReply = agentRes.text
-            } else {
-              const personaPrompt =
-                buildPersonaSystemPrompt(
-                  {
-                    senderName: commandContext.message.pushName,
-                    isGroup: isGroupJid(commandContext.message.remoteJid),
-                    groupName: commandContext.message.groupName,
-                  },
-                  options.persona ?? DEFAULT_CHLONA_PERSONA,
-                ) + buildPublicMenuCatalogPrompt(context, commandContext.message)
-
-              // Fase 1 diet (T3): persona tidak lagi membawa timestamp /
-              // nama pengirim — suntik header [NOW_WIB] di pesan user
-              // terakhir. Hanya di argumen handler (bukan finalPrompt)
-              // supaya header tidak tersimpan ke history/memory.
-              const nowWibHeader = buildNowWibHeader({
-                senderName: commandContext.message.pushName,
-                isGroup: isGroupJid(commandContext.message.remoteJid),
-                groupName: commandContext.message.groupName,
-              })
-              rawReply = await handler(`${nowWibHeader}\n${finalPrompt}`, {
-                history,
-                systemPrompt: personaPrompt,
-              })
-            }
-
-            // Check if the LLM routed the request to a public !menu command: [RUN_CMD: <name> <args>]
-            const cmdMatch = rawReply.trim().match(/^\[RUN_CMD:\s*([a-z0-9_-]+)(?:\s+([^\]]*))?\]$/i)
-            if (cmdMatch?.[1]) {
-              const cmdName = cmdMatch[1].toLowerCase()
-              const cmdArgs = (cmdMatch[2] ?? '').trim()
-              if (isManualOnlyTransactionIntent(`${cmdName} ${cmdArgs}`)) {
-                await commandContext.reply(
-                  `🛡️ Demi keamanan saldo Vela kamu, transaksi seperti *${commandContext.prefix}${cmdName}* wajib diketik manual pakai command ya~`,
-                )
-                return
-              }
-              const targetCmd = context.commands.get(cmdName)
-              if (targetCmd && isAllowedPublicMenuCommand(targetCmd) && targetCmd.name !== 'ai') {
-                const syntheticText = `${commandContext.prefix}${targetCmd.name}${cmdArgs ? ` ${cmdArgs}` : ''}`
-                await context.commands.dispatch({ ...commandContext.message, text: syntheticText })
-                return
-              }
-            }
-
-            const formattedReply = formatToWhatsApp(sanitizeReply(rawReply, commandContext.logger))
-            const typingDelayMs =
-              options.humanTypingDelayMs !== undefined
-                ? options.humanTypingDelayMs
-                : process.env.NODE_ENV === 'test'
-                  ? 0
-                  : Math.min(1200, Math.max(300, Math.round(formattedReply.length * 8)))
-
-            if (typingDelayMs > 0) {
-              await new Promise((resolve) => setTimeout(resolve, typingDelayMs))
-            }
-
-            await memory?.appendExchange(commandContext.message.remoteJid, senderJid, finalPrompt, formattedReply)
-
-            const wantsVoice = isVoiceResponseRequested(rawPrompt)
-            // P1.4 (a) VN ATAU teks — bila VN berhasil terkirim, teks tidak dikirim lagi.
-            let voiceReplySent = false
-            if (wantsVoice && commandContext.whatsapp.sendMedia) {
-              try {
-                if (commandContext.sendPresence) await commandContext.sendPresence('recording')
-                const cleanSpeech = cleanTextForSpeech(formattedReply)
-                // Speech director: balasan AI diarahkan dulu menjadi naskah
-                // bertag Fish S3 (emosi/tempo/jeda/tawa ala Chlona) sebelum
-                // sintesis. `handler` di sini adalah jalur AI yang sama
-                // (createAiHandler, G1: ikut limit harian). !tts tidak
-                // memanggil director — teks user tetap literal.
-                const plainSpeech = truncateSpeechText(cleanSpeech)
-                const directedSpeech = await directSpeechScript(plainSpeech, {
-                  isDM: !isGroupJid(commandContext.message.remoteJid),
-                  generate: handler,
-                  enabled: options.speechDirectorEnabled ?? isSpeechDirectorEnabled(),
-                  logger: commandContext.logger,
-                })
-                const speech = await synthesizeNaturalSpeech(directedSpeech, { logger: commandContext.logger })
-                await commandContext.whatsapp.sendMedia(commandContext.message.remoteJid, {
-                  kind: 'audio',
-                  data: speech.audioData,
-                  mimeType: speech.mimeType,
-                  waveform: speech.waveform,
-                  durationSeconds: speech.durationSeconds,
-                  ptt: true,
-                })
-                if (speech.provider === 'google') {
-                  try {
-                    await commandContext.reply(VOICE_FALLBACK_NOTICE)
-                  } catch {}
-                }
-                voiceReplySent = true
-              } catch (err) {
-                commandContext.logger.warn({ err }, 'failed generating voice reply for !ai')
-              }
-            }
-
-            if (!voiceReplySent) await commandContext.reply(formattedReply)
-          } catch (error) {
-            commandContext.logger.warn({ errorName: error instanceof Error ? error.name : 'UnknownError' }, 'AI command failed safely')
-            await commandContext.reply(safeFailureMessage(error))
-          }
-        },
+      // 1A. !vn — sama seperti !ai, tapi balasan DIPAKSA sebagai voice
+      // note. Keputusan desain (lihat laporan PR): pakai ulang limit yang
+      // sudah ada (limit harian G1 + cap per chat 3 / global 8) — TIDAK
+      // ada kuota VN terpisah, karena belum ada mekanisme kuota VN di
+      // codebase; Fish gagal -> notice fallback yang sama seperti VN
+      // balasan AI (VOICE_FALLBACK_NOTICE), atau teks bila sintesis
+      // gagal total. !vn tanpa teks -> hint pemakaian seperti !ai.
+      // !vn juga diblokir dari agent dispatch (lihat
+      // agent-dispatch-policy.ts) seperti !ai — turn AI tidak boleh
+      // di-dispatch bersarang oleh agent.
+      context.commands.register({
+        name: 'vn',
+        aliases: ['voicenote'],
+        description: 'Tanya Chlona, jawabannya dikirim sebagai pesan suara',
+        category: 'tools',
+        menuOrder: 2,
+        cooldownMs: AI_COMMAND_COOLDOWN_MS,
+        handler: async (commandContext) => runAiTurn(commandContext, { forceVoiceNote: true }),
       })
 
       // 1C. Natural @Allybot Mention, Reply-Chain & Smart !menu Command Router
@@ -1127,34 +1218,20 @@ export function createAiPlugin(options: AiPluginOptions = {}): Plugin {
           // P1.4 (a) VN ATAU teks — bila VN berhasil terkirim, teks tidak dikirim lagi.
           let voiceReplySent = false
           if (wantsVoice && whatsapp.sendMedia) {
-            try {
-              await sendPresence('recording')
-              const cleanSpeech = cleanTextForSpeech(formattedReply)
-              // Speech director (lihat handler !ai di atas): hanya untuk
-              // voice note balasan AI. !tts tetap literal.
-              const plainSpeech = truncateSpeechText(cleanSpeech)
-              const directedSpeech = await directSpeechScript(plainSpeech, {
-                isDM: !isGroupJid(message.remoteJid),
-                generate: handler,
-                enabled: options.speechDirectorEnabled ?? isSpeechDirectorEnabled(),
-                logger: context.logger,
-              })
-              const speech = await synthesizeNaturalSpeech(directedSpeech, { logger: context.logger })
-              await whatsapp.sendMedia(message.remoteJid, {
-                kind: 'audio',
-                data: speech.audioData,
-                mimeType: speech.mimeType,
-                waveform: speech.waveform,
-                durationSeconds: speech.durationSeconds,
-                ptt: true,
-              })
-              if (speech.provider === 'google') {
+            // Speech director hanya untuk voice note balasan AI (lihat
+            // deliverAiVoiceReply di atas). !tts tetap literal.
+            voiceReplySent = await deliverAiVoiceReply({
+              remoteJid: message.remoteJid,
+              isDM: !isGroupJid(message.remoteJid),
+              formattedReply,
+              whatsapp,
+              logger: context.logger,
+              sendPresence,
+              notifyFallback: async () => {
                 await whatsapp.sendText(message.remoteJid, VOICE_FALLBACK_NOTICE).catch(() => {})
-              }
-              voiceReplySent = true
-            } catch (err) {
-              context.logger.warn({ err }, 'failed generating voice reply for mention')
-            }
+              },
+              source: 'mention',
+            })
           }
 
           if (!voiceReplySent) {

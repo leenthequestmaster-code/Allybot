@@ -24,9 +24,10 @@
  * mengubah timbre dasar.
  *
  * Scope (keputusan yang dicatat): director HANYA untuk balasan AI yang
- * dikirim sebagai voice note (2 pemanggil di `ai.ts`: handler `!ai` dan
- * handler mention/ambient). `!tts` TETAP literal — teks user tidak pernah
- * diutak-atik dan tidak pernah melewati director.
+ * dikirim sebagai voice note — semua jalur VN AI (!ai, !vn, mention/
+ * ambient) lewat satu helper `deliverAiVoiceReply` di `ai.ts` (satu call
+ * site). `!tts` TETAP literal — teks user tidak pernah diutak-atik dan
+ * tidak pernah melewati director.
  *
  * Jalur AI (G1): director TIDAK membuat jalur provider sendiri. Pemanggil
  * menyuntikkan `generate` — yaitu `handler` dari `createAiHandler` di
