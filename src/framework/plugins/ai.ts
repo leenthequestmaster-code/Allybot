@@ -1,4 +1,10 @@
-import { transcribeAudioBuffer } from "../../services/stt-service.js"
+import {
+  checkSttPreconditions,
+  SttDailyCapError,
+  SttTooLongError,
+  transcribeAudioBuffer,
+  tryAcquireSttSlot,
+} from "../../services/stt-service.js"
 import { synthesizeNaturalSpeech } from "../../services/voice-service.js"
 import { directSpeechScript, isSpeechDirectorEnabled } from "../../services/speech-director.js"
 import type {
@@ -1026,10 +1032,40 @@ export function createAiPlugin(options: AiPluginOptions = {}): Plugin {
 
         if (isAudio && whatsapp.downloadMedia) {
           await sendPresence('composing')
+          // P0 STT guardrails (audit 2026-12-08): semua pagar dicek SEBELUM
+          // download/transkrip, supaya CPU tidak terbakar untuk VN yang
+          // ujung-ujungnya ditolak.
+          try {
+            checkSttPreconditions({
+              durationSeconds: message.media?.durationSeconds,
+              sizeBytes: message.media?.sizeBytes,
+              isDailyCapReached,
+            })
+          } catch (err) {
+            if (err instanceof SttTooLongError) {
+              await whatsapp.sendText(message.remoteJid, 'VN-nya kepanjangan nih (maks 60 detik), coba potong atau ketik aja ya~')
+              return
+            }
+            if (err instanceof SttDailyCapError) {
+              await whatsapp.sendText(message.remoteJid, DAILY_USAGE_LIMIT_MESSAGE)
+              return
+            }
+            throw err
+          }
+          // Semaphore STT 1 slot (pola G2): penuh → tolak jujur, BUKAN
+          // antrean. Slot dipegang selama download + transkrip.
+          const releaseSttSlot = tryAcquireSttSlot()
+          if (!releaseSttSlot) {
+            await whatsapp.sendText(message.remoteJid, 'Lagi mendengarkan VN lain nih, coba sebentar lagi ya~')
+            return
+          }
           try {
             const downloaded = await whatsapp.downloadMedia(message, 'direct', {
               maxBytes: 15 * 1024 * 1024,
-              timeoutMs: 30_000,
+              // Jujur soal timeout: downloadMedia men-clamp ke
+              // MEDIA_DOWNLOAD_TIMEOUT_MS (20 dtk) — permintaan 30 dtk
+              // tidak pernah berlaku.
+              timeoutMs: 20_000,
             })
             const transcript = await transcribeAudioBuffer(Buffer.from(downloaded.data))
             if (transcript && transcript.length > 0) {
@@ -1042,6 +1078,8 @@ export function createAiPlugin(options: AiPluginOptions = {}): Plugin {
             context.logger.warn({ err }, 'failed to transcribe voice note in mention handler')
             await whatsapp.sendText(message.remoteJid, 'Waduh, gagal mendengarkan pesan suara kamu nih. Coba lagi ya~ 🎙️')
             return
+          } finally {
+            releaseSttSlot()
           }
         }
 
