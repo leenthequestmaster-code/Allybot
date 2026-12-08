@@ -31,6 +31,31 @@ import { randomUUID } from 'node:crypto'
  * sukses, bukan kegagalan total — fallback PR #52 yang lama tidak akan
  * pernah terpanggil untuk kasus itu. Ditambah normalisasi pasca-transkrip
  * untuk varian salah-dengar nama "Chlona" yang terbukti ("kelona" dkk).
+ *
+ * STT via Google Colab — engine utama (keputusan Vallen 2026-12-08
+ * ~14:10 WIB: "tiap ada request STT, kita lempar ke Google Colab yang
+ * kita pasangi Whisper Open AI, hanya itu"). Notebook Colab menjalankan
+ * OpenAI Whisper (model `small`, bahasa dipaksa `id`) sebagai server
+ * FastAPI, diekspos via ngrok: GET /health, POST /transcribe (multipart
+ * `file`, audio OGG/Opus) → {"text": "..."}. Kontrak API:
+ * `~/workspace/your_files/chlona-stt-colab.ipynb`.
+ *
+ * Colab dicoba DULU untuk tiap request bila COLAB_STT_URL di-set (dan
+ * kill-switch tidak dimatikan). Gagal (timeout / tidak terjangkau / HTTP
+ * error / respons tak valid) → jatuh ke whisper lokal (jalur yang sudah
+ * ada, termasuk R2). Sukses → normalisasi + kriteria "mencurigakan" R2
+ * diterapkan seperti pada hasil lokal — hanya kriteria (a) kata/durasi,
+ * karena notebook hanya mengembalikan teks (tanpa probabilitas token),
+ * jadi kriteria (b) tidak bisa dipakai di sini.
+ *
+ * Operasional (dicatat juga di `.env.example`): URL ngrok berubah tiap
+ * sesi Colab → COLAB_STT_URL harus diupdate + restart tiap notebook
+ * di-restart; sesi Colab maks ~12 jam dan bisa mati saat idle — saat
+ * mati, bot otomatis jatuh ke whisper lokal. Privasi: bila URL di-set,
+ * SETIAP audio VN member dikirim ke Colab (akun Google Vallen) — berbeda
+ * dari Groq yang hanya dipanggil saat gagal/mencurigakan. Tanpa auth
+ * header — URL ngrok yang tak bisa ditebak adalah satu-satunya
+ * perlindungan endpoint; URL TIDAK PERNAH di-log.
  */
 
 // (1) Cap durasi 60 detik — VN tipikal < 30 dtk; 60 dtk ≈ 17–33 dtk transkrip
@@ -62,6 +87,33 @@ export const STT_GROQ_API_URL = 'https://api.groq.com/openai/v1/audio/transcript
 // (300 dtk) meski lokal sudah menghabiskan timeout whisper 120 dtk.
 // Respons yang datang setelah timeout dibatalkan/diabaikan (AbortSignal).
 export const STT_GROQ_TIMEOUT_MS = 60_000
+
+// STT via Google Colab — engine utama (lihat komentar modul di atas).
+// Timeout panggilan Colab 60 dtk: model `small` di GPU Colab men-transkrip
+// VN 60 dtk dalam hitungan detik + latensi ngrok; 60 dtk longgar. Skenario
+// terburuk sebelum turn AI: Colab timeout 60 dtk + ffmpeg 30 dtk +
+// whisper lokal 120 dtk = 210 dtk — masih muat di deadline turn G8
+// (300 dtk), meski mepet; kasus tipikal jauh di bawah itu (detik).
+export const STT_COLAB_TIMEOUT_MS = 60_000
+
+/**
+ * URL server STT Colab dari env (`COLAB_STT_URL`) — tanpa URL, Colab
+ * tidak pernah dicoba dan perilaku sama seperti hari ini (lokal dulu).
+ * Trailing slash dibuang supaya `${url}/transcribe` selalu benar.
+ * Mengembalikan `undefined` bila unset/kosong.
+ */
+export function colabSttUrl(env: NodeJS.ProcessEnv = process.env): string | undefined {
+  const url = env.COLAB_STT_URL?.trim()
+  return url ? url.replace(/\/+$/, '') : undefined
+}
+
+/**
+ * Kill-switch Colab (`COLAB_STT_ENABLED`, default true). `false` = jangan
+ * pernah panggil Colab; jalur lokal dipakai seperti hari ini.
+ */
+export function isColabSttEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
+  return env.COLAB_STT_ENABLED !== 'false'
+}
 
 // Revisi R2 — ambang "transkrip mencurigakan" (lihat laporan implementasi
 // PR #52 §R2 untuk kalibrasi + keterbatasan yang diketahui).
@@ -369,7 +421,12 @@ export interface TranscribeOptions {
   /** Override kill-switch untuk tes; produksi memakai `GROQ_STT_FALLBACK_ENABLED`. */
   readonly groqFallbackEnabled?: boolean
   readonly groqTimeoutMs?: number
-  /** Injeksi fetch untuk tes (mock-based, tanpa panggil Groq live). */
+  /** Override URL Colab untuk tes; produksi memakai `process.env.COLAB_STT_URL`. */
+  readonly colabUrl?: string
+  /** Override kill-switch untuk tes; produksi memakai `COLAB_STT_ENABLED`. */
+  readonly colabEnabled?: boolean
+  readonly colabTimeoutMs?: number
+  /** Injeksi fetch untuk tes (mock-based, tanpa panggil Colab/Groq live). */
   readonly fetchFn?: typeof fetch
 }
 
@@ -440,6 +497,59 @@ async function tryTranscribeViaGroq(
   return text.trim()
 }
 
+/**
+ * Satu percobaan transkripsi via Google Colab (OpenAI Whisper `small`,
+ * bahasa `id` — server FastAPI di notebook, diekspos via ngrok).
+ *
+ * Mengembalikan `string` — transkrip Colab (sudah di-trim; bisa kosong
+ * bila Colab mengembalikan teks kosong, itu hasil valid = hening, bukan
+ * pemicu fallback lokal). Throw bila Colab dicoba tapi gagal (timeout,
+ * tidak terjangkau, HTTP non-2xx, JSON tak valid, tanpa field `text`) —
+ * pemanggil mencatat satu baris lalu jatuh ke whisper lokal.
+ *
+ * Dikirim: buffer audio OGG/Opus asli (notebook menerima OGG; tidak perlu
+ * re-encode). Tanpa auth header — notebook tidak memakai autentikasi;
+ * URL ngrok yang tak bisa ditebak adalah satu-satunya perlindungan
+ * endpoint. Privasi: SETIAP audio VN member dikirim ke Colab bila URL
+ * di-set (keputusan Vallen 2026-12-08 ~14:10 WIB). Transcript dan URL
+ * TIDAK PERNAH di-log; hanya status + HTTP status.
+ */
+async function tryTranscribeViaColab(
+  audio: Buffer,
+  url: string,
+  options: TranscribeOptions,
+): Promise<string> {
+  const fetchFn = options.fetchFn ?? globalThis.fetch
+  const timeoutMs = options.colabTimeoutMs ?? STT_COLAB_TIMEOUT_MS
+  const form = new FormData()
+  form.append('file', new Blob([audio], { type: 'audio/ogg' }), 'audio.ogg')
+  let res: Response
+  try {
+    res = await fetchFn(`${url}/transcribe`, {
+      method: 'POST',
+      body: form,
+      signal: AbortSignal.timeout(timeoutMs),
+    })
+  } catch (err) {
+    // Termasuk AbortError saat timeout — respons telat diabaikan.
+    throw new Error(`Colab STT request failed: ${err instanceof Error ? err.message : 'UnknownError'}`)
+  }
+  if (!res.ok) {
+    throw new Error(`Colab STT request failed with HTTP ${res.status}`)
+  }
+  let data: unknown
+  try {
+    data = (await res.json()) as unknown
+  } catch {
+    throw new Error('Colab STT returned invalid JSON')
+  }
+  const text = (data as { text?: unknown } | null)?.text
+  if (typeof text !== 'string') {
+    throw new Error('Colab STT response missing text field')
+  }
+  return text.trim()
+}
+
 export async function transcribeAudioBuffer(buffer: Buffer, options: TranscribeOptions = {}): Promise<string> {
   // (7) Sapu sisa transkrip lama sebelum mulai (best-effort).
   try {
@@ -447,6 +557,58 @@ export async function transcribeAudioBuffer(buffer: Buffer, options: TranscribeO
   } catch {
     // best-effort
   }
+
+  // Colab primary (keputusan Vallen 2026-12-08 ~14:10 WIB): bila
+  // COLAB_STT_URL di-set dan kill-switch tidak dimatikan, Colab dicoba
+  // DULU untuk tiap request — sebelum ffmpeg/whisper lokal disentuh
+  // (hemat CPU bila Colab bekerja). Gagal → jatuh ke jalur lokal di
+  // bawah (termasuk R2). Sukses → normalisasi + kriteria "mencurigakan"
+  // R2 diterapkan seperti pada hasil lokal; kriteria (b) dilewati
+  // (notebook hanya mengembalikan teks, tanpa probabilitas token).
+  // Pagar P0 (cap 60 dtk, gate G1, semaphore 1 slot) sudah ditegakkan
+  // pemanggil SEBELUM fungsi ini dipanggil; slot dipegang selama
+  // percobaan Colab juga (semua terjadi di dalam fungsi ini).
+  const colabUrl = options.colabUrl ?? colabSttUrl()
+  const colabEnabled = options.colabEnabled ?? isColabSttEnabled()
+  if (colabEnabled && colabUrl) {
+    try {
+      const colabText = await tryTranscribeViaColab(buffer, colabUrl, options)
+      if (colabText.length === 0) {
+        // Colab mendengar hening — hasil valid, sama seperti lokal.
+        return ''
+      }
+      let transcript = colabText
+      if (isSuspiciousTranscript(transcript, options.durationSeconds, undefined)) {
+        let groqTranscript: string | null = null
+        try {
+          groqTranscript = await tryTranscribeViaGroq(buffer, options)
+        } catch (groqErr) {
+          // Groq gagal di jalur ini: transkrip COLAB tetap dipakai —
+          // meski mencurigakan, ia lebih baik daripada tidak ada
+          // (pola yang sama dengan jalur lokal R2).
+          console.warn(
+            '[stt] Groq fallback failed for suspicious Colab transcript, keeping Colab transcript:',
+            groqErr instanceof Error ? groqErr.message : 'UnknownError',
+          )
+        }
+        if (groqTranscript !== null && groqTranscript.length > 0) {
+          console.info('[stt] Groq fallback succeeded for suspicious Colab transcript')
+          transcript = groqTranscript
+        }
+        // groqTranscript null (dilewati: kill-switch mati / key tidak
+        // ada) atau '' (Groq mendengar hening) → transkrip Colab
+        // dipertahankan — definisi "terbaik" R2.
+      }
+      return normalizeChlonaName(transcript)
+    } catch (colabErr) {
+      console.warn(
+        '[stt] Colab STT failed, falling back to local whisper:',
+        colabErr instanceof Error ? colabErr.message : 'UnknownError',
+      )
+      // Jatuh ke jalur lokal di bawah.
+    }
+  }
+
   const id = randomUUID()
   const inPath = join(tmpdir(), `stt-${id}.ogg`)
   const wavPath = join(tmpdir(), `stt-${id}.wav`)
