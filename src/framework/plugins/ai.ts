@@ -816,6 +816,16 @@ export function createAiPlugin(options: AiPluginOptions = {}): Plugin {
             const cmdName = cmdMatch[1].toLowerCase()
             const cmdArgs = (cmdMatch[2] ?? '').trim()
             if (isManualOnlyTransactionIntent(`${cmdName} ${cmdArgs}`)) {
+              // Observabilitas STT (PR feat/stt-observability): turn
+              // [RUN_CMD:] yang di-dispatch tidak pernah appendExchange —
+              // balasannya tidak bisa dilacak (diagnosis 2026-12-08).
+              // Rekam marker supaya turn-nya terlacak di ai-mem.
+              await memory?.appendExchange(
+                commandContext.message.remoteJid,
+                senderJid,
+                finalPrompt,
+                `${rawReply.trim()} (blocked: manual-only)`,
+              )
               await commandContext.reply(
                 `🛡️ Demi keamanan saldo Vela kamu, transaksi seperti *${commandContext.prefix}${cmdName}* wajib diketik manual pakai command ya~`,
               )
@@ -823,6 +833,7 @@ export function createAiPlugin(options: AiPluginOptions = {}): Plugin {
             }
             const targetCmd = context.commands.get(cmdName)
             if (targetCmd && isAllowedPublicMenuCommand(targetCmd) && targetCmd.name !== 'ai') {
+              await memory?.appendExchange(commandContext.message.remoteJid, senderJid, finalPrompt, rawReply.trim())
               const syntheticText = `${commandContext.prefix}${targetCmd.name}${cmdArgs ? ` ${cmdArgs}` : ''}`
               await context.commands.dispatch({ ...commandContext.message, text: syntheticText })
               return
@@ -1043,10 +1054,18 @@ export function createAiPlugin(options: AiPluginOptions = {}): Plugin {
             })
           } catch (err) {
             if (err instanceof SttTooLongError) {
+              context.logger.warn(
+                { reason: 'too-long', chat: message.remoteJid, sender: senderJid, durationSeconds: message.media?.durationSeconds },
+                'stt guardrail rejected voice note',
+              )
               await whatsapp.sendText(message.remoteJid, 'VN-nya kepanjangan nih (maks 60 detik), coba potong atau ketik aja ya~')
               return
             }
             if (err instanceof SttDailyCapError) {
+              context.logger.warn(
+                { reason: 'daily-cap', chat: message.remoteJid, sender: senderJid },
+                'stt guardrail rejected voice note',
+              )
               await whatsapp.sendText(message.remoteJid, DAILY_USAGE_LIMIT_MESSAGE)
               return
             }
@@ -1056,6 +1075,10 @@ export function createAiPlugin(options: AiPluginOptions = {}): Plugin {
           // antrean. Slot dipegang selama download + transkrip.
           const releaseSttSlot = tryAcquireSttSlot()
           if (!releaseSttSlot) {
+            context.logger.warn(
+              { reason: 'busy', chat: message.remoteJid, sender: senderJid },
+              'stt guardrail rejected voice note',
+            )
             await whatsapp.sendText(message.remoteJid, 'Lagi mendengarkan VN lain nih, coba sebentar lagi ya~')
             return
           }
@@ -1229,6 +1252,16 @@ export function createAiPlugin(options: AiPluginOptions = {}): Plugin {
             const cmdName = cmdMatch[1].toLowerCase()
             const cmdArgs = (cmdMatch[2] ?? '').trim()
             if (isManualOnlyTransactionIntent(`${cmdName} ${cmdArgs}`)) {
+              // Observabilitas STT (PR feat/stt-observability): turn
+              // [RUN_CMD:] yang di-dispatch tidak pernah appendExchange —
+              // balasannya tidak bisa dilacak (diagnosis 2026-12-08).
+              // Rekam marker supaya turn-nya terlacak di ai-mem.
+              await memory?.appendExchange(
+                message.remoteJid,
+                senderJid,
+                boundedInstruction,
+                `${rawReply.trim()} (blocked: manual-only)`,
+              )
               await whatsapp.sendText(
                 message.remoteJid,
                 `🛡️ Demi keamanan saldo Vela kamu, transaksi seperti *${prefix}${cmdName}* wajib diketik manual pakai command ya~`,
@@ -1237,6 +1270,7 @@ export function createAiPlugin(options: AiPluginOptions = {}): Plugin {
             }
             const targetCmd = context.commands.get(cmdName)
             if (targetCmd && isAllowedPublicMenuCommand(targetCmd)) {
+              await memory?.appendExchange(message.remoteJid, senderJid, boundedInstruction, rawReply.trim())
               const syntheticText = `${prefix}${targetCmd.name}${cmdArgs ? ` ${cmdArgs}` : ''}`
               await context.commands.dispatch({ ...message, text: syntheticText })
               return

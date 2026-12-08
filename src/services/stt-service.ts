@@ -236,6 +236,59 @@ export function isGroqSttFallbackEnabled(env: NodeJS.ProcessEnv = process.env): 
   return env.GROQ_STT_FALLBACK_ENABLED !== 'false'
 }
 
+/**
+ * Observabilitas STT (PR feat/stt-observability, 2026-12-08): satu baris
+ * log per upaya engine, supaya kegagalan STT live tidak pernah buta lagi
+ * (diagnosis 2026-12-08: jalur STT tidak punya satu pun log — tidak bisa
+ * dibuktikan apakah Colab dicoba, berhasil, atau jatuh ke lokal).
+ * TIDAK PERNAH me-log isi transkrip atau URL Colab — hanya metadata:
+ * engine, hasil, durasi, panjang transkrip, latensi, mean_p, alasan.
+ * Gagal → `console.warn`, sisanya `console.info` (pola `[stt]` yang
+ * sudah ada).
+ */
+export interface SttAttemptLog {
+  readonly engine: 'colab' | 'local' | 'groq'
+  readonly outcome: 'success' | 'empty' | 'failed' | 'skipped'
+  readonly durationSec?: number
+  readonly chars?: number
+  readonly words?: number
+  readonly latencyMs: number
+  readonly meanP?: number | null
+  readonly suspicious?: boolean
+  readonly reason?: string
+  readonly error?: string
+}
+
+function wordCountOf(text: string): number {
+  const trimmed = text.trim()
+  return trimmed.length === 0 ? 0 : trimmed.split(/\s+/).length
+}
+
+function logSttAttempt(entry: SttAttemptLog): void {
+  const parts = [`engine=${entry.engine}`, `outcome=${entry.outcome}`, `latencyMs=${entry.latencyMs}`]
+  if (entry.durationSec !== undefined) parts.push(`durationSec=${entry.durationSec}`)
+  if (entry.chars !== undefined) parts.push(`chars=${entry.chars}`)
+  if (entry.words !== undefined) parts.push(`words=${entry.words}`)
+  if (entry.meanP !== undefined && entry.meanP !== null) parts.push(`meanP=${entry.meanP.toFixed(3)}`)
+  if (entry.suspicious !== undefined) parts.push(`suspicious=${entry.suspicious}`)
+  if (entry.reason) parts.push(`reason=${entry.reason}`)
+  if (entry.error) parts.push(`error=${entry.error.replace(/[\r\n]+/g, ' ').slice(0, 300)}`)
+  const line = `[stt] attempt ${parts.join(' ')}`
+  if (entry.outcome === 'failed') console.warn(line)
+  else console.info(line)
+}
+
+/**
+ * Alasan Groq dilewati (`tryTranscribeViaGroq` mengembalikan `null`
+ * untuk kedua kasus): kill-switch mati → `disabled`; key tidak ada →
+ * `no-key`. Dipakai penanda log supaya "dilewati" pun terlacak.
+ */
+function groqSkipReason(options: TranscribeOptions): 'disabled' | 'no-key' {
+  const enabled = options.groqFallbackEnabled ?? isGroqSttFallbackEnabled()
+  if (!enabled) return 'disabled'
+  return 'no-key'
+}
+
 export class SttTooLongError extends Error {
   readonly durationSeconds?: number
   constructor(durationSeconds?: number) {
@@ -459,7 +512,8 @@ async function tryTranscribeViaGroq(
   }
   const apiKey = options.groqApiKey ?? process.env.GROQ_API_KEY
   if (!apiKey) {
-    console.warn('[stt] Groq fallback skipped: GROQ_API_KEY not set, returning local failure as-is')
+    // Dilewati diam-diam — pemanggil mencatatnya lewat logSttAttempt
+    // (outcome=skipped, reason=no-key) supaya tetap terlacak.
     return null
   }
   const fetchFn = options.fetchFn ?? globalThis.fetch
@@ -550,6 +604,63 @@ async function tryTranscribeViaColab(
   return text.trim()
 }
 
+/**
+ * Satu percobaan Groq dengan logging observabilitas. Mengembalikan hasil
+ * `tryTranscribeViaGroq` apa adanya (`string | null`); throw diteruskan
+ * ke pemanggil — pemanggil yang memutuskan apa yang terjadi bila Groq
+ * gagal. `reason` = pemicu percobaan ini; untuk skip, reason diganti
+ * `no-key`/`disabled` (lihat `groqSkipReason`).
+ */
+async function attemptGroqWithLog(
+  audio: Buffer,
+  options: TranscribeOptions,
+  reason: 'local-failure' | 'suspicious-local' | 'suspicious-colab',
+): Promise<string | null> {
+  const startMs = Date.now()
+  let result: string | null
+  try {
+    result = await tryTranscribeViaGroq(audio, options)
+  } catch (err) {
+    logSttAttempt({
+      engine: 'groq',
+      outcome: 'failed',
+      latencyMs: Date.now() - startMs,
+      reason,
+      error: err instanceof Error ? err.message : 'UnknownError',
+    })
+    throw err
+  }
+  if (result === null) {
+    logSttAttempt({
+      engine: 'groq',
+      outcome: 'skipped',
+      latencyMs: Date.now() - startMs,
+      reason: groqSkipReason(options),
+    })
+    return null
+  }
+  if (result.length === 0) {
+    logSttAttempt({
+      engine: 'groq',
+      outcome: 'empty',
+      latencyMs: Date.now() - startMs,
+      chars: 0,
+      words: 0,
+      reason,
+    })
+    return result
+  }
+  logSttAttempt({
+    engine: 'groq',
+    outcome: 'success',
+    latencyMs: Date.now() - startMs,
+    chars: result.length,
+    words: wordCountOf(result),
+    reason,
+  })
+  return result
+}
+
 export async function transcribeAudioBuffer(buffer: Buffer, options: TranscribeOptions = {}): Promise<string> {
   // (7) Sapu sisa transkrip lama sebelum mulai (best-effort).
   try {
@@ -571,42 +682,66 @@ export async function transcribeAudioBuffer(buffer: Buffer, options: TranscribeO
   const colabUrl = options.colabUrl ?? colabSttUrl()
   const colabEnabled = options.colabEnabled ?? isColabSttEnabled()
   if (colabEnabled && colabUrl) {
+    const colabStartMs = Date.now()
     try {
       const colabText = await tryTranscribeViaColab(buffer, colabUrl, options)
       if (colabText.length === 0) {
         // Colab mendengar hening — hasil valid, sama seperti lokal.
+        logSttAttempt({
+          engine: 'colab',
+          outcome: 'empty',
+          latencyMs: Date.now() - colabStartMs,
+          durationSec: options.durationSeconds,
+          chars: 0,
+          words: 0,
+        })
         return ''
       }
       let transcript = colabText
-      if (isSuspiciousTranscript(transcript, options.durationSeconds, undefined)) {
+      const colabSuspicious = isSuspiciousTranscript(transcript, options.durationSeconds, undefined)
+      if (colabSuspicious) {
         let groqTranscript: string | null = null
         try {
-          groqTranscript = await tryTranscribeViaGroq(buffer, options)
-        } catch (groqErr) {
+          groqTranscript = await attemptGroqWithLog(buffer, options, 'suspicious-colab')
+        } catch {
           // Groq gagal di jalur ini: transkrip COLAB tetap dipakai —
           // meski mencurigakan, ia lebih baik daripada tidak ada
           // (pola yang sama dengan jalur lokal R2).
-          console.warn(
-            '[stt] Groq fallback failed for suspicious Colab transcript, keeping Colab transcript:',
-            groqErr instanceof Error ? groqErr.message : 'UnknownError',
-          )
         }
         if (groqTranscript !== null && groqTranscript.length > 0) {
-          console.info('[stt] Groq fallback succeeded for suspicious Colab transcript')
           transcript = groqTranscript
         }
         // groqTranscript null (dilewati: kill-switch mati / key tidak
         // ada) atau '' (Groq mendengar hening) → transkrip Colab
         // dipertahankan — definisi "terbaik" R2.
       }
+      logSttAttempt({
+        engine: 'colab',
+        outcome: 'success',
+        latencyMs: Date.now() - colabStartMs,
+        durationSec: options.durationSeconds,
+        chars: colabText.length,
+        words: wordCountOf(colabText),
+        suspicious: colabSuspicious,
+      })
       return normalizeChlonaName(transcript)
     } catch (colabErr) {
-      console.warn(
-        '[stt] Colab STT failed, falling back to local whisper:',
-        colabErr instanceof Error ? colabErr.message : 'UnknownError',
-      )
+      logSttAttempt({
+        engine: 'colab',
+        outcome: 'failed',
+        latencyMs: Date.now() - colabStartMs,
+        durationSec: options.durationSeconds,
+        error: colabErr instanceof Error ? colabErr.message : 'UnknownError',
+      })
       // Jatuh ke jalur lokal di bawah.
     }
+  } else {
+    logSttAttempt({
+      engine: 'colab',
+      outcome: 'skipped',
+      latencyMs: 0,
+      reason: !colabEnabled ? 'disabled' : 'no-url',
+    })
   }
 
   const id = randomUUID()
@@ -620,15 +755,27 @@ export async function transcribeAudioBuffer(buffer: Buffer, options: TranscribeO
   const ffmpegTimeoutMs = options.ffmpegTimeoutMs ?? STT_FFMPEG_TIMEOUT_MS
   const whisperTimeoutMs = options.whisperTimeoutMs ?? STT_WHISPER_TIMEOUT_MS
 
+  const localStartMs = Date.now()
   try {
     writeFileSync(inPath, buffer)
     // Convert to 16kHz mono WAV for whisper
-    await runCommand(
-      'ffmpeg',
-      ['-y', '-i', inPath, '-ar', '16000', '-ac', '1', '-c:a', 'pcm_s16le', wavPath],
-      ffmpegTimeoutMs,
-      'ffmpeg',
-    )
+    try {
+      await runCommand(
+        'ffmpeg',
+        ['-y', '-i', inPath, '-ar', '16000', '-ac', '1', '-c:a', 'pcm_s16le', wavPath],
+        ffmpegTimeoutMs,
+        'ffmpeg',
+      )
+    } catch (ffmpegErr) {
+      logSttAttempt({
+        engine: 'local',
+        outcome: 'failed',
+        latencyMs: Date.now() - localStartMs,
+        durationSec: options.durationSeconds,
+        error: ffmpegErr instanceof Error ? ffmpegErr.message : 'UnknownError',
+      })
+      throw ffmpegErr
+    }
 
     // Transcribe with whisper-cli (`-t 2`: sisakan core untuk bot).
     // HANYA kegagalan whisper yang memicu fallback Groq (spawn error,
@@ -641,6 +788,8 @@ export async function transcribeAudioBuffer(buffer: Buffer, options: TranscribeO
     // `isSuspiciousTranscript`. `--output-json-full` menulis file JSON
     // berisi `p` per token; stdout tetap teks biasa seperti sebelumnya.
     let transcript: string
+    let meanTokenProbability: number | null = null
+    let localSuspicious = false
     try {
       const { stdout } = await runCommand(
         'whisper-cli',
@@ -649,8 +798,9 @@ export async function transcribeAudioBuffer(buffer: Buffer, options: TranscribeO
         'whisper',
       )
       transcript = stdout.trim()
+      const localChars = transcript.length
+      const localWords = wordCountOf(transcript)
       if (transcript.length > 0) {
-        let meanTokenProbability: number | null = null
         try {
           meanTokenProbability = meanTokenProbabilityFromWhisperJson(
             JSON.parse(readFileSync(jsonPath, 'utf8')) as unknown,
@@ -660,22 +810,18 @@ export async function transcribeAudioBuffer(buffer: Buffer, options: TranscribeO
           // kriteria (a) tetap jalan. Transkripsi tidak gagal karenanya.
           meanTokenProbability = null
         }
-        if (isSuspiciousTranscript(transcript, options.durationSeconds, meanTokenProbability)) {
+        localSuspicious = isSuspiciousTranscript(transcript, options.durationSeconds, meanTokenProbability)
+        if (localSuspicious) {
           let groqTranscript: string | null = null
           try {
-            groqTranscript = await tryTranscribeViaGroq(buffer, options)
-          } catch (groqErr) {
+            groqTranscript = await attemptGroqWithLog(buffer, options, 'suspicious-local')
+          } catch {
             // Groq gagal di jalur ini: transkrip LOKAL tetap dipakai —
             // meski mencurigakan, ia lebih baik daripada tidak ada.
             // (Beda dengan jalur kegagalan total di bawah, yang melempar
             // ulang kegagalan lokal bila Groq gagal.)
-            console.warn(
-              '[stt] Groq fallback failed for suspicious transcript, keeping local transcript:',
-              groqErr instanceof Error ? groqErr.message : 'UnknownError',
-            )
           }
           if (groqTranscript !== null && groqTranscript.length > 0) {
-            console.info('[stt] Groq fallback succeeded for suspicious local transcript')
             transcript = groqTranscript
           }
           // groqTranscript null (dilewati: kill-switch mati / key tidak
@@ -683,24 +829,36 @@ export async function transcribeAudioBuffer(buffer: Buffer, options: TranscribeO
           // dipertahankan — definisi "terbaik" R2.
         }
       }
+      logSttAttempt({
+        engine: 'local',
+        outcome: transcript.length === 0 ? 'empty' : 'success',
+        latencyMs: Date.now() - localStartMs,
+        durationSec: options.durationSeconds,
+        chars: localChars,
+        words: localWords,
+        meanP: meanTokenProbability,
+        suspicious: localSuspicious,
+      })
     } catch (localErr) {
+      logSttAttempt({
+        engine: 'local',
+        outcome: 'failed',
+        latencyMs: Date.now() - localStartMs,
+        durationSec: options.durationSeconds,
+        error: localErr instanceof Error ? localErr.message : 'UnknownError',
+      })
       let groqTranscript: string | null
       try {
-        groqTranscript = await tryTranscribeViaGroq(buffer, options)
-      } catch (groqErr) {
+        groqTranscript = await attemptGroqWithLog(buffer, options, 'local-failure')
+      } catch {
         // Groq dicoba tapi gagal — kembalikan kegagalan LOKAL supaya pesan
         // gagal ke user dan identitas error tak berubah.
-        console.warn(
-          '[stt] Groq fallback failed, returning local failure:',
-          groqErr instanceof Error ? groqErr.message : 'UnknownError',
-        )
         throw localErr
       }
       if (groqTranscript === null) {
         // Fallback dilewati (kill-switch mati / key tidak ada).
         throw localErr
       }
-      console.info('[stt] Groq fallback succeeded after local whisper failure')
       transcript = groqTranscript
     }
     // R2: normalisasi nama bot pada transkrip AKHIR apa pun sumbernya
