@@ -1113,3 +1113,361 @@ describe('Colab STT primary (transcribeAudioBuffer, fetch di-injeksi — tanpa C
     assert.equal(spawnMock.mock.calls.length, 0)
   })
 })
+
+describe('Observabilitas STT (satu baris log per upaya engine, tanpa isi transkrip)', () => {
+  const COLAB_URL = 'https://abc123.ngrok-free.app'
+
+  interface CapturedCall {
+    url: string
+    init: RequestInit
+  }
+
+  function colabOkResponse(text: string): Response {
+    return {
+      ok: true,
+      status: 200,
+      json: async () => ({ text }),
+    } as Response
+  }
+
+  function colabErrorResponse(status: number): Response {
+    return {
+      ok: false,
+      status,
+      json: async () => ({ error: { message: 'boom' } }),
+    } as Response
+  }
+
+  function groqOkResponse(text: string): Response {
+    return {
+      ok: true,
+      status: 200,
+      json: async () => ({ text }),
+    } as Response
+  }
+
+  /** Mock fetch yang merutekan berdasarkan URL: Colab vs Groq. */
+  function makeRoutingFetchMock(
+    calls: CapturedCall[],
+    colabBehavior: (call: CapturedCall) => Promise<Response>,
+    groqBehavior: (call: CapturedCall) => Promise<Response>,
+  ): typeof fetch {
+    return (async (url: unknown, init?: RequestInit) => {
+      const call: CapturedCall = { url: String(url), init: init ?? {} }
+      calls.push(call)
+      if (call.url.startsWith(COLAB_URL)) return colabBehavior(call)
+      return groqBehavior(call)
+    }) as typeof fetch
+  }
+
+  function spawnLocalOk(stdoutText: string): void {
+    spawnMock.mockImplementation((command: string) => {
+      const child = makeFakeChild()
+      if (command === 'ffmpeg') {
+        setTimeout(() => child.emit('close', 0), 0)
+      } else {
+        setTimeout(() => {
+          child.stdout.emit('data', Buffer.from(stdoutText))
+          child.emit('close', 0)
+        }, 0)
+      }
+      return child as never
+    })
+  }
+
+  function spawnLocalFail(): void {
+    spawnMock.mockImplementation((command: string) => {
+      const child = makeFakeChild()
+      if (command === 'ffmpeg') {
+        setTimeout(() => child.emit('close', 0), 0)
+      } else {
+        setTimeout(() => {
+          child.stderr.emit('data', Buffer.from('whisper: boom'))
+          child.emit('close', 1)
+        }, 0)
+      }
+      return child as never
+    })
+  }
+
+  function spawnFfmpegFail(): void {
+    spawnMock.mockImplementation((command: string) => {
+      const child = makeFakeChild()
+      if (command === 'ffmpeg') {
+        setTimeout(() => {
+          child.stderr.emit('data', Buffer.from('ffmpeg: cannot decode'))
+          child.emit('close', 1)
+        }, 0)
+      } else {
+        setTimeout(() => child.emit('close', 0), 0)
+      }
+      return child as never
+    })
+  }
+
+  /** Tangkap console.info/console.warn selama satu pemanggilan. */
+  function captureConsole() {
+    const infos: string[] = []
+    const warns: string[] = []
+    const infoSpy = vi.spyOn(console, 'info').mockImplementation((...args: unknown[]) => {
+      infos.push(args.map((a) => String(a)).join(' '))
+    })
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation((...args: unknown[]) => {
+      warns.push(args.map((a) => String(a)).join(' '))
+    })
+    return {
+      infos,
+      warns,
+      restore() {
+        infoSpy.mockRestore()
+        warnSpy.mockRestore()
+      },
+    }
+  }
+
+  function attemptLines(captured: { infos: string[]; warns: string[] }): string[] {
+    return [...captured.infos, ...captured.warns].filter((line) => line.includes('[stt] attempt'))
+  }
+
+  function lineFor(lines: string[], engine: 'colab' | 'local' | 'groq'): string | undefined {
+    return lines.find((line) => line.includes(`engine=${engine} `))
+  }
+
+  test('Colab sukses → satu baris log engine=colab outcome=success + chars/words, tanpa isi transkrip', async () => {
+    const calls: CapturedCall[] = []
+    const fetchFn = makeRoutingFetchMock(
+      calls,
+      async () => colabOkResponse('halo dari colab'),
+      async () => groqOkResponse('tidak boleh dipakai'),
+    )
+    const captured = captureConsole()
+    try {
+      const transcript = await transcribeAudioBuffer(Buffer.from('fake-opus-bytes'), {
+        colabUrl: COLAB_URL,
+        durationSeconds: 5,
+        groqApiKey: 'test-key',
+        fetchFn,
+      })
+      assert.equal(transcript, 'halo dari colab')
+      const lines = attemptLines(captured)
+      assert.equal(lines.length, 1)
+      assert.match(lines[0], /engine=colab outcome=success/)
+      assert.match(lines[0], /durationSec=5/)
+      assert.match(lines[0], /chars=15/)
+      assert.match(lines[0], /words=3/)
+      assert.match(lines[0], /latencyMs=\d+/)
+      assert.equal(lines[0].includes('halo dari colab'), false)
+    } finally {
+      captured.restore()
+    }
+  })
+
+  test('Colab gagal (HTTP 500) → log colab failed + local success, transkrip lokal dipakai', async () => {
+    const calls: CapturedCall[] = []
+    const fetchFn = makeRoutingFetchMock(
+      calls,
+      async () => colabErrorResponse(500),
+      async () => groqOkResponse('tidak boleh dipakai'),
+    )
+    spawnLocalOk('halo dunia dari lokal')
+    const captured = captureConsole()
+    try {
+      const transcript = await transcribeAudioBuffer(Buffer.from('fake-opus-bytes'), {
+        colabUrl: COLAB_URL,
+        durationSeconds: 10,
+        groqApiKey: 'test-key',
+        fetchFn,
+      })
+      assert.equal(transcript, 'halo dunia dari lokal')
+      const lines = attemptLines(captured)
+      const colabLine = lineFor(lines, 'colab')
+      const localLine = lineFor(lines, 'local')
+      assert.ok(colabLine, 'expected colab attempt line')
+      assert.ok(localLine, 'expected local attempt line')
+      assert.match(colabLine, /outcome=failed/)
+      assert.match(colabLine, /error=.*HTTP 500/)
+      assert.match(localLine, /outcome=success/)
+      assert.match(localLine, /chars=21/)
+      assert.match(localLine, /words=4/)
+      assert.equal(captured.warns.some((w) => w.includes('[stt] attempt') && w.includes('engine=colab')), true)
+      assert.equal(lines.some((l) => l.includes('halo dunia dari lokal')), false)
+    } finally {
+      captured.restore()
+    }
+  })
+
+  test('Colab hening → log colab empty, lokal + Groq TIDAK dicoba', async () => {
+    const calls: CapturedCall[] = []
+    const fetchFn = makeRoutingFetchMock(
+      calls,
+      async () => colabOkResponse('   '),
+      async () => groqOkResponse('tidak boleh dipakai'),
+    )
+    const captured = captureConsole()
+    try {
+      const transcript = await transcribeAudioBuffer(Buffer.from('fake-opus-bytes'), {
+        colabUrl: COLAB_URL,
+        durationSeconds: 30,
+        groqApiKey: 'test-key',
+        fetchFn,
+      })
+      assert.equal(transcript, '')
+      const lines = attemptLines(captured)
+      assert.equal(lines.length, 1)
+      assert.match(lines[0], /engine=colab outcome=empty/)
+      assert.equal(spawnMock.mock.calls.length, 0)
+    } finally {
+      captured.restore()
+    }
+  })
+
+  test('URL tidak di-set → log colab skipped reason=no-url + local success', async () => {
+    const savedUrl = process.env.COLAB_STT_URL
+    const savedEnabled = process.env.COLAB_STT_ENABLED
+    spawnLocalOk('halo dunia dari lokal')
+    const captured = captureConsole()
+    try {
+      delete process.env.COLAB_STT_URL
+      delete process.env.COLAB_STT_ENABLED
+      const transcript = await transcribeAudioBuffer(Buffer.from('fake-opus-bytes'), {
+        durationSeconds: 10,
+        groqApiKey: 'test-key',
+      })
+      assert.equal(transcript, 'halo dunia dari lokal')
+      const lines = attemptLines(captured)
+      const colabLine = lineFor(lines, 'colab')
+      const localLine = lineFor(lines, 'local')
+      assert.ok(colabLine, 'expected colab attempt line')
+      assert.ok(localLine, 'expected local attempt line')
+      assert.match(colabLine, /outcome=skipped/)
+      assert.match(colabLine, /reason=no-url/)
+      assert.match(localLine, /outcome=success/)
+    } finally {
+      captured.restore()
+      if (savedUrl === undefined) delete process.env.COLAB_STT_URL
+      else process.env.COLAB_STT_URL = savedUrl
+      if (savedEnabled === undefined) delete process.env.COLAB_STT_ENABLED
+      else process.env.COLAB_STT_ENABLED = savedEnabled
+    }
+  })
+
+  test('kill-switch Colab mati → log colab skipped reason=disabled + local success', async () => {
+    spawnLocalOk('halo dunia dari lokal')
+    const captured = captureConsole()
+    try {
+      const transcript = await transcribeAudioBuffer(Buffer.from('fake-opus-bytes'), {
+        colabUrl: COLAB_URL,
+        colabEnabled: false,
+        durationSeconds: 10,
+        groqApiKey: 'test-key',
+      })
+      assert.equal(transcript, 'halo dunia dari lokal')
+      const lines = attemptLines(captured)
+      assert.match(lineFor(lines, 'colab') ?? '', /outcome=skipped/)
+      assert.match(lineFor(lines, 'colab') ?? '', /reason=disabled/)
+      assert.match(lineFor(lines, 'local') ?? '', /outcome=success/)
+    } finally {
+      captured.restore()
+    }
+  })
+
+  test('lokal gagal → Groq sukses: log local failed + groq success reason=local-failure, satu baris per upaya', async () => {
+    const calls: CapturedCall[] = []
+    const fetchFn = makeRoutingFetchMock(
+      calls,
+      async () => colabErrorResponse(500),
+      async () => groqOkResponse('transkrip dari groq'),
+    )
+    spawnLocalFail()
+    const captured = captureConsole()
+    try {
+      const transcript = await transcribeAudioBuffer(Buffer.from('fake-opus-bytes'), {
+        colabUrl: COLAB_URL,
+        durationSeconds: 10,
+        groqApiKey: 'test-key',
+        fetchFn,
+      })
+      assert.equal(transcript, 'transkrip dari groq')
+      const lines = attemptLines(captured)
+      const localLine = lineFor(lines, 'local')
+      const groqLine = lineFor(lines, 'groq')
+      assert.ok(localLine, 'expected local attempt line')
+      assert.ok(groqLine, 'expected groq attempt line')
+      assert.match(localLine, /outcome=failed/)
+      assert.match(localLine, /whisper-cli exited with code 1/)
+      assert.equal(localLine.includes('\n'), false)
+      assert.match(groqLine, /outcome=success/)
+      assert.match(groqLine, /reason=local-failure/)
+      assert.match(groqLine, /chars=19/)
+      assert.match(groqLine, /words=3/)
+      assert.equal(lines.some((l) => l.includes('transkrip dari groq')), false)
+    } finally {
+      captured.restore()
+    }
+  })
+
+  test('lokal gagal + key tidak ada → log local failed + groq skipped reason=no-key, kegagalan lokal dikembalikan', async () => {
+    spawnLocalFail()
+    const captured = captureConsole()
+    try {
+      await assert.rejects(
+        transcribeAudioBuffer(Buffer.from('fake-opus-bytes'), { durationSeconds: 10 }),
+        (err: unknown) => err instanceof Error && /whisper-cli exited with code 1/.test(err.message),
+      )
+      const lines = attemptLines(captured)
+      assert.match(lineFor(lines, 'local') ?? '', /outcome=failed/)
+      assert.match(lineFor(lines, 'groq') ?? '', /outcome=skipped/)
+      assert.match(lineFor(lines, 'groq') ?? '', /reason=no-key/)
+    } finally {
+      captured.restore()
+    }
+  })
+
+  test('transkrip mencurigakan → Groq dipanggil: log local success suspicious=true + groq success reason=suspicious-local', async () => {
+    const calls: CapturedCall[] = []
+    const fetchFn = makeRoutingFetchMock(
+      calls,
+      async () => colabErrorResponse(500),
+      async () => groqOkResponse('transkrip groq yang bagus'),
+    )
+    spawnLocalOk('dua kata')
+    const captured = captureConsole()
+    try {
+      const transcript = await transcribeAudioBuffer(Buffer.from('fake-opus-bytes'), {
+        colabUrl: COLAB_URL,
+        durationSeconds: 30,
+        groqApiKey: 'test-key',
+        fetchFn,
+      })
+      assert.equal(transcript, 'transkrip groq yang bagus')
+      const lines = attemptLines(captured)
+      const localLine = lineFor(lines, 'local')
+      const groqLine = lineFor(lines, 'groq')
+      assert.ok(localLine, 'expected local attempt line')
+      assert.ok(groqLine, 'expected groq attempt line')
+      assert.match(localLine, /outcome=success/)
+      assert.match(localLine, /suspicious=true/)
+      assert.match(groqLine, /outcome=success/)
+      assert.match(groqLine, /reason=suspicious-local/)
+    } finally {
+      captured.restore()
+    }
+  })
+
+  test('ffmpeg gagal → log local failed (tanpa Groq), error menyebut ffmpeg', async () => {
+    spawnFfmpegFail()
+    const captured = captureConsole()
+    try {
+      await assert.rejects(
+        transcribeAudioBuffer(Buffer.from('fake-opus-bytes'), { durationSeconds: 10 }),
+        (err: unknown) => err instanceof Error && /ffmpeg exited with code 1/.test(err.message),
+      )
+      const lines = attemptLines(captured)
+      assert.match(lineFor(lines, 'local') ?? '', /outcome=failed/)
+      assert.match(lineFor(lines, 'local') ?? '', /ffmpeg exited with code 1/)
+      assert.equal(lineFor(lines, 'groq'), undefined)
+    } finally {
+      captured.restore()
+    }
+  })
+})
