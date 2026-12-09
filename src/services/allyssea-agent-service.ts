@@ -1798,7 +1798,7 @@ export class AllysseaAgentService implements Service {
   private readonly prevTurnRecap = new Map<string, string>()
 
   constructor(options: AllysseaAgentServiceOptions = {}) {
-    this.baseUrl = options.baseUrl ?? process.env.AI_BASE_URL ?? 'http://127.0.0.1:20128/v1'
+    this.baseUrl = options.baseUrl ?? process.env.AI_BASE_URL ?? 'http://127.0.0.1:20131/v1'
     this.apiKey = options.apiKey ?? process.env.AI_API_KEY ?? ''
     this.modelId = options.modelId ?? process.env.AI_MODEL ?? AGENT_PRIMARY_MODEL
     this.fallbackModelId = (options.fallbackModelId ?? process.env.AI_FALLBACK_MODEL ?? '').trim()
