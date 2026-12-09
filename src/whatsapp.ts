@@ -738,7 +738,7 @@ export class WhatsAppConnection implements WhatsAppPort, NativeQuickReplyTranspo
     if (!Number.isSafeInteger(limits.maxBytes) || limits.maxBytes < 1 || limits.maxBytes > MEDIA_DOWNLOAD_MAX_BYTES) {
       throw new Error('Media download byte limit is out of bounds')
     }
-    const content = await this.storage.getMessage({ remoteJid: message.remoteJid, id: message.id })
+    const content = await this.storage.getMessage({ remoteJid: message.remoteJid, id: message.id, fromMe: message.fromMe })
     if (!content) throw new Error('Media source is no longer available')
     const currentMessage: WAMessage = {
       key: { remoteJid: message.remoteJid, id: message.id },
@@ -1427,6 +1427,10 @@ export class WhatsAppConnection implements WhatsAppPort, NativeQuickReplyTranspo
         logger: childLogger,
         msgRetryCounterCache: this.retryCounterCache,
         getMessage: (key) => this.storage.getMessage(key),
+        // Baileys 7.2.0 shrank the in-memory retry cache to 256 messages with
+        // no TTL (was 512 for 5 minutes); keep the previous sizing so retry
+        // receipts behave as before.
+        recentMessageCache: { maxMessages: 512, ttlMs: 300_000 },
       })
 
       this.socket = socket
