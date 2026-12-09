@@ -70,6 +70,18 @@ export type ModerationVerdictEvaluator = (params: {
   readonly fetchOlderChat: (beforeTimestampMs: number, limit: number) => Promise<readonly TranscriptMessageRecord[]>
 }) => Promise<ModerationVerdict>
 
+/** G1: gerbang limit harian AI — bentuk struktural yang sama seperti yang
+ * dipakai rekap/tools-search; di produksi dipenuhi AllysseaAgentService
+ * (registry 'allyssea-agent'). Sengaja struktural (bukan import kelas)
+ * supaya service ini tidak bergantung pada konstruktor agent. */
+export interface DailyUsageGate {
+  // Nama service di registry ('allyssea-agent' di produksi) — membuat
+  // interface ini memenuhi constraint Service di getServiceSafe.
+  readonly name: string
+  readonly isDailyUsageLimitReached: () => boolean
+  readonly recordExternalUsage: (inputTokens: number, outputTokens: number) => void
+}
+
 export interface LivingModeratorOptions {
   readonly databasePath?: string
   readonly whatsapp?: WhatsAppPort
@@ -490,6 +502,8 @@ export class LivingModeratorService implements Service {
     readonly reporterText: string
     readonly quotedContext?: string
     readonly fetchOlderChat: (beforeTimestampMs: number, limit: number) => Promise<readonly TranscriptMessageRecord[]>
+    /** G1: dipanggil tiap percobaan model selesai dengan pemakaian tokennya. */
+    readonly onUsage?: (inputTokens: number, outputTokens: number) => void
   }): Promise<ModerationVerdict> {
     if (this.verdictEvaluator) {
       return await this.verdictEvaluator(params)
@@ -569,6 +583,16 @@ export class LivingModeratorService implements Service {
       })
 
       const steps = await res.steps
+      // G1: catat pemakaian percobaan ini (pola yang sama dengan
+      // sleep-consolidation) — primer dan fallback masing-masing
+      // tercatat, jadi semua token moderasi masuk akuntansi harian.
+      try {
+        const usage = await res.usage
+        if (usage) params.onUsage?.(usage.inputTokens ?? 0, usage.outputTokens ?? 0)
+      } catch {
+        // Pemakaian tidak tersedia — verdict tetap dipakai; akuntansi
+        // turn agent induk tetap menjadi sumber utama.
+      }
       if (!capturedVerdict) {
         const tc = steps.flatMap((s) => s.toolCalls || []).find((c) => c.toolName === 'submit_verdict')
         if (tc && 'input' in tc) {
@@ -599,6 +623,70 @@ export class LivingModeratorService implements Service {
         publicReply: 'Belum ditemukan bukti pelanggaran yang jelas di riwayat chat saat ini ya.',
       }
     )
+  }
+
+  // G1 (P0): limit harian habis — laporan TIDAK dibuang dan TIDAK
+  // dihitung sebagai laporan palsu. Laporan diteruskan apa adanya ke
+  // Kotak Laporan Staf dengan penanda jelas bahwa evaluasi AI dilewati
+  // karena limit harian habis, supaya Staf menindaklanjuti manual.
+  // Bila kotak laporan belum terkonfigurasi / pengiriman gagal, pelapor
+  // diminta mengirim ulang lewat `!report` — laporan darurat tidak
+  // boleh hilang diam-diam.
+  private async forwardReportToStaffWithoutEvaluation(args: {
+    readonly input: LivingModeratorInput
+    readonly targetGroupJid: string
+    readonly reporterJid: string
+    readonly reporterBare: string
+    readonly quotedContext?: string
+    readonly suggestSvc: SuggestionService | undefined
+    readonly suiteSvc: GroupModerationSuiteService | undefined
+    readonly actorJid: string
+    readonly isGroup: boolean
+  }): Promise<LivingModeratorResult> {
+    const origin = args.isGroup ? 'grup OOC' : 'DM pelapor (grup OOC)'
+    const forwardText = [
+      '🚨 *Laporan diteruskan TANPA evaluasi AI — limit harian AI habis*',
+      `• *Asal:* ${origin}`,
+      `• *Grup:* \`${args.targetGroupJid}\``,
+      `• *Pelapor:* @${args.reporterBare.split('@')[0]}`,
+      `• *Laporan:* ${args.input.instruction}`,
+      ...(args.quotedContext ? [`• *Pesan yang di-reply:* ${args.quotedContext}`] : []),
+      '• *Status:* Belum diverifikasi (evaluasi AI dilewati karena limit harian habis). Mohon ditindaklanjuti manual oleh Staf.',
+    ].join('\n')
+    let forwarded = false
+    const boxGroup = args.suggestSvc?.getBoxGroup('report', this.whatsapp?.userJid)
+    if (boxGroup && this.whatsapp?.sendText) {
+      try {
+        await this.whatsapp.sendText(boxGroup, forwardText, { mentions: [args.reporterJid] })
+        forwarded = true
+      } catch (err) {
+        this.logger?.warn({ err, boxGroup }, 'failed to forward report to staff box without AI evaluation')
+      }
+    }
+    this.recordModerationAudit(args.suiteSvc, args.targetGroupJid, args.actorJid, 'living_moderator_verdict', args.reporterJid, {
+      valid: false,
+      reason: forwarded ? 'daily_limit_forwarded_to_staff' : 'daily_limit_forward_failed',
+      reporterBare: args.reporterBare,
+      forwarded,
+    })
+    if (!forwarded) {
+      return {
+        handled: true,
+        valid: false,
+        executedActions: [],
+        replyText:
+          'Limit harian AI sudah habis, jadi aku belum bisa memverifikasi laporanmu, dan penerusan otomatis ke Staf juga gagal (Kotak Laporan belum terkonfigurasi atau pengiriman gagal). Tolong kirim ulang lewat `!report <kronologi>` sambil lampirkan bukti, atau hubungi Staf langsung ya.',
+        reason: 'daily_limit_forward_failed',
+      }
+    }
+    return {
+      handled: true,
+      valid: false,
+      executedActions: ['forward_to_staff:report_box'],
+      replyText:
+        'Limit harian AI sudah habis, jadi laporanmu tidak sempat diverifikasi AI — tapi sudah kuteruskan ke Staf tanpa evaluasi AI untuk ditindaklanjuti manual. Terima kasih sudah melapor ya.',
+      reason: 'daily_limit_forwarded_to_staff',
+    }
   }
 
   async handleReport(input: LivingModeratorInput): Promise<LivingModeratorResult> {
@@ -696,6 +784,33 @@ export class LivingModeratorService implements Service {
     const suggestSvc = getServiceSafe<SuggestionService>(input.services, 'suggestion')
     const actorJid = whatsapp.userJid ?? '6285181696890@s.whatsapp.net'
 
+    // G1 (P0): gate limit harian SEBELUM evaluasi LLM — pola yang sama
+    // dengan sleep-consolidation (cek di sini, catat lewat onUsage di
+    // bawah). Bila limit habis, laporan TIDAK dibuang: diteruskan ke
+    // Staf tanpa evaluasi AI (forwardReportToStaffWithoutEvaluation).
+    // Gate tidak ditemukan = fail-open (perilaku lama), sama seperti
+    // jalur non-agent lain; pembacaan gate yang gagal juga fail-open.
+    const dailyUsageGate = getServiceSafe<DailyUsageGate>(input.services, 'allyssea-agent')
+    let dailyLimitReached = false
+    try {
+      dailyLimitReached = dailyUsageGate?.isDailyUsageLimitReached() ?? false
+    } catch (err) {
+      this.logger?.warn({ err }, 'LivingModerator daily usage gate read failed; failing open')
+    }
+    if (dailyLimitReached) {
+      return await this.forwardReportToStaffWithoutEvaluation({
+        input,
+        targetGroupJid,
+        reporterJid,
+        reporterBare,
+        quotedContext,
+        suggestSvc,
+        suiteSvc,
+        actorJid,
+        isGroup,
+      })
+    }
+
     const verdict = await this.evaluateWithLlm({
       sopMarkdown: this.loadSopMarkdown(),
       transcriptBlock: this.formatTranscriptBlock(transcriptRecords),
@@ -703,6 +818,15 @@ export class LivingModeratorService implements Service {
       reporterText: input.instruction,
       quotedContext,
       fetchOlderChat,
+      // G1 (P0): catat pemakaian token tiap percobaan model (primer +
+      // fallback) ke akuntansi harian yang sama — tanpa menghitung turn.
+      onUsage: (inputTokens, outputTokens) => {
+        try {
+          dailyUsageGate?.recordExternalUsage(inputTokens, outputTokens)
+        } catch (err) {
+          this.logger?.warn({ err }, 'LivingModerator failed to record daily usage; continuing')
+        }
+      },
     })
 
     const activeFindings = verdict.valid

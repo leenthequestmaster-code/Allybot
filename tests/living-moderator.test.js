@@ -3,6 +3,7 @@ import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
+import { createServer } from 'node:http'
 import pino from 'pino'
 import {
   LivingModeratorService,
@@ -14,6 +15,7 @@ import { PlatformGuardrailService } from '../dist/services/platform-guardrail-se
 import { GroupSafetyService } from '../dist/services/group-safety-service.js'
 import { GroupModerationSuiteService } from '../dist/services/group-moderation-suite-service.js'
 import { detectChlonaWake } from '../dist/services/chlona-wake-gate.js'
+import { AllysseaAgentService } from '../dist/services/allyssea-agent-service.js'
 
 const logger = pino({ level: 'silent' })
 
@@ -84,7 +86,8 @@ function createTestEnv(dir, overrides = {}) {
   const suggest = {
     name: 'suggestion',
     getBoxGroup(type) {
-      return type === 'report' ? '120363433777737475@g.us' : undefined
+      if (type !== 'report') return undefined
+      return 'reportBoxJid' in overrides ? overrides.reportBoxJid : '120363433777737475@g.us'
     },
   }
 
@@ -95,6 +98,7 @@ function createTestEnv(dir, overrides = {}) {
     ['group-moderation-suite', suite],
     ['gatekeeper', gatekeeper],
     ['suggestion', suggest],
+    ...Object.entries(overrides.extraServices ?? {}),
   ])
   const services = {
     has: (name) => map.has(name),
@@ -114,6 +118,60 @@ function createTestEnv(dir, overrides = {}) {
     clock, advanceTime, deleted, settingsUpdates, participantUpdates, sentTexts,
     whatsapp, chatHistory, safety, suite, services,
   }
+}
+
+// G1: stub model OpenAI-compatible (SSE) yang menjawab submit_verdict +
+// usage — pola yang sama dengan stub di tests/daily-cap-gate.test.js.
+function startStubModerator({ verdict, promptTokens = 500, completionTokens = 50 } = {}) {
+  const args = JSON.stringify(verdict)
+  let requests = 0
+  const server = createServer((req, res) => {
+    if (req.method !== 'POST' || !req.url.endsWith('/chat/completions')) {
+      res.writeHead(404)
+      res.end()
+      return
+    }
+    requests += 1
+    req.on('data', () => {})
+    req.on('end', () => {
+      const mid = Math.floor(args.length / 2)
+      const chunk1 = JSON.stringify({
+        id: 'stub-1', object: 'chat.completion.chunk', created: 1730000000, model: 'stub-model',
+        choices: [{ index: 0, delta: { role: 'assistant', content: null, tool_calls: [{ index: 0, id: 'call-stub-1', type: 'function', function: { name: 'submit_verdict', arguments: args.slice(0, mid) } }] }, finish_reason: null }],
+      })
+      const chunk2 = JSON.stringify({
+        id: 'stub-1', object: 'chat.completion.chunk', created: 1730000000, model: 'stub-model',
+        choices: [{ index: 0, delta: { tool_calls: [{ index: 0, function: { arguments: args.slice(mid) } }] }, finish_reason: null }],
+      })
+      const chunk3 = JSON.stringify({
+        id: 'stub-1', object: 'chat.completion.chunk', created: 1730000000, model: 'stub-model',
+        choices: [{ index: 0, delta: {}, finish_reason: 'tool_calls' }],
+        usage: { prompt_tokens: promptTokens, completion_tokens: completionTokens, total_tokens: promptTokens + completionTokens },
+      })
+      res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-cache', Connection: 'keep-alive' })
+      res.write(`data: ${chunk1}\n\n`)
+      res.write(`data: ${chunk2}\n\n`)
+      res.write(`data: ${chunk3}\n\n`)
+      res.write('data: [DONE]\n\n')
+      res.end()
+    })
+  })
+  return new Promise((resolve) => {
+    server.listen(0, '127.0.0.1', () => {
+      const { port } = server.address()
+      resolve({
+        baseUrl: `http://127.0.0.1:${port}/v1`,
+        get requests() { return requests },
+        close: () => new Promise((r) => server.close(r)),
+      })
+    })
+  })
+}
+
+// G1: gate limit harian yang sesungguhnya (bukan mock) — limit kecil
+// membuat gate tertutup setelah recordDailyUsage mencapai 100%.
+function makeDailyUsageGate(limitTokens = 100_000) {
+  return new AllysseaAgentService({ apiKey: 'test-key', dailyUsageLimitTokens: limitTokens, logger })
 }
 
 test('isModerationReportIntent & bareJid accurately identify reports without hijacking normal commands', () => {
@@ -577,6 +635,255 @@ test('LivingModerator records a verdict row when no violation is found (P1/G2)',
     const after = env.suite.verifyAuditChain(env.groupJid)
     assert.equal(after.valid, true)
     assert.ok(after.totalEvents >= before + 1, `audit chain harus bertambah >=1 (putusan), sebelum=${before} sesudah=${after.totalEvents}`)
+    mod.shutdown()
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('G1 (P0): limit harian habis — laporan diteruskan ke Staf tanpa evaluasi AI, bukan dibuang', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'living-mod-g1-cap-'))
+  try {
+    const gate = makeDailyUsageGate(1000)
+    gate.recordDailyUsage(1000, 0) // tepat 100% — gate tertutup
+    assert.equal(gate.isDailyUsageLimitReached(), true)
+    const env = createTestEnv(dir, { extraServices: { 'allyssea-agent': gate } })
+    await env.chatHistory.recordMessage({
+      id: 'MSG-G1-OFFENDER',
+      remoteJid: env.groupJid,
+      senderJid: env.offenderJid,
+      pushName: 'Offender',
+      text: 'join server sebelah https://bit.ly/abc',
+      timestamp: env.clock() - 1000,
+      fromMe: false,
+    })
+    let evaluatorCalled = false
+    const mod = new LivingModeratorService({
+      databasePath: env.dbPath,
+      whatsapp: env.whatsapp,
+      botOwnerJid: env.ownerJid,
+      clock: env.clock,
+      logger,
+      verdictEvaluator: async () => {
+        evaluatorCalled = true
+        return { valid: true, findings: [], publicReply: 'nope' }
+      },
+    })
+    await mod.initialize({ logger, services: env.services, commands: {}, events: {}, messageGates: {}, config: {} })
+    const before = env.suite.verifyAuditChain(env.groupJid).totalEvents
+    const message = {
+      id: 'rep-g1-1',
+      remoteJid: env.groupJid,
+      senderJid: env.reporterJid,
+      text: 'Chlona ada yang promosi',
+      timestamp: env.clock(),
+      fromMe: false,
+    }
+    const res = await mod.handleReport({ message, instruction: 'ada yang promosi link luar', services: env.services })
+    assert.equal(evaluatorCalled, false, 'evaluasi LLM tidak boleh dipanggil saat limit habis')
+    assert.equal(res.handled, true)
+    assert.equal(res.valid, false)
+    assert.equal(res.reason, 'daily_limit_forwarded_to_staff')
+    assert.deepEqual(res.executedActions, ['forward_to_staff:report_box'])
+    assert.match(res.replyText, /kuteruskan ke Staf/i)
+    // Diteruskan ke Kotak Laporan Staf dengan penanda tanpa evaluasi AI.
+    const forwarded = env.sentTexts.find((s) => s.remoteJid === '120363433777737475@g.us')
+    assert.ok(forwarded, 'laporan harus diteruskan ke kotak laporan staf')
+    assert.match(forwarded.text, /TANPA evaluasi AI/)
+    assert.match(forwarded.text, /limit harian AI habis/)
+    assert.match(forwarded.text, /promosi link luar/)
+    // Tercatat di rantai audit; tidak ada sanksi; ledger tidak bertambah.
+    const after = env.suite.verifyAuditChain(env.groupJid)
+    assert.equal(after.valid, true)
+    assert.ok(after.totalEvents >= before + 1, `audit chain harus bertambah >=1, sebelum=${before} sesudah=${after.totalEvents}`)
+    assert.equal(env.deleted.length, 0)
+    assert.equal(env.safety.countActiveWarnings(env.groupJid, env.offenderJid, env.clock()), 0)
+    assert.equal(gate.getDailyUsage().totalTokens, 1000)
+    // Bukan laporan palsu: laporan kedua yang sama tetap diteruskan,
+    // bukan kena cooldown laporan palsu.
+    const res2 = await mod.handleReport({
+      message: { ...message, id: 'rep-g1-2' },
+      instruction: 'ada yang promosi link luar',
+      services: env.services,
+    })
+    assert.equal(res2.reason, 'daily_limit_forwarded_to_staff')
+    mod.shutdown()
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('G1 (P0): limit harian habis tanpa kotak laporan — pelapor diarahkan ke !report, laporan tidak hilang diam-diam', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'living-mod-g1-nobox-'))
+  try {
+    const gate = makeDailyUsageGate(1000)
+    gate.recordDailyUsage(1000, 0)
+    const env = createTestEnv(dir, { extraServices: { 'allyssea-agent': gate }, reportBoxJid: null })
+    let evaluatorCalled = false
+    const mod = new LivingModeratorService({
+      databasePath: env.dbPath,
+      whatsapp: env.whatsapp,
+      botOwnerJid: env.ownerJid,
+      clock: env.clock,
+      logger,
+      verdictEvaluator: async () => {
+        evaluatorCalled = true
+        return { valid: true, findings: [], publicReply: 'nope' }
+      },
+    })
+    await mod.initialize({ logger, services: env.services, commands: {}, events: {}, messageGates: {}, config: {} })
+    const res = await mod.handleReport({
+      message: {
+        id: 'rep-g1-3',
+        remoteJid: env.groupJid,
+        senderJid: env.reporterJid,
+        text: 'Chlona ada yang spam',
+        timestamp: env.clock(),
+        fromMe: false,
+      },
+      instruction: 'ada yang spam beruntun',
+      services: env.services,
+    })
+    assert.equal(evaluatorCalled, false)
+    assert.equal(res.handled, true)
+    assert.equal(res.valid, false)
+    assert.equal(res.reason, 'daily_limit_forward_failed')
+    assert.match(res.replyText, /!report/)
+    assert.equal(env.sentTexts.length, 0, 'tidak ada penerusan karena kotak laporan tidak terkonfigurasi')
+    assert.equal(env.deleted.length, 0)
+    mod.shutdown()
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('G1 (P0): limit tersedia — evaluasi LLM jalan dan pemakaiannya tercatat di ledger yang sama', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'living-mod-g1-usage-'))
+  try {
+    const gate = makeDailyUsageGate(100_000)
+    const env = createTestEnv(dir, { extraServices: { 'allyssea-agent': gate } })
+    await env.chatHistory.recordMessage({
+      id: 'MSG-G1-STUB',
+      remoteJid: env.groupJid,
+      senderJid: env.offenderJid,
+      pushName: 'Offender',
+      text: 'join server sebelah https://bit.ly/abc',
+      timestamp: env.clock() - 1000,
+      fromMe: false,
+    })
+    const stub = await startStubModerator({
+      verdict: {
+        valid: true,
+        findings: [{
+          sopId: 'SOP-03',
+          targetJid: env.offenderJid,
+          messageIds: ['MSG-G1-STUB'],
+          reason: 'Promosi link server lain',
+        }],
+        publicReply: 'Pelanggaran promosi ditindak.',
+      },
+    })
+    try {
+      // Tanpa verdictEvaluator: jalur LLM asli (stub) yang dipakai.
+      const mod = new LivingModeratorService({
+        databasePath: env.dbPath,
+        whatsapp: env.whatsapp,
+        botOwnerJid: env.ownerJid,
+        baseUrl: stub.baseUrl,
+        apiKey: 'stub-key',
+        modelId: 'stub-model',
+        clock: env.clock,
+        logger,
+      })
+      await mod.initialize({ logger, services: env.services, commands: {}, events: {}, messageGates: {}, config: {} })
+      const res = await mod.handleReport({
+        message: {
+          id: 'rep-g1-4',
+          remoteJid: env.groupJid,
+          senderJid: env.reporterJid,
+          text: 'Chlona ada yang promosi',
+          timestamp: env.clock(),
+          fromMe: false,
+        },
+        instruction: 'ada yang promosi link luar',
+        services: env.services,
+      })
+      assert.equal(stub.requests, 1, 'evaluasi LLM dipanggil tepat 1x')
+      assert.equal(res.handled, true)
+      assert.equal(res.valid, true)
+      assert.equal(res.reason, 'executed_sop')
+      assert.equal(env.deleted.length, 1)
+      assert.equal(env.deleted[0].key.id, 'MSG-G1-STUB')
+      assert.equal(env.safety.countActiveWarnings(env.groupJid, env.offenderJid, env.clock()), 1)
+      // Pemakaian stub (500 in + 50 out) tercatat di ledger yang sama,
+      // tanpa menghitung turn.
+      const usage = gate.getDailyUsage()
+      assert.equal(usage.totalTokens, 550)
+      assert.equal(usage.turns, 0)
+      mod.shutdown()
+    } finally {
+      await stub.close()
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('G1 (P0): limit tersedia — jalur evaluator tetap jalan normal (gate terbuka tidak memblokir)', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'living-mod-g1-open-'))
+  try {
+    const gate = makeDailyUsageGate(100_000)
+    const env = createTestEnv(dir, { extraServices: { 'allyssea-agent': gate } })
+    await env.chatHistory.recordMessage({
+      id: 'MSG-G1-OPEN',
+      remoteJid: env.groupJid,
+      senderJid: env.offenderJid,
+      pushName: 'Offender',
+      text: 'join server sebelah https://bit.ly/abc',
+      timestamp: env.clock() - 1000,
+      fromMe: false,
+    })
+    let evaluatorCalled = false
+    const mod = new LivingModeratorService({
+      databasePath: env.dbPath,
+      whatsapp: env.whatsapp,
+      botOwnerJid: env.ownerJid,
+      clock: env.clock,
+      logger,
+      verdictEvaluator: async () => {
+        evaluatorCalled = true
+        return {
+          valid: true,
+          findings: [{
+            sopId: 'SOP-03',
+            targetJid: env.offenderJid,
+            messageIds: ['MSG-G1-OPEN'],
+            reason: 'Promosi link server lain',
+          }],
+          publicReply: 'Pelanggaran promosi ditindak.',
+        }
+      },
+    })
+    await mod.initialize({ logger, services: env.services, commands: {}, events: {}, messageGates: {}, config: {} })
+    const res = await mod.handleReport({
+      message: {
+        id: 'rep-g1-5',
+        remoteJid: env.groupJid,
+        senderJid: env.reporterJid,
+        text: 'Chlona ada yang promosi',
+        timestamp: env.clock(),
+        fromMe: false,
+      },
+      instruction: 'ada yang promosi link luar',
+      services: env.services,
+    })
+    assert.equal(evaluatorCalled, true)
+    assert.equal(res.handled, true)
+    assert.equal(res.valid, true)
+    assert.equal(env.deleted.length, 1)
+    assert.equal(env.deleted[0].key.id, 'MSG-G1-OPEN')
+    // Evaluator bukan panggilan LLM nyata — tidak ada token yang dicatat.
+    assert.equal(gate.getDailyUsage().totalTokens, 0)
     mod.shutdown()
   } finally {
     rmSync(dir, { recursive: true, force: true })
