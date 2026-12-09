@@ -1,4 +1,5 @@
 import { safeFetch as fetch, assertPublicHttpUrl, boundedBuffer, MAX_MEDIA_BYTES, MAX_JSON_BYTES } from './downloader/safe-fetch.js'
+import { resolveYoutubeJs } from './youtubejs-fallback.js'
 import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
 
@@ -208,6 +209,12 @@ export async function resolveYtDlp(url: string, platform = 'unknown'): Promise<M
       platform: (platform as any) || 'unknown',
     }
   } catch {
+    // Tier 2 (YouTube saja): yt-dlp gagal total (spawn/timeout/parse).
+    // Batasan: sebagian video butuh PoToken, InnerTube tidak
+    // terdokumentasi dan bisa berubah; lihat youtubejs-fallback.ts.
+    if (platform === 'youtube') {
+      return resolveYoutubeJs(url)
+    }
     return null
   }
 }

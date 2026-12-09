@@ -59,6 +59,7 @@
     "suncalc": "^2.1.1",
     "ultra-igdl": "^1.0.3",
     "youtube-sr": "^4.3.12",
+    "youtubei.js": "18.3.0",
     "zod": "^4.6.5"
   },
   "overrides": {

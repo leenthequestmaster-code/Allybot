@@ -29,6 +29,15 @@ function fixture(rel, overrides = {}) {
   const module = { exports: {} }
   function mockRequire(id) {
     if (id.endsWith('safe-fetch.js')) return safe
+    if (id.endsWith('youtubejs-fallback.js')) {
+      const fbFile = resolve(root, 'src/services/youtubejs-fallback.ts')
+      const fbSource = readFileSync(fbFile, 'utf8')
+      const fbCompiled = ts.transpileModule(fbSource, { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, esModuleInterop: true } }).outputText
+      const fbModule = { exports: {} }
+      vm.runInNewContext(fbCompiled, { module: fbModule, exports: fbModule.exports, require: mockRequire, URL, URLSearchParams, Headers, Response, Buffer, AbortSignal, AbortController, setTimeout, clearTimeout, console }, { filename: fbFile })
+      return fbModule.exports
+    }
+    if (id === 'youtubei.js') return overrides.youtubeJs ?? { Innertube: class { static async create() { throw new Error('youtubei.js is not mocked in this fixture') } } }
     if (id.endsWith('circuit.js')) return { CircuitBreaker: class { execute(fn) { return fn() } }, CircuitOpenError: class extends Error {} }
     if (id.includes('/adapters/')) {
       const text = readFileSync(resolve(dirname(file), id.replace(/\.js$/, '.ts')), 'utf8')
@@ -38,7 +47,7 @@ function fixture(rel, overrides = {}) {
       const symbol = name + 'Adapter'
       return { [symbol]: { name, match: vm.runInNewContext(regex), resolve: async () => ({ media: [{ size: overrides.size ?? null }], meta: {} }) } }
     }
-    if (id === 'node:child_process') return { execFile: (...args) => { state.exec++; args.at(-1)(null, '{}', '') } }
+    if (id === 'node:child_process') return { execFile: (...args) => { state.exec++; args.at(-1)(overrides.execError ? new Error('yt-dlp spawn failed') : null, { stdout: '{}', stderr: '' }) } }
     if (id.startsWith('.') || id === 'pino') return {}
     return require(id)
   }
@@ -123,4 +132,33 @@ test('delivery allows three active plus twelve queued and rejects overflow', asy
   for(let i=0;i<15;i++){ await new Promise(r=>setImmediate(r)); releases.shift()?.() }
   await Promise.all(jobs)
   assert.equal(peak,3)
+})
+function fakeYoutubeJs(state) {
+  return { Innertube: class { static async create() { state.created++; return { getInfo: async () => ({
+    basic_info: { id: 'dQw4w9WgXcQ', title: 'T', author: 'A', duration: 42, thumbnail: [{ url: 'https://i.ytimg.com/x.jpg' }] },
+    streaming_data: {
+      formats: [{ mime_type: 'video/mp4; codecs="avc1.64001F, mp4a.40.2"', has_audio: true, has_video: true, quality_label: '720p', height: 720, bitrate: 1000, url: 'https://cdn.example/v.mp4' }],
+      adaptive_formats: [{ mime_type: 'audio/mp4; codecs="mp4a.40.2"', has_audio: true, has_video: false, bitrate: 128000, url: 'https://cdn.example/a.m4a' }],
+    },
+  }) } } } }
+}
+test('multidl falls back to YouTube.js when yt-dlp fails (YouTube only)', async () => {
+  const yt = { created: 0 }
+  const {api, state} = fixture('src/services/multidl.ts', { execError: true, youtubeJs: fakeYoutubeJs(yt) })
+  const result = await api.resolveYtDlp('https://www.youtube.com/watch?v=dQw4w9WgXcQ', 'youtube')
+  assert.equal(state.exec, 1) // PR #65: tanpa YTDLP_PROXY hanya 1 percobaan (percobaan proxy SOCKS mati dihapus); sebelum #65 selalu 2
+  assert.equal(yt.created, 1)
+  assert.equal(result?.platform, 'youtube')
+  assert.equal(result?.playUrl, 'https://cdn.example/v.mp4')
+  assert.equal(result?.musicUrl, 'https://cdn.example/a.m4a')
+})
+test('multidl does not call YouTube.js when yt-dlp succeeds or the platform is not YouTube', async () => {
+  const yt = { created: 0 }
+  const ok = fixture('src/services/multidl.ts', { youtubeJs: fakeYoutubeJs(yt) })
+  const okResult = await ok.api.resolveYtDlp('https://www.youtube.com/watch?v=dQw4w9WgXcQ', 'youtube')
+  assert.equal(yt.created, 0)
+  assert.equal(okResult?.platform, 'youtube')
+  const fb = fixture('src/services/multidl.ts', { execError: true, youtubeJs: fakeYoutubeJs(yt) })
+  assert.equal(await fb.api.resolveYtDlp('https://www.facebook.com/reel/123', 'facebook'), null)
+  assert.equal(yt.created, 0)
 })
