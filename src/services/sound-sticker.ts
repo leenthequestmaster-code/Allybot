@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { promisify } from 'node:util'
 import { STICKER_CROP_FILTER } from '../media.js'
+import { analyzeImageBufferSmartCrop, analyzeVideoFileSmartCrop, explicitCropFilter, type SmartCropWindow } from './smart-crop.js'
 
 const execFileAsync = promisify(execFile)
 
@@ -25,13 +26,15 @@ function execFfmpeg(args: readonly string[], timeoutMs = 25_000): Promise<{ stdo
   })
 }
 
-export function soundStickerVideoFilter(fps: number, autocrop: boolean): string {
+export function soundStickerVideoFilter(fps: number, autocrop: boolean, window?: SmartCropWindow | null): string {
+  if (autocrop && window) return `fps=${fps},${explicitCropFilter(window)},scale=512:512,format=rgba`
   return autocrop
     ? `fps=${fps},${STICKER_CROP_FILTER},scale=512:512,format=rgba`
     : `fps=${fps},scale=512:512:force_original_aspect_ratio=decrease,pad=512:512:(ow-iw)/2:(oh-ih)/2:color=0x00000000,format=rgba`
 }
 
-export function soundStickerImageFilter(autocrop: boolean): string {
+export function soundStickerImageFilter(autocrop: boolean, window?: SmartCropWindow | null): string {
+  if (autocrop && window) return `${explicitCropFilter(window)},scale=512:512,format=rgba`
   return autocrop
     ? `${STICKER_CROP_FILTER},scale=512:512,format=rgba`
     : 'scale=512:512:force_original_aspect_ratio=decrease,pad=512:512:(ow-iw)/2:(oh-ih)/2:color=0x00000000,format=rgba'
@@ -90,6 +93,15 @@ export async function buildSoundStickerAssets(input: {
       : 5
     const durationSeconds = Math.max(1, Math.min(SOUND_STICKER_MAX_DURATION_SEC, Math.round(parsedSec || 5)))
 
+    // Smart crop: analisis konten sekali, gagal/ragu → center (null).
+    // Video: frame tengah file; gambar: buffer langsung. Stiker mentah
+    // tidak lewat filter, jadi tidak perlu analisis.
+    const smartWindow: SmartCropWindow | null = !autocrop || input.visualKind === 'sticker'
+      ? null
+      : input.visualKind === 'video'
+        ? await analyzeVideoFileSmartCrop(visualPath).catch(() => null)
+        : await analyzeImageBufferSmartCrop(input.visualBuffer).catch(() => null)
+
     const outWebpPath = join(workDir, 'out.webp')
     const isVideoVisual = input.visualKind === 'video'
     let stickerBuffer: Buffer | undefined
@@ -105,7 +117,7 @@ export async function buildSoundStickerAssets(input: {
           '-i', visualPath,
           '-t', String(Math.min(durationSeconds, 8)),
           '-an',
-          '-vf', soundStickerVideoFilter(preset.fps, autocrop),
+          '-vf', soundStickerVideoFilter(preset.fps, autocrop, smartWindow),
           '-c:v', 'libwebp_anim',
           '-loop', '0',
           '-preset', 'default',
@@ -121,7 +133,7 @@ export async function buildSoundStickerAssets(input: {
     } else {
       await execFfmpeg([
         '-i', visualPath,
-        '-vf', soundStickerImageFilter(autocrop),
+        '-vf', soundStickerImageFilter(autocrop, smartWindow),
         '-c:v', 'libwebp',
         '-q:v', '75',
         outWebpPath,

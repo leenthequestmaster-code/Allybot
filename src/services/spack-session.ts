@@ -11,6 +11,7 @@ import { promisify } from 'node:util'
 import { deflateRawSync } from 'node:zlib'
 import sharp from 'sharp'
 import { STICKER_CROP_FILTER } from '../media.js'
+import { analyzeVideoFileSmartCrop, explicitCropFilter } from './smart-crop.js'
 
 const execFileAsync = promisify(execFile)
 
@@ -132,6 +133,8 @@ async function toStaticWebpUnder100Kb(imageBuffer: Buffer, autocrop = true): Pro
   let buf = await sharp(imageBuffer)
     .resize(512, 512, {
       fit: autocrop ? 'cover' : 'contain',
+      // attention = smartcrop libvips: crop mengarah ke subjek.
+      position: autocrop ? 'attention' : undefined,
       background: { r: 0, g: 0, b: 0, alpha: 0 },
     })
     .webp({ quality, effort: 4 })
@@ -142,6 +145,7 @@ async function toStaticWebpUnder100Kb(imageBuffer: Buffer, autocrop = true): Pro
     buf = await sharp(imageBuffer)
       .resize(512, 512, {
         fit: autocrop ? 'cover' : 'contain',
+        position: autocrop ? 'attention' : undefined,
         background: { r: 0, g: 0, b: 0, alpha: 0 },
       })
       .webp({ quality, effort: 4 })
@@ -160,6 +164,10 @@ async function videoToAnimatedWebpUnder500Kb(videoBuffer: Buffer, autocrop = tru
     const inPath = join(workDir, 'in.mp4')
     const outPath = join(workDir, 'out.webp')
     await writeFile(inPath, videoBuffer)
+    // Smart crop: satu frame tengah dianalisis sekali; gagal → center (null).
+    const smartWindow = autocrop
+      ? await analyzeVideoFileSmartCrop(inPath).catch(() => null)
+      : null
     let latest: Buffer | undefined
     for (const preset of [
       { fps: 10, quality: 55, sec: 6 },
@@ -171,9 +179,11 @@ async function videoToAnimatedWebpUnder500Kb(videoBuffer: Buffer, autocrop = tru
         [
           '-hide_banner', '-y', '-i', inPath,
           '-t', String(preset.sec), '-an',
-          '-vf', autocrop
-            ? `fps=${preset.fps},${STICKER_CROP_FILTER},scale=512:512,format=rgba`
-            : `fps=${preset.fps},scale=512:512:force_original_aspect_ratio=decrease,pad=512:512:(ow-iw)/2:(oh-ih)/2:color=0x00000000,format=rgba`,
+          '-vf', autocrop && smartWindow
+            ? `fps=${preset.fps},${explicitCropFilter(smartWindow)},scale=512:512,format=rgba`
+            : autocrop
+              ? `fps=${preset.fps},${STICKER_CROP_FILTER},scale=512:512,format=rgba`
+              : `fps=${preset.fps},scale=512:512:force_original_aspect_ratio=decrease,pad=512:512:(ow-iw)/2:(oh-ih)/2:color=0x00000000,format=rgba`,
           '-c:v', 'libwebp_anim', '-loop', '0', '-preset', 'default', '-q:v', String(preset.quality),
           outPath,
         ],
