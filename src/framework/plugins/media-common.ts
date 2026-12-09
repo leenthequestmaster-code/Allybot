@@ -1,6 +1,7 @@
-import type { CommandContext, CoreMediaDescriptor, WhatsAppMediaSource } from '../contracts.js'
+import type { CommandContext, CoreMediaDescriptor, ServiceRegistryLike, WhatsAppMediaSource } from '../contracts.js'
 import { FfmpegMediaTransformer, MEDIA_TRANSFORM_HARD_OUTPUT_MAX_BYTES, MEDIA_TRANSFORM_MAX_OUTPUT_BYTES, MediaTransformError, type MediaTransformer } from '../../media.js'
 import { setStickerExif } from '../../services/sticker-exif.js'
+import type { UserStickerSettingsService } from '../../services/user-sticker-settings-service.js'
 import { unlink } from 'node:fs/promises'
 
 const MEDIA_INPUT_MAX_BYTES = 3 * 1024 * 1024
@@ -28,6 +29,27 @@ function safeMediaFailure(error: unknown): string {
   if (error instanceof MediaTransformError && error.code === 'output_limit') return 'Hasilnya terlalu besar untuk dikirim nih~ 📦'
   if (error instanceof MediaTransformError && error.code === 'timeout') return 'Prosesnya terlalu lama nih, coba file yang lebih kecil ya~ ⏳'
   return 'Gagal diproses nih, coba lagi pakai file lain ya~ 🙏'
+}
+
+export function getUserStickerSettingsService(services: ServiceRegistryLike): UserStickerSettingsService | undefined {
+  try {
+    if (!services.has('user-sticker-settings')) return undefined
+    return services.get<UserStickerSettingsService>('user-sticker-settings')
+  } catch {
+    return undefined
+  }
+}
+
+// Baca setting autocrop pengirim; fail-open ke default ON bila service
+// tidak terdaftar, sender tidak diketahui, atau DB error.
+export function resolveAutocropEnabled(services: ServiceRegistryLike, senderJid?: string): boolean {
+  const settings = getUserStickerSettingsService(services)
+  if (!settings) return true
+  try {
+    return settings.isAutocropEnabled(senderJid)
+  } catch {
+    return true
+  }
 }
 
 async function transformAndSend(
@@ -94,7 +116,9 @@ async function transformAndSend(
       return
     }
 
-    let data = await transformer.transform(downloaded.data, downloaded.mimeType, downloaded.kind, target)
+    // Auto-crop hanya berlaku untuk stiker; target lain tidak terpengaruh.
+    const autocrop = target === 'sticker' ? resolveAutocropEnabled(context.services, context.message.senderJid) : true
+    let data = await transformer.transform(downloaded.data, downloaded.mimeType, downloaded.kind, target, { autocrop })
     if (target === 'sticker') {
       const defaultPack = 'Allybot Stickers'
       const defaultAuthor = context.message.pushName || 'Cyrus'

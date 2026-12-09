@@ -2416,10 +2416,13 @@ export class VisualCardService {
     topText: string,
     bottomText: string,
     sizePercent = 50,
+    autocrop = true,
   ): Promise<Buffer> {
     const resized = await sharp(imageBuffer)
       .resize(512, 512, {
-        fit: 'inside',
+        // cover = isi penuh 512x512 dengan crop tengah (autocrop ON);
+        // inside = letterbox lama (OFF). Offset di bawah jadi 0 saat cover.
+        fit: autocrop ? 'cover' : 'inside',
         withoutEnlargement: false,
       })
       .png()

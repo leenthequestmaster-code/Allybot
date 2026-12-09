@@ -12,6 +12,8 @@ import {
   safeMediaFailure,
   transformAndSend,
   defaultDownloadYouTubeMedia,
+  resolveAutocropEnabled,
+  getUserStickerSettingsService,
 } from './media-common.js'
 import { registerMediaCardCommands } from './media-cards.js'
 import { registerMediaDownloaderCommands, type TikTokMediaDeps, type YouTubeDownloaderFn } from './media-downloader.js'
@@ -41,6 +43,32 @@ export function createMediaPlugin(options: MediaPluginOptions = {}): Plugin {
         menuOrder: 11,
         cooldownMs: MEDIA_COMMAND_COOLDOWN_MS,
         handler: async (commandContext) => transformAndSend(commandContext, transformer, 'sticker'),
+      })
+
+      // Toggle pribadi per-user (Vallen 2026-12-09 19:23 WIB): BUKAN
+      // per-grup, siapa pun boleh ubah settingnya sendiri, berlaku di DM
+      // maupun grup, tanpa perlu admin. Default ON.
+      context.commands.register({
+        name: 'autocrop',
+        description: 'Atur auto-crop stiker ke 1:1 untuk kamu (on/off)',
+        category: 'tools',
+        scope: 'both',
+        menuOrder: 16,
+        cooldownMs: MEDIA_COMMAND_COOLDOWN_MS,
+        handler: async (commandContext) => {
+          const sender = commandContext.message.senderJid ?? commandContext.message.remoteJid
+          const settings = getUserStickerSettingsService(commandContext.services)
+          const state = commandContext.args[0]?.toLowerCase()
+          if (state !== 'on' && state !== 'off') {
+            const enabled = settings?.isAutocropEnabled(sender) ?? true
+            await commandContext.reply(
+              `Format: ${commandContext.prefix}autocrop <on|off>\n\nAuto-crop stiker kamu saat ini: *${enabled ? 'ON' : 'OFF'}*.\nON = gambar/video di-crop tengah ke 1:1 biar stiker terisi penuh.\nOFF = kembali ke letterbox (gambar utuh + padding transparan).`,
+            )
+            return
+          }
+          settings?.setAutocropEnabled(sender, state === 'on')
+          await commandContext.reply(`✂️ Auto-crop stiker kamu sekarang: *${state.toUpperCase()}*.`)
+        },
       })
 
       const pendingSoundStickerVisual = new Map<string, {
@@ -92,6 +120,7 @@ export function createMediaPlugin(options: MediaPluginOptions = {}): Plugin {
             })
             const mediaBuffer = Buffer.from(downloaded.data)
             const kind = selected.descriptor.kind
+            const autocrop = resolveAutocropEnabled(commandContext.services, commandContext.message.senderJid)
 
             const pending = pendingSoundStickerVisual.get(senderKey)
             const hasActivePending = Boolean(pending && pending.expiresAt > Date.now())
@@ -119,6 +148,7 @@ export function createMediaPlugin(options: MediaPluginOptions = {}): Plugin {
                 visualKind: pending.kind,
                 audioBuffer: mediaBuffer,
                 audioKind: kind === 'video' ? 'video' : 'audio',
+                autocrop,
               })
               const finalSticker = await setStickerExif(built.stickerBuffer, 'Allyssea Sound', 'Allybot')
               await commandContext.whatsapp.sendSoundSticker(commandContext.message.remoteJid, {
@@ -134,6 +164,7 @@ export function createMediaPlugin(options: MediaPluginOptions = {}): Plugin {
               const built = await buildSoundStickerAssets({
                 visualBuffer: mediaBuffer,
                 visualKind: 'video',
+                autocrop,
               })
               const finalSticker = await setStickerExif(built.stickerBuffer, 'Allyssea Sound', 'Allybot')
               await commandContext.whatsapp.sendSoundSticker(commandContext.message.remoteJid, {
@@ -253,6 +284,7 @@ export function createMediaPlugin(options: MediaPluginOptions = {}): Plugin {
               maxBytes: inputLimit,
               timeoutMs: MEDIA_DOWNLOAD_TIMEOUT_MS,
             })
+            const autocrop = resolveAutocropEnabled(commandContext.services, commandContext.message.senderJid)
 
             const isAnimated =
               downloaded.kind === 'video' ||
@@ -282,6 +314,10 @@ export function createMediaPlugin(options: MediaPluginOptions = {}): Plugin {
                     writeFile(animInPath, downloaded.data),
                   ])
 
+                  const baseFilter = autocrop
+                    ? '[0:v]fps=10,crop=min(iw,ih):min(iw,ih),scale=512:512,format=rgba[base]'
+                    : '[0:v]fps=10,scale=512:512:force_original_aspect_ratio=decrease,pad=512:512:(ow-iw)/2:(oh-ih)/2:color=black@0.0,format=rgba[base]'
+
                   await new Promise<void>((resolve, reject) => {
                     const ffmpeg = spawn('ffmpeg', [
                       '-y',
@@ -290,7 +326,7 @@ export function createMediaPlugin(options: MediaPluginOptions = {}): Plugin {
                       '-i', overlayPath,
                       '-t', '6',
                       '-filter_complex',
-                      '[0:v]fps=10,scale=512:512:force_original_aspect_ratio=decrease,pad=512:512:(ow-iw)/2:(oh-ih)/2:color=black@0.0,format=rgba[base];[base][1:v]overlay=0:0:shortest=1[v]',
+                      `${baseFilter};[base][1:v]overlay=0:0:shortest=1[v]`,
                       '-map', '[v]',
                       '-an',
                       '-c:v', 'libwebp',
@@ -339,11 +375,12 @@ export function createMediaPlugin(options: MediaPluginOptions = {}): Plugin {
                   topText,
                   bottomText,
                   sizePercent,
+                  autocrop,
                 )
                 dataWithExif = setStickerExif(rawWebp, 'Meme Stickers', 'Allybot')
               }
             } catch {
-              const rawData = await transformer.transform(downloaded.data, downloaded.mimeType, downloaded.kind, 'sticker')
+              const rawData = await transformer.transform(downloaded.data, downloaded.mimeType, downloaded.kind, 'sticker', { autocrop })
               dataWithExif = setStickerExif(Buffer.from(rawData), 'Meme Stickers', 'Allybot')
             }
 

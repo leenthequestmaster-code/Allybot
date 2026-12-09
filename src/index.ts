@@ -45,6 +45,7 @@ import { PlatformGuardrailService } from './services/platform-guardrail-service.
 import { GroupSafetyService } from './services/group-safety-service.js'
 import { GroupModerationService } from './services/group-moderation-service.js'
 import { GroupModerationSuiteService } from './services/group-moderation-suite-service.js'
+import { UserStickerSettingsService } from './services/user-sticker-settings-service.js'
 import { WhatsAppConnection } from './whatsapp.js'
 import { RedisService } from './redis.js'
 import { DownloaderService } from "./services/downloader-service.js"
@@ -133,6 +134,7 @@ async function main(): Promise<void> {
   framework.registerService(new CommunityService(config.DATABASE_PATH, logger))
   framework.registerService(new PlatformGuardrailService(config.DATABASE_PATH, logger))
   framework.registerService(new GroupModerationService(config.DATABASE_PATH, logger))
+  framework.registerService(new UserStickerSettingsService(config.DATABASE_PATH, logger))
   framework.registerService(redis)
   framework.registerService(new AiMemoryService({ redis }))
   const allybotMemory = new AllybotMemoryService({

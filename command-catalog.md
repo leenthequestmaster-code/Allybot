@@ -21,7 +21,7 @@ Skenario: **full** — permukaan terluas yang bisa dihidupkan produksi (semua fl
 | `MENFESS_ENABLED` | `true` |
 | `REMOVEBG_API_KEY` terset | `tidak (maka !removebg hidden)` |
 
-Total: **228 command** (160 terlihat di `!menu`, 68 hidden).
+Total: **229 command** (161 terlihat di `!menu`, 68 hidden).
 
 ## Cara baca
 
@@ -29,7 +29,7 @@ Total: **228 command** (160 terlihat di `!menu`, 68 hidden).
 - Penanda `[hidden]` = command tersembunyi dari menu utama tapi tetap bisa dipakai.
 - Kolom **Akses** diturunkan dari `permission` registry: Member = tanpa permission, Admin grup = `group.admin`, Owner = `bot.owner`, Developer = `developer.mode.*`.
 - Kolom **Kondisi** = kondisi `src/index.ts` yang menghidupkan plugin pemilik command. `Selalu` = diregistrasi tanpa kondisi.
-- Kolom **Contoh** diambil dari `COMMAND_HELP_MAP` bila ada; 147 dari 228 command belum punya entri bantuan di sana dan ditandai '—' — contoh TIDAK dikarang.
+- Kolom **Contoh** diambil dari `COMMAND_HELP_MAP` bila ada; 148 dari 229 command belum punya entri bantuan di sana dan ditandai '—' — contoh TIDAK dikarang.
 
 ## Catatan penting
 
@@ -209,7 +209,7 @@ Nama-nama ini diklaim katalog lama (terakhir diubah 2026-10-10) tetapi tidak ter
 | `!menu` (bantuan, help, m) [hidden] | Member | Selalu | Tampilkan menu kategori, pencarian, atau bantuan perintah | — |
 | `!clearcache` (cacheclear) [hidden] | Owner | Selalu | Clear ephemeral runtime caches without touching auth or databases | — |
 
-## tools (86)
+## tools (87)
 
 | Command | Akses | Kondisi | Fungsi | Contoh |
 |---|---|---|---|---|
@@ -249,6 +249,7 @@ Nama-nama ini diklaim katalog lama (terakhir diubah 2026-10-10) tetapi tidak ter
 | `!smeme` | Member | BOT_PROFILE=general | Buat stiker meme dari gambar + teks atas dan bawah | Balas gambar atau stiker dengan mengetik: !smeme <teks atas> \| <teks bawah> |
 | `!support` [hidden] | Member | Selalu | Lihat langkah bantuan saat command bermasalah | — |
 | `!vid` (i2v, omnivid, video, vidomni) | Member | BOT_PROFILE=general | Membuat video dari teks atau gambar | — |
+| `!autocrop` | Member | BOT_PROFILE=general | Atur auto-crop stiker ke 1:1 untuk kamu (on/off) | — |
 | `!brat` | Member | BOT_PROFILE=general | Buat gambar cover album brat teks hitam background putih dengan efek buram khas | Format: !brat <kalimat> atau balas pesan tulisan teman dengan !brat. |
 | `!brats` (bratsticker) | Member | BOT_PROFILE=general | Buat stiker brat teks hitam background putih dengan efek buram khas | — |
 | `!bratvid` (bratanim, bratvideo, bvid) | Member | BOT_PROFILE=general | Buat stiker animasi atau video teks brat kata demi kata | Format: !bratvid <kalimat> |
@@ -314,4 +315,4 @@ Nama-nama ini diklaim katalog lama (terakhir diubah 2026-10-10) tetapi tidak ter
 | `!setmenfess` (menfessquota, setkuotamenfess, setmenfes) [hidden] | Owner | MENFESS_ENABLED=true, BOT_PROFILE=general | Atur kuota harian Menfess untuk pengguna tertentu (Owner only). | — |
 | `!sholat` | Member | BOT_PROFILE=general | Cek jadwal sholat hari ini atau kelola reminder grup | Format: !sholat <nama kota> |
 
-Total: 228 command terdaftar (skenario full, profil general). Regenerasi: `node scripts/generate-command-catalog.mjs`.
+Total: 229 command terdaftar (skenario full, profil general). Regenerasi: `node scripts/generate-command-catalog.mjs`.

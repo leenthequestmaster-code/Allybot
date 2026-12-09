@@ -151,7 +151,7 @@ test('user-tools tidak terdaftar = tidak bisa di-dispatch; policy tidak mengkhus
   }
 })
 
-// ---------- matriks live: registry nyata (228 command, skenario test-parity) ----------
+// ---------- matriks live: registry nyata (229 command, skenario test-parity) ----------
 
 // Harness disalin dari tests/plugin-readiness.test.js (HEAD 8b74fa0).
 function isolateLegacyBoot() {
@@ -221,7 +221,7 @@ function fakeWhatsapp() {
   }
 }
 
-test('matriks 228 command: allowed vs blocked sesuai policy (registry live)', async (t) => {
+test('matriks 229 command: allowed vs blocked sesuai policy (registry live)', async (t) => {
   const isolation = isolateLegacyBoot()
   t.after(() => isolation.hooks.deregister())
   t.mock.method(globalThis, 'setInterval', () => ({ unref() {} }))
@@ -295,7 +295,7 @@ test('matriks 228 command: allowed vs blocked sesuai policy (registry live)', as
     await framework.start()
     assert.deepEqual(failures, [], 'every active plugin must load without collisions')
     const all = framework.commands.list()
-    assert.equal(all.length, 228, 'registry test-parity harus 228 command')
+    assert.equal(all.length, 229, 'registry test-parity harus 229 command')
     const byName = new Map(all.map((cmd) => [cmd.name, cmd]))
 
     // A-H1: 6 command sensitif + seluruh keluarga menfess/suggest/report.
@@ -375,14 +375,14 @@ test('matriks 228 command: allowed vs blocked sesuai policy (registry live)', as
     }
     t.diagnostic(`dispatch matrix: ${allowed} allowed / ${blocked} blocked of ${all.length}`)
     t.diagnostic(`blocked: ${blockedNames.sort().join(', ')}`)
-    assert.equal(allowed + blocked, 228)
-    // Snapshot terukur dari registry live test-parity (228) + policy ini:
-    // 125 blocked dan 103 allowed. (Catatan: snapshot lama 225/124/101
-    // sudah kedaluwarsa di main — baseline sebelum PR ini terukur 227
-    // total, 124 blocked, 103 allowed; +1 blocked dari !vn.)
+    assert.equal(allowed + blocked, 229)
+    // Snapshot terukur dari registry live test-parity (229) + policy ini:
+    // 126 blocked dan 103 allowed. (Catatan: snapshot lama 225/124/101
+    // sudah kedaluwarsa di main — baseline sebelum PR ini terukur 228
+    // total, 125 blocked, 103 allowed; +1 blocked dari !autocrop.)
     // Bila angka berubah, itu drift registry/policy yang harus diputuskan
     // sadar — bukan silent pass.
-    assert.equal(blocked, 125)
+    assert.equal(blocked, 126)
     assert.equal(allowed, 103)
   } finally {
     await framework.stop()

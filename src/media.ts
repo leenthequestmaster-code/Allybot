@@ -15,8 +15,15 @@ export class MediaTransformError extends Error {
   }
 }
 
+export interface MediaTransformOptions {
+  // Default true: stiker di-crop tengah ke 1:1. `false` = perilaku lama
+  // (letterbox: gambar utuh + padding transparan). Hanya dipakai saat
+  // target === 'sticker'; target lain mengabaikannya.
+  readonly autocrop?: boolean
+}
+
 export interface MediaTransformer {
-  transform(input: Uint8Array, inputMimeType: string, inputKind: CoreMediaKind, target: MediaTransformKind): Promise<Uint8Array>
+  transform(input: Uint8Array, inputMimeType: string, inputKind: CoreMediaKind, target: MediaTransformKind, options?: MediaTransformOptions): Promise<Uint8Array>
 }
 
 export type FfmpegRunner = (args: readonly string[], input: Uint8Array, maxOutputBytes: number, timeoutMs: number) => Promise<Uint8Array>
@@ -87,12 +94,24 @@ export function runFfmpeg(args: readonly string[], input: Uint8Array, maxOutputB
   })
 }
 
-function imageToStickerArgs(): readonly string[] {
+export function stickerImageFilter(autocrop: boolean): string {
+  return autocrop
+    ? 'crop=min(iw,ih):min(iw,ih),scale=512:512,format=rgba'
+    : 'scale=512:512:force_original_aspect_ratio=decrease,pad=512:512:(ow-iw)/2:(oh-ih)/2:color=black@0.0,format=rgba'
+}
+
+export function stickerVideoFilter(autocrop: boolean): string {
+  return autocrop
+    ? 'fps=10,crop=min(iw,ih):min(iw,ih),scale=512:512,format=rgba'
+    : 'fps=10,scale=512:512:force_original_aspect_ratio=decrease,pad=512:512:(ow-iw)/2:(oh-ih)/2:color=black@0.0,format=rgba'
+}
+
+function imageToStickerArgs(autocrop = true): readonly string[] {
   return [
     '-f', 'image2pipe',
     '-i', 'pipe:0',
     '-frames:v', '1',
-    '-vf', 'scale=512:512:force_original_aspect_ratio=decrease,pad=512:512:(ow-iw)/2:(oh-ih)/2:color=black@0.0,format=rgba',
+    '-vf', stickerImageFilter(autocrop),
     '-an',
     '-c:v', 'libwebp',
     '-lossless', '0',
@@ -141,11 +160,11 @@ function videoToGifArgs(): readonly string[] {
   ]
 }
 
-function videoToStickerArgs(): readonly string[] {
+function videoToStickerArgs(autocrop = true): readonly string[] {
   return [
     '-i', 'pipe:0',
     '-t', '6',
-    '-vf', 'fps=10,scale=512:512:force_original_aspect_ratio=decrease,pad=512:512:(ow-iw)/2:(oh-ih)/2:color=black@0.0,format=rgba',
+    '-vf', stickerVideoFilter(autocrop),
     '-an',
     '-c:v', 'libwebp',
     '-lossless', '0',
@@ -200,20 +219,22 @@ export class FfmpegMediaTransformer implements MediaTransformer {
     private readonly timeoutMs = MEDIA_TRANSFORM_TIMEOUT_MS,
   ) {}
 
-  async transform(input: Uint8Array, inputMimeType: string, inputKind: CoreMediaKind, target: MediaTransformKind): Promise<Uint8Array> {
+  async transform(input: Uint8Array, inputMimeType: string, inputKind: CoreMediaKind, target: MediaTransformKind, options?: MediaTransformOptions): Promise<Uint8Array> {
     if (!input || input.byteLength === 0) {
       return Promise.reject(new MediaTransformError('process_failed', 'empty media input'))
     }
+    // Default ON (keputusan Vallen): tanpa options, stiker di-crop.
+    const autocrop = options?.autocrop !== false
     const outputLimit = target === 'sticker' ? MEDIA_TRANSFORM_MAX_OUTPUT_BYTES : MEDIA_TRANSFORM_HARD_OUTPUT_MAX_BYTES
     if (target === 'sticker' && (inputKind === 'video' || inputMimeType === 'image/gif')) {
-      return this.runner(videoToStickerArgs(), input, Math.min(this.maxOutputBytes, outputLimit), this.timeoutMs)
+      return this.runner(videoToStickerArgs(autocrop), input, Math.min(this.maxOutputBytes, outputLimit), this.timeoutMs)
     }
     if (target === 'sticker' && inputKind === 'image' && inputMimeType.startsWith('image/')) {
       if (this.runner === runFfmpeg) {
         try {
           const webp = await sharp(Buffer.from(input))
             .resize(512, 512, {
-              fit: 'contain',
+              fit: autocrop ? 'cover' : 'contain',
               background: { r: 0, g: 0, b: 0, alpha: 0 },
             })
             .webp({ quality: 75, effort: 1 })
@@ -227,7 +248,7 @@ export class FfmpegMediaTransformer implements MediaTransformer {
           if (err instanceof MediaTransformError) throw err
         }
       }
-      return this.runner(imageToStickerArgs(), input, Math.min(this.maxOutputBytes, outputLimit), this.timeoutMs)
+      return this.runner(imageToStickerArgs(autocrop), input, Math.min(this.maxOutputBytes, outputLimit), this.timeoutMs)
     }
     if (target === 'sticker' && inputKind === 'sticker' && inputMimeType === 'image/webp') {
       return Promise.resolve(input)
