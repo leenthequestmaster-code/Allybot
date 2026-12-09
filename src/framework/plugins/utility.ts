@@ -64,6 +64,30 @@ function formatUptime(seconds: number): string {
   return parts.join(' ')
 }
 
+const DEFAULT_DONATOR_NOTE_PREFIX = 'Donator seumur hidup'
+const MAX_DONATORS_SHOWN = 50
+const MAX_DONATOR_NOTE_LENGTH = 80
+
+function formatDonationDate(createdAt: number): string {
+  return new Intl.DateTimeFormat('id-ID', {
+    dateStyle: 'medium',
+    timeZone: 'Asia/Jakarta',
+  }).format(new Date(createdAt))
+}
+
+function customDonatorNote(notes: string | undefined): string | undefined {
+  if (!notes) return undefined
+  const trimmed = notes.trim()
+  if (!trimmed || trimmed.startsWith(DEFAULT_DONATOR_NOTE_PREFIX)) return undefined
+  return trimmed.length <= MAX_DONATOR_NOTE_LENGTH
+    ? trimmed
+    : `${trimmed.slice(0, MAX_DONATOR_NOTE_LENGTH - 1)}…`
+}
+
+function donorMentionToken(userJid: string): string {
+  return `@${userJid.replace(/[^0-9]/g, '')}`
+}
+
 function connectionStatus(context: CommandContext): string {
   return context.whatsapp.currentStatus ?? (context.whatsapp.isConnected ? 'connected' : 'idle')
 }
@@ -442,6 +466,59 @@ export const utilityPlugin: Plugin = {
         await commandContext.reply(`✅ Status Donator Seumur Hidup untuk @${cleanPhone} berhasil ${actionLabel}.`, {
           mentions: [targetJid],
         })
+      },
+    })
+
+context.commands.register({
+      name: 'listdonatur',
+      description: 'Lihat Hall of Fame para donatur Allyssea',
+      category: 'tools',
+      menuOrder: 6,
+      cooldownMs: UTILITY_COOLDOWN_MS,
+      scope: 'both',
+      handler: async (commandContext) => {
+        const quotaService = commandContext.services.has('quota')
+          ? commandContext.services.get<QuotaService>('quota')
+          : undefined
+        if (!quotaService) {
+          await commandContext.reply('Layanan quota tidak aktif.')
+          return
+        }
+
+        const donators = [...quotaService.listDonators()]
+          .sort((left, right) => left.createdAt - right.createdAt)
+        if (donators.length === 0) {
+          await commandContext.reply([
+            '*Hall of Fame Donatur Allyssea*',
+            '',
+            'Belum ada donatur tercatat.',
+            'Jadilah yang pertama dengan `!donasi`.',
+            '*© Allyssea Roleplay Community*',
+          ].join('\n'))
+          return
+        }
+
+        const shown = donators.slice(0, MAX_DONATORS_SHOWN)
+        const lines = shown.map((donor, index) => {
+          const displayName = commandContext.whatsapp.getDisplayName?.(donor.userJid)?.trim()
+          const label = displayName || donorMentionToken(donor.userJid)
+          const note = customDonatorNote(donor.notes)
+          return `${index + 1}. ${label} — ${formatDonationDate(donor.createdAt)}${note ? ` — “${note}”` : ''}`
+        })
+        if (donators.length > shown.length) {
+          lines.push(`…dan ${donators.length - shown.length} donatur lainnya.`)
+        }
+
+        await commandContext.reply(safeReply([
+          '*Hall of Fame Donatur Allyssea*',
+          '',
+          'Terima kasih untuk para donatur yang telah mendukung perkembangan Allyssea. 🌳',
+          '',
+          ...lines,
+          '',
+          'Mau ikut mendukung? Ketik `!donasi`.',
+          '*© Allyssea Roleplay Community*',
+        ].join('\n')), { mentions: shown.map((donor) => donor.userJid) })
       },
     })
 

@@ -4,6 +4,7 @@ import { mkdtempSync, rmSync } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import pino from 'pino'
+import Database from 'better-sqlite3'
 import { QuotaService } from '../dist/services/quota-service.js'
 import { CommandRegistry } from '../dist/framework/command-registry.js'
 import { EventBus } from '../dist/framework/event-bus.js'
@@ -153,7 +154,7 @@ test('!donasi shows lifetime benefits and !setdonasi modifies donator status', a
     })
 
     assert.equal(sent.length, 1)
-    assert.match(sent[0].text, /𝐃𝗼𝗻𝐚𝐬𝗶 𝐀𝗹𝗹𝘆𝐬𝐬𝗲𝐚/)
+    assert.match(sent[0].text, /Donasi Allyssea/)
     assert.match(sent[0].text, /Member Regular/)
     assert.match(sent[0].text, /Seumur Hidup/)
 
@@ -193,6 +194,165 @@ test('!donasi shows lifetime benefits and !setdonasi modifies donator status', a
     assert.match(sent.at(-1)?.text ?? '', /Donator Seumur Hidup \(Aktif\)/)
 
     quota.shutdown()
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+})
+
+test('!listdonatur shows Hall of Fame in seniority order, custom notes only', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'allybot-listdonatur-test-'))
+  const dbPath = join(root, 'listdonatur-test.sqlite')
+  const ownerJid = '6283197859955@s.whatsapp.net'
+  const donorA = '6281111111111@s.whatsapp.net'
+  const donorB = '6282222222222@s.whatsapp.net'
+  const donorC = '6283333333333@s.whatsapp.net'
+  const userJid = '6287777777777@s.whatsapp.net'
+  const groupJid = '120363000000000001@g.us'
+
+  const sent = []
+  const displayNames = { [donorB]: 'Kak B' }
+  const whatsapp = {
+    isConnected: true,
+    userJid: 'bot@s.whatsapp.net',
+    sent,
+    onMessage() { return () => {} },
+    onGroupParticipantUpdate() { return () => {} },
+    onConnectionState() { return () => {} },
+    getDisplayName(jid) { return displayNames[jid] },
+    async sendText(remoteJid, text, options) {
+      sent.push({ remoteJid, text, options })
+    },
+  }
+
+  try {
+    const quota = new QuotaService(dbPath, logger, { botOwnerJid: ownerJid })
+    quota.initialize()
+
+    // Seed: B dulu, lalu C, lalu A — created_at eksplisit membuktikan
+    // urutan tampil adalah senioritas (A tertua di atas), bukan urutan insert.
+    quota.setDonator(donorB, true, 'Donasi via BCA, semoga Allyssea makin besar')
+    quota.setDonator(donorC, true, 'Donator seumur hidup (set by Cyrus)')
+    quota.setDonator(donorA, true, 'Donator seumur hidup')
+    const seedDb = new Database(dbPath)
+    seedDb.prepare('UPDATE user_donations SET created_at = ? WHERE user_jid = ?')
+      .run(Date.UTC(2026, 5, 1, 12), donorA)
+    seedDb.prepare('UPDATE user_donations SET created_at = ? WHERE user_jid = ?')
+      .run(Date.UTC(2026, 8, 15, 12), donorB)
+    seedDb.prepare('UPDATE user_donations SET created_at = ? WHERE user_jid = ?')
+      .run(Date.UTC(2026, 11, 1, 12), donorC)
+    seedDb.close()
+
+    const events = new EventBus(logger)
+    const services = new ServiceRegistry(logger)
+    services.register(quota)
+
+    const config = { commandPrefix: '!', defaultCooldownMs: 0, botOwnerJid: ownerJid }
+    const registry = new CommandRegistry(config, logger, whatsapp, services, events, (perm, ctx) => {
+      if (perm === 'bot.owner') {
+        const sender = ctx.message.senderJid ?? ctx.message.remoteJid
+        return sender === ownerJid
+      }
+      return true
+    })
+
+    utilityPlugin.load({ logger, config, events, commands: registry, services })
+
+    await registry.dispatch({
+      id: 'm1',
+      remoteJid: groupJid,
+      senderJid: userJid,
+      text: '!listdonatur',
+      timestamp: Date.now(),
+      fromMe: false,
+    })
+
+    assert.equal(sent.length, 1)
+    const { text, options } = sent[0]
+    assert.match(text, /Hall of Fame Donatur Allyssea/)
+    assert.doesNotMatch(text, /s\.whatsapp\.net/)
+
+    // Urutan senioritas: A (1 Jun 2026) -> B (15 Sep 2026) -> C (1 Des 2026)
+    const posA = text.indexOf('1. @6281111111111')
+    const posB = text.indexOf('2. Kak B')
+    const posC = text.indexOf('3. @6283333333333')
+    assert.ok(posA > -1 && posB > -1 && posC > -1, text)
+    assert.ok(posA < posB && posB < posC, text)
+    assert.match(text, /1 Jun 2026/)
+    assert.match(text, /15 Sep 2026/)
+    assert.match(text, /1 Des 2026/)
+
+    // Hanya catatan khusus yang tampil; teks default disembunyikan.
+    assert.match(text, /Donasi via BCA, semoga Allyssea makin besar/)
+    assert.doesNotMatch(text, /Donator seumur hidup/)
+    assert.doesNotMatch(text, /set by Cyrus/)
+
+    // Mentions membawa ketiga JID donatur (urutan tampil).
+    assert.deepEqual(options?.mentions, [donorA, donorB, donorC])
+
+    quota.shutdown()
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+})
+
+test('!listdonatur handles empty list and missing quota service honestly', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'allybot-listdonatur-empty-test-'))
+  const dbPath = join(root, 'listdonatur-empty-test.sqlite')
+  const ownerJid = '6283197859955@s.whatsapp.net'
+  const userJid = '6287777777777@s.whatsapp.net'
+
+  const sent = []
+  const whatsapp = {
+    isConnected: true,
+    userJid: 'bot@s.whatsapp.net',
+    sent,
+    onMessage() { return () => {} },
+    onGroupParticipantUpdate() { return () => {} },
+    onConnectionState() { return () => {} },
+    async sendText(remoteJid, text, options) {
+      sent.push({ remoteJid, text, options })
+    },
+  }
+
+  const makeRegistry = (services) => {
+    const events = new EventBus(logger)
+    const config = { commandPrefix: '!', defaultCooldownMs: 0, botOwnerJid: ownerJid }
+    const registry = new CommandRegistry(config, logger, whatsapp, services, events, () => true)
+    utilityPlugin.load({ logger, config, events, commands: registry, services })
+    return registry
+  }
+
+  try {
+    // 1. Daftar kosong -> ajakan ke !donasi
+    const quota = new QuotaService(dbPath, logger, { botOwnerJid: ownerJid })
+    quota.initialize()
+    const services = new ServiceRegistry(logger)
+    services.register(quota)
+    const registry = makeRegistry(services)
+    await registry.dispatch({
+      id: 'm1',
+      remoteJid: userJid,
+      senderJid: userJid,
+      text: '!listdonatur',
+      timestamp: Date.now(),
+      fromMe: false,
+    })
+    assert.match(sent.at(-1)?.text ?? '', /Belum ada donatur tercatat/)
+    assert.match(sent.at(-1)?.text ?? '', /!donasi/)
+    quota.shutdown()
+
+    // 2. Layanan quota tidak aktif -> jujur
+    const emptyServices = new ServiceRegistry(logger)
+    const registryNoQuota = makeRegistry(emptyServices)
+    await registryNoQuota.dispatch({
+      id: 'm2',
+      remoteJid: userJid,
+      senderJid: userJid,
+      text: '!listdonatur',
+      timestamp: Date.now(),
+      fromMe: false,
+    })
+    assert.match(sent.at(-1)?.text ?? '', /Layanan quota tidak aktif/)
   } finally {
     rmSync(root, { recursive: true, force: true })
   }

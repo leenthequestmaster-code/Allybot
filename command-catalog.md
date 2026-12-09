@@ -21,7 +21,7 @@ Skenario: **full** — permukaan terluas yang bisa dihidupkan produksi (semua fl
 | `MENFESS_ENABLED` | `true` |
 | `REMOVEBG_API_KEY` terset | `tidak (maka !removebg hidden)` |
 
-Total: **229 command** (161 terlihat di `!menu`, 68 hidden).
+Total: **230 command** (162 terlihat di `!menu`, 68 hidden).
 
 ## Cara baca
 
@@ -29,7 +29,7 @@ Total: **229 command** (161 terlihat di `!menu`, 68 hidden).
 - Penanda `[hidden]` = command tersembunyi dari menu utama tapi tetap bisa dipakai.
 - Kolom **Akses** diturunkan dari `permission` registry: Member = tanpa permission, Admin grup = `group.admin`, Owner = `bot.owner`, Developer = `developer.mode.*`.
 - Kolom **Kondisi** = kondisi `src/index.ts` yang menghidupkan plugin pemilik command. `Selalu` = diregistrasi tanpa kondisi.
-- Kolom **Contoh** diambil dari `COMMAND_HELP_MAP` bila ada; 148 dari 229 command belum punya entri bantuan di sana dan ditandai '—' — contoh TIDAK dikarang.
+- Kolom **Contoh** diambil dari `COMMAND_HELP_MAP` bila ada; 149 dari 230 command belum punya entri bantuan di sana dan ditandai '—' — contoh TIDAK dikarang.
 
 ## Catatan penting
 
@@ -209,7 +209,7 @@ Nama-nama ini diklaim katalog lama (terakhir diubah 2026-10-10) tetapi tidak ter
 | `!menu` (bantuan, help, m) [hidden] | Member | Selalu | Tampilkan menu kategori, pencarian, atau bantuan perintah | — |
 | `!clearcache` (cacheclear) [hidden] | Owner | Selalu | Clear ephemeral runtime caches without touching auth or databases | — |
 
-## tools (87)
+## tools (88)
 
 | Command | Akses | Kondisi | Fungsi | Contoh |
 |---|---|---|---|---|
@@ -231,6 +231,7 @@ Nama-nama ini diklaim katalog lama (terakhir diubah 2026-10-10) tetapi tidak ter
 | `!tts` (suara) | Member | AI_ENABLED=true | Ubah teks menjadi pesan suara alami Chlona | Format: !tts <kalimat yang ingin disuarakan> |
 | `!diag` | Member | DIAGNOSTICS_ENABLED=true | Show a detailed non-sensitive framework diagnostics snapshot | Cukup ketik !diag. |
 | `!img` (anime, animeart, bgchange, blendimage, buatgambar, charedit, cosplay, draw, editgambar, gantibg, i2i, jernihkan, logo, remix, restore, t2i, text2img, vectorlogo) | Member | AI_ENABLED=true | Membuat atau mengedit gambar dari teks maupun hingga 4 foto referensi | Format: !img <kalimat penggambaran objek> |
+| `!listdonatur` | Member | Selalu | Lihat Hall of Fame para donatur Allyssea | — |
 | `!pin` (pinterest) | Member | BOT_PROFILE=general | Cari gambar acak di Pinterest (hingga 10 gambar) | Format: !pin <query> [1-10] (gunakan tanda kutip jika query berakhir angka) |
 | `!img2text` (deskripsigambar) [hidden] | Member | AI_ENABLED=true | Deskripsikan isi gambar menggunakan AI | — |
 | `!pixiv` | Member | BOT_PROFILE=general | Cari ilustrasi acak di Pixiv (hingga 10 gambar) | Format: !pixiv <query> [1-10] (gunakan tanda kutip jika query berakhir angka) |
@@ -315,4 +316,4 @@ Nama-nama ini diklaim katalog lama (terakhir diubah 2026-10-10) tetapi tidak ter
 | `!setmenfess` (menfessquota, setkuotamenfess, setmenfes) [hidden] | Owner | MENFESS_ENABLED=true, BOT_PROFILE=general | Atur kuota harian Menfess untuk pengguna tertentu (Owner only). | — |
 | `!sholat` | Member | BOT_PROFILE=general | Cek jadwal sholat hari ini atau kelola reminder grup | Format: !sholat <nama kota> |
 
-Total: 229 command terdaftar (skenario full, profil general). Regenerasi: `node scripts/generate-command-catalog.mjs`.
+Total: 230 command terdaftar (skenario full, profil general). Regenerasi: `node scripts/generate-command-catalog.mjs`.
