@@ -4,6 +4,7 @@ import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { promisify } from 'node:util'
+import { STICKER_CROP_FILTER } from '../media.js'
 
 const execFileAsync = promisify(execFile)
 
@@ -26,13 +27,13 @@ function execFfmpeg(args: readonly string[], timeoutMs = 25_000): Promise<{ stdo
 
 export function soundStickerVideoFilter(fps: number, autocrop: boolean): string {
   return autocrop
-    ? `fps=${fps},crop=min(iw,ih):min(iw,ih),scale=512:512,format=rgba`
+    ? `fps=${fps},${STICKER_CROP_FILTER},scale=512:512,format=rgba`
     : `fps=${fps},scale=512:512:force_original_aspect_ratio=decrease,pad=512:512:(ow-iw)/2:(oh-ih)/2:color=0x00000000,format=rgba`
 }
 
 export function soundStickerImageFilter(autocrop: boolean): string {
   return autocrop
-    ? 'crop=min(iw,ih):min(iw,ih),scale=512:512,format=rgba'
+    ? `${STICKER_CROP_FILTER},scale=512:512,format=rgba`
     : 'scale=512:512:force_original_aspect_ratio=decrease,pad=512:512:(ow-iw)/2:(oh-ih)/2:color=0x00000000,format=rgba'
 }
 

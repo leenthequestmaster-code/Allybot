@@ -10,6 +10,7 @@ import { join } from 'node:path'
 import { promisify } from 'node:util'
 import { deflateRawSync } from 'node:zlib'
 import sharp from 'sharp'
+import { STICKER_CROP_FILTER } from '../media.js'
 
 const execFileAsync = promisify(execFile)
 
@@ -171,7 +172,7 @@ async function videoToAnimatedWebpUnder500Kb(videoBuffer: Buffer, autocrop = tru
           '-hide_banner', '-y', '-i', inPath,
           '-t', String(preset.sec), '-an',
           '-vf', autocrop
-            ? `fps=${preset.fps},crop=min(iw,ih):min(iw,ih),scale=512:512,format=rgba`
+            ? `fps=${preset.fps},${STICKER_CROP_FILTER},scale=512:512,format=rgba`
             : `fps=${preset.fps},scale=512:512:force_original_aspect_ratio=decrease,pad=512:512:(ow-iw)/2:(oh-ih)/2:color=0x00000000,format=rgba`,
           '-c:v', 'libwebp_anim', '-loop', '0', '-preset', 'default', '-q:v', String(preset.quality),
           outPath,

@@ -94,15 +94,22 @@ export function runFfmpeg(args: readonly string[], input: Uint8Array, maxOutputB
   })
 }
 
+// Crop tengah ke 1:1. Koma di dalam min() HARUS di-escape (\,) karena parser
+// filtergraph ffmpeg memotong rantai di koma yang tidak di-escape — tanpa
+// escape, filter ini gagal: No such filter: 'ih):min(iw' (regresi PR #56).
+// Semua pemanggil ffmpeg memakai argv langsung (tanpa shell), jadi satu
+// backslash pada string runtime sudah cukup.
+export const STICKER_CROP_FILTER = 'crop=min(iw\\,ih):min(iw\\,ih)'
+
 export function stickerImageFilter(autocrop: boolean): string {
   return autocrop
-    ? 'crop=min(iw,ih):min(iw,ih),scale=512:512,format=rgba'
+    ? `${STICKER_CROP_FILTER},scale=512:512,format=rgba`
     : 'scale=512:512:force_original_aspect_ratio=decrease,pad=512:512:(ow-iw)/2:(oh-ih)/2:color=black@0.0,format=rgba'
 }
 
 export function stickerVideoFilter(autocrop: boolean): string {
   return autocrop
-    ? 'fps=10,crop=min(iw,ih):min(iw,ih),scale=512:512,format=rgba'
+    ? `fps=10,${STICKER_CROP_FILTER},scale=512:512,format=rgba`
     : 'fps=10,scale=512:512:force_original_aspect_ratio=decrease,pad=512:512:(ow-iw)/2:(oh-ih)/2:color=black@0.0,format=rgba'
 }
 

@@ -12,6 +12,9 @@
  * 6. Command !autocrop via plugin harness: status default ON, set off/on,
  *    isolasi dua user, jalan di DM, argumen tak valid, dan !sticker
  *    meneruskan opsi autocrop yang benar ke transformer.
+ * 7. Regresi ffmpeg asli: filter crop autocrop dijalankan ffmpeg beneran
+ *    (video 1280x720 + gambar portrait) — koma di dalam min() harus
+ *    ter-escape, kalau tidak filtergraph gagal (regresi PR #56).
  */
 import assert from 'node:assert/strict'
 import { test, after } from 'node:test'
@@ -20,6 +23,8 @@ import sharp from 'sharp'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { execFile } from 'node:child_process'
+import { promisify } from 'node:util'
 import { CommandRegistry } from '../dist/framework/command-registry.js'
 import { EventBus } from '../dist/framework/event-bus.js'
 import { createMediaPlugin } from '../dist/framework/plugins/media.js'
@@ -66,14 +71,57 @@ function vfArg(calls, index = 0) {
 }
 
 test('filter helpers: crop saat ON, scale+pad saat OFF', () => {
-  assert.equal(stickerImageFilter(true), 'crop=min(iw,ih):min(iw,ih),scale=512:512,format=rgba')
+  assert.equal(stickerImageFilter(true), 'crop=min(iw\\,ih):min(iw\\,ih),scale=512:512,format=rgba')
   assert.match(stickerImageFilter(false), /force_original_aspect_ratio=decrease,pad=512:512/)
-  assert.equal(stickerVideoFilter(true), 'fps=10,crop=min(iw,ih):min(iw,ih),scale=512:512,format=rgba')
+  assert.equal(stickerVideoFilter(true), 'fps=10,crop=min(iw\\,ih):min(iw\\,ih),scale=512:512,format=rgba')
   assert.match(stickerVideoFilter(false), /fps=10,scale=512:512:force_original_aspect_ratio=decrease,pad=512:512/)
-  assert.equal(soundStickerVideoFilter(10, true), 'fps=10,crop=min(iw,ih):min(iw,ih),scale=512:512,format=rgba')
+  assert.equal(soundStickerVideoFilter(10, true), 'fps=10,crop=min(iw\\,ih):min(iw\\,ih),scale=512:512,format=rgba')
   assert.match(soundStickerVideoFilter(10, false), /fps=10,scale=512:512:force_original_aspect_ratio=decrease,pad=512:512/)
-  assert.equal(soundStickerImageFilter(true), 'crop=min(iw,ih):min(iw,ih),scale=512:512,format=rgba')
+  assert.equal(soundStickerImageFilter(true), 'crop=min(iw\\,ih):min(iw\\,ih),scale=512:512,format=rgba')
   assert.match(soundStickerImageFilter(false), /scale=512:512:force_original_aspect_ratio=decrease,pad=512:512/)
+})
+
+const execFileAsync = promisify(execFile)
+
+async function ffmpegAvailable() {
+  try {
+    await execFileAsync('ffmpeg', ['-version'])
+    return true
+  } catch {
+    return false
+  }
+}
+
+test('ffmpeg asli: filter crop autocrop lolos dan hasil 512x512 (regresi PR #56)', { timeout: 120_000 }, async (t) => {
+  if (!(await ffmpegAvailable())) {
+    t.skip('ffmpeg tidak tersedia di mesin ini')
+    return
+  }
+  // Penjaga string: koma di dalam min() harus tetap ter-escape.
+  assert.match(soundStickerVideoFilter(12, true), /min\(iw\\,ih\):min\(iw\\,ih\)/)
+  assert.match(stickerVideoFilter(true), /min\(iw\\,ih\):min\(iw\\,ih\)/)
+  assert.match(stickerImageFilter(true), /min\(iw\\,ih\):min\(iw\\,ih\)/)
+  const dir = mkdtempSync(join(tmpdir(), 'allybot-autocrop-ffmpeg-'))
+  try {
+    // Video 1280x720 — kasus gagal live !saudio (PR #56).
+    const inMp4 = join(dir, 'visual.mp4')
+    await execFileAsync('ffmpeg', ['-hide_banner', '-y', '-f', 'lavfi', '-i', 'testsrc=size=1280x720:rate=24:duration=2', '-c:v', 'libx264', '-pix_fmt', 'yuv420p', inMp4])
+    const outWebp = join(dir, 'out.webp')
+    await execFileAsync('ffmpeg', ['-hide_banner', '-y', '-i', inMp4, '-t', '2', '-an', '-vf', soundStickerVideoFilter(12, true), '-c:v', 'libwebp_anim', '-loop', '0', '-preset', 'default', '-q:v', '60', outWebp])
+    assert.deepEqual(await sharp(outWebp).metadata().then((m) => ({ width: m.width, height: m.height })), { width: 512, height: 512 })
+    // Jalur transformer video (media.ts) dengan fps=10.
+    const outWebp2 = join(dir, 'out2.webp')
+    await execFileAsync('ffmpeg', ['-hide_banner', '-y', '-i', inMp4, '-t', '2', '-an', '-vf', stickerVideoFilter(true), '-c:v', 'libwebp_anim', '-loop', '0', '-preset', 'default', '-q:v', '60', outWebp2])
+    assert.deepEqual(await sharp(outWebp2).metadata().then((m) => ({ width: m.width, height: m.height })), { width: 512, height: 512 })
+    // Gambar portrait 720x1280 — orientasi satunya dari min().
+    const inPng = join(dir, 'in.png')
+    await execFileAsync('ffmpeg', ['-hide_banner', '-y', '-f', 'lavfi', '-i', 'testsrc=size=720x1280:duration=1', '-frames:v', '1', inPng])
+    const outPng = join(dir, 'out.webp')
+    await execFileAsync('ffmpeg', ['-hide_banner', '-y', '-i', inPng, '-vf', stickerImageFilter(true), '-c:v', 'libwebp', '-lossless', '0', '-q:v', '60', outPng])
+    assert.deepEqual(await sharp(outPng).metadata().then((m) => ({ width: m.width, height: m.height })), { width: 512, height: 512 })
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
 })
 
 test('transformer video: stub runner menerima filter crop/letterbox sesuai opsi', async () => {
@@ -81,11 +129,11 @@ test('transformer video: stub runner menerima filter crop/letterbox sesuai opsi'
   const transformer = new FfmpegMediaTransformer(runner)
   const input = new Uint8Array([9])
   await transformer.transform(input, 'video/mp4', 'video', 'sticker', { autocrop: true })
-  assert.equal(vfArg(calls, 0), 'fps=10,crop=min(iw,ih):min(iw,ih),scale=512:512,format=rgba')
+  assert.equal(vfArg(calls, 0), 'fps=10,crop=min(iw\\,ih):min(iw\\,ih),scale=512:512,format=rgba')
   await transformer.transform(input, 'video/mp4', 'video', 'sticker', { autocrop: false })
   assert.match(vfArg(calls, 1), /force_original_aspect_ratio=decrease,pad=512:512/)
   await transformer.transform(input, 'video/mp4', 'video', 'sticker')
-  assert.equal(vfArg(calls, 2), 'fps=10,crop=min(iw,ih):min(iw,ih),scale=512:512,format=rgba')
+  assert.equal(vfArg(calls, 2), 'fps=10,crop=min(iw\\,ih):min(iw\\,ih),scale=512:512,format=rgba')
 })
 
 test('transformer gambar: stub runner menerima filter crop/letterbox sesuai opsi', async () => {
@@ -93,7 +141,7 @@ test('transformer gambar: stub runner menerima filter crop/letterbox sesuai opsi
   const transformer = new FfmpegMediaTransformer(runner)
   const input = new Uint8Array([9])
   await transformer.transform(input, 'image/png', 'image', 'sticker', { autocrop: true })
-  assert.equal(vfArg(calls, 0), 'crop=min(iw,ih):min(iw,ih),scale=512:512,format=rgba')
+  assert.equal(vfArg(calls, 0), 'crop=min(iw\\,ih):min(iw\\,ih),scale=512:512,format=rgba')
   await transformer.transform(input, 'image/png', 'image', 'sticker', { autocrop: false })
   assert.match(vfArg(calls, 1), /force_original_aspect_ratio=decrease,pad=512:512/)
 })
