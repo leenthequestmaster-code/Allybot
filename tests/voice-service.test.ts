@@ -22,6 +22,7 @@ import { join } from 'node:path'
 import { afterEach, beforeAll, describe, test, vi } from 'vitest'
 import {
   FISH_TTS_MODEL,
+  FISH_TTS_TIMEOUT_MS,
   synthesizeNaturalSpeech,
   voiceCacheKey,
 } from '../src/services/voice-service.js'
@@ -68,6 +69,8 @@ function makeLogger() {
 interface MockSetup {
   fishStatus?: number
   fishHang?: boolean
+  /** Fish answers after this delay instead of immediately (still aborts on signal). */
+  fishDelayMs?: number
   googleStatus?: number
 }
 
@@ -81,6 +84,17 @@ function stubFetch(setup: MockSetup, calls: CapturedCall[]) {
         if (setup.fishHang) {
           return new Promise((_resolve, reject) => {
             init?.signal?.addEventListener('abort', () => {
+              reject(new DOMException('The operation was aborted', 'AbortError'))
+            })
+          })
+        }
+        if (setup.fishDelayMs !== undefined) {
+          return new Promise((resolve, reject) => {
+            const timer = setTimeout(() => {
+              resolve(new Response(mp3Fixture, { status: 200, headers: { 'Content-Type': 'audio/mpeg' } }))
+            }, setup.fishDelayMs)
+            init?.signal?.addEventListener('abort', () => {
+              clearTimeout(timer)
               reject(new DOMException('The operation was aborted', 'AbortError'))
             })
           })
@@ -181,6 +195,28 @@ describe('voice-service (mock fetch)', () => {
       assert.equal(warns.length, 1)
       assert.equal(warns[0].obj.reason, 'timeout')
       assert.ok(!('status' in warns[0].obj), 'timeout must not carry an HTTP status')
+    } finally {
+      rmSync(cacheDir, { recursive: true, force: true })
+    }
+  })
+
+  test('FISH_TTS_TIMEOUT_MS is 60 seconds (Fish answers in ~49 s live)', () => {
+    assert.equal(FISH_TTS_TIMEOUT_MS, 60_000)
+  })
+
+  test('Slow Fish response within the default timeout still serves Fish audio', async () => {
+    const calls: CapturedCall[] = []
+    stubFetch({ fishDelayMs: 250 }, calls)
+    const { logger, entries } = makeLogger()
+    const cacheDir = mkdtempSync(join(tmpdir(), 'voice-slowfish-'))
+    try {
+      // No explicit timeoutMs: the call must succeed under the new 60 s default.
+      const result = await synthesizeNaturalSpeech(TEXT, { token: 'test-token', cacheDir, logger: logger as any })
+
+      assert.equal(result.provider, 'fish')
+      assert.equal(result.fallbackUsed, false)
+      assert.equal(result.fromCache, false)
+      assert.equal(entries.filter((e) => e.level === 'warn').length, 0, 'no warning expected on slow-but-in-budget Fish success')
     } finally {
       rmSync(cacheDir, { recursive: true, force: true })
     }
