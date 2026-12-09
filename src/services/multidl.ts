@@ -114,14 +114,20 @@ export async function resolveTikWm(url: string): Promise<MediaResolveResult | nu
 }
 
 export async function resolveYtDlp(url: string, platform = 'unknown'): Promise<MediaResolveResult | null> {
-  const runDump = async (useProxy: boolean): Promise<string> => {
+  // Proxy yt-dlp opsional via env YTDLP_PROXY (mis. socks5://127.0.0.1:10808).
+  // Tanpa env, yt-dlp langsung tanpa proxy: proxy SOCKS lama di
+  // 127.0.0.1:10808 sudah tidak listening, jadi percobaan lewat proxy hanya
+  // membuang satu percobaan gagal di setiap resolve. Guard typeof menjaga
+  // pemakaian di sandbox vm (tes keamanan) yang tidak menyediakan process.
+  const proxy = typeof process !== 'undefined' ? process.env.YTDLP_PROXY?.trim() || undefined : undefined
+  const runDump = async (useProxy: string | undefined): Promise<string> => {
     const args = [
       '--dump-single-json',
       '--no-warnings',
       '--no-playlist',
       '--js-runtimes',
       'node',
-      ...(useProxy ? ['--proxy', 'socks5://127.0.0.1:10808'] : []),
+      ...(useProxy ? ['--proxy', useProxy] : []),
       url,
     ]
     const { stdout } = await execFileAsync('yt-dlp', args, { timeout: 30_000, maxBuffer: MAX_JSON_BYTES })
@@ -133,9 +139,10 @@ export async function resolveYtDlp(url: string, platform = 'unknown'): Promise<M
     await assertPublicHttpUrl(url)
     let rawOutput = ''
     try {
-      rawOutput = await runDump(true)
-    } catch {
-      rawOutput = await runDump(false)
+      rawOutput = await runDump(proxy)
+    } catch (error) {
+      if (!proxy) throw error
+      rawOutput = await runDump(undefined)
     }
 
     const info = JSON.parse(rawOutput)
@@ -147,7 +154,17 @@ export async function resolveYtDlp(url: string, platform = 'unknown'): Promise<M
 
     const formats: any[] = Array.isArray(target.formats) ? target.formats : []
     const mp4Formats = formats.filter((f) => f.ext === 'mp4' && f.url)
+    // TikTok: format terbaik yt-dlp adalah h265 1080p, tapi h265 kurang
+    // kompatibel di sebagian pemutar (termasuk WhatsApp) — prioritaskan
+    // h264/avc1, lalu format ber-audio, lalu resolusi tertinggi. Plafon
+    // platform TikTok adalah 1080p. Platform lain tidak berubah.
+    const isH264 = (f: any): boolean => /^(avc|h264)/i.test(String(f.vcodec || ''))
+    const preferH264 = platform === 'tiktok'
     mp4Formats.sort((a, b) => {
+      if (preferH264) {
+        const codecDiff = (isH264(b) ? 1 : 0) - (isH264(a) ? 1 : 0)
+        if (codecDiff !== 0) return codecDiff
+      }
       const aHasAudio = a.acodec && a.acodec !== 'none' ? 1 : 0
       const bHasAudio = b.acodec && b.acodec !== 'none' ? 1 : 0
       if (bHasAudio !== aHasAudio) return bHasAudio - aHasAudio

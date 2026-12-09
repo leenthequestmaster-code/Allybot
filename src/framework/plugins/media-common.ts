@@ -168,13 +168,17 @@ async function defaultDownloadYouTubeMedia(
   const { readdir, readFile, unlink } = await import('node:fs/promises')
   const execFileAsync = promisify(execFile)
 
-  const runYtDlp = async (useProxy: boolean): Promise<void> => {
+  // Proxy yt-dlp opsional via env YTDLP_PROXY; tanpa env, langsung tanpa
+  // proxy (proxy SOCKS lama 127.0.0.1:10808 sudah tidak listening).
+  // Guard typeof menjaga pemakaian di sandbox vm yang tidak menyediakan process.
+  const proxy = typeof process !== 'undefined' ? process.env.YTDLP_PROXY?.trim() || undefined : undefined
+  const runYtDlp = async (useProxy: string | undefined): Promise<void> => {
     const args = [
       '--no-warnings',
       '--no-playlist',
       '--js-runtimes',
       'node',
-      ...(useProxy ? ['--proxy', 'socks5://127.0.0.1:10808'] : []),
+      ...(useProxy ? ['--proxy', useProxy] : []),
       ...formatArgs,
     ]
     await execFileAsync('yt-dlp', args, { timeout: 90_000 })
@@ -182,9 +186,10 @@ async function defaultDownloadYouTubeMedia(
 
   try {
     try {
-      await runYtDlp(true)
-    } catch {
-      await runYtDlp(false)
+      await runYtDlp(proxy)
+    } catch (error) {
+      if (!proxy) throw error
+      await runYtDlp(undefined)
     }
 
     const files = await readdir(tmpBase)

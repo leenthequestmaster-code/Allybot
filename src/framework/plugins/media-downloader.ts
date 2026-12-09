@@ -4,17 +4,17 @@ import {
   MEDIA_COMMAND_COOLDOWN_MS,
   defaultDownloadYouTubeMedia,
 } from './media-common.js'
-import { resolveTikWm as defaultResolveTikWm, resolveMedia, fetchMediaBuffer as defaultFetchMediaBuffer, extractMediaUrl } from '../../services/multidl.js'
+import { resolveMedia as defaultResolveMedia, fetchMediaBuffer as defaultFetchMediaBuffer, extractMediaUrl } from '../../services/multidl.js'
 
 export type YouTubeDownloaderFn = (url: string, kind: 'audio' | 'video') => Promise<{ data: Uint8Array; mimeType: string; fileName: string; kind: 'audio' | 'video' }>
 
 export interface TikTokMediaDeps {
-  readonly resolveTikWm: typeof defaultResolveTikWm
+  readonly resolveMedia: typeof defaultResolveMedia
   readonly fetchMediaBuffer: typeof defaultFetchMediaBuffer
 }
 
 const defaultTikTokMediaDeps: TikTokMediaDeps = {
-  resolveTikWm: defaultResolveTikWm,
+  resolveMedia: defaultResolveMedia,
   fetchMediaBuffer: defaultFetchMediaBuffer,
 }
 
@@ -193,7 +193,7 @@ export function registerMediaDownloaderCommands(
           await commandContext.react('⏳')
 
           try {
-            const info = await tikDeps.resolveTikWm(targetUrl)
+            const info = await tikDeps.resolveMedia(targetUrl)
             if (!info || !info.playUrl) {
               await commandContext.reply('Waduh, video TikTok ini nggak bisa diambil nih. Pastikan linknya publik ya~ 🙏')
               return
@@ -257,7 +257,7 @@ export function registerMediaDownloaderCommands(
           await commandContext.react('⏳')
 
           try {
-            const info = await tikDeps.resolveTikWm(targetUrl)
+            const info = await tikDeps.resolveMedia(targetUrl)
             if (!info || !info.musicUrl) {
               quotaService?.refundQuota(senderJid, 'downloader')
               await commandContext.reply('Waduh, audio TikTok ini nggak tersedia atau linknya tidak valid ya~ 🙏')

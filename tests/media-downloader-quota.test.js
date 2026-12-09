@@ -66,7 +66,7 @@ function createHarness(behavior = {}) {
       }
     },
     tikDeps: {
-      resolveTikWm: async (url) => {
+      resolveMedia: async (url) => {
         tikResolveCalls.push(url)
         if (behavior.tikResolve === 'no-music') {
           return {
@@ -241,6 +241,36 @@ test('R-J1-01: !tik2mp3 refunds quota when sending the audio fails', async () =>
     await h.commands.dispatch(message(`!tik2mp3 ${TIK_URL}`, FREE_USER))
     assert.match(h.sent.at(-1)?.text ?? '', /gagal ngambil audio TikTok/)
     assert.equal(h.quota.checkQuota(FREE_USER, 'downloader').used, 0)
+  } finally {
+    h.cleanup()
+  }
+})
+
+test('!tik resolves through resolveMedia (TikWM -> yt-dlp chain) and sends video with caption', async () => {
+  const h = createHarness()
+  try {
+    await h.commands.dispatch(message(`!tik ${TIK_URL}`, FREE_USER))
+    const last = h.sent.at(-1)
+    assert.equal(last?.type, 'media')
+    assert.equal(last.payload.kind, 'video')
+    assert.equal(last.payload.mimeType, 'video/mp4')
+    assert.match(last.payload.caption ?? '', /t\n@a\ntiktok\.com\/video\/123/)
+    assert.equal(h.tikResolveCalls.length, 1)
+    assert.equal(h.tikResolveCalls[0], TIK_URL)
+    assert.equal(h.quota.checkQuota(FREE_USER, 'downloader').used, 1)
+  } finally {
+    h.cleanup()
+  }
+})
+
+test('!tik answers honestly when resolveMedia finds nothing (both tiers failed)', async () => {
+  const behavior = { tikResolve: 'null' }
+  const h = createHarness(behavior)
+  try {
+    await h.commands.dispatch(message(`!tik ${TIK_URL}`, FREE_USER))
+    assert.match(h.sent.at(-1)?.text ?? '', /nggak bisa diambil/)
+    assert.equal(h.sent.filter((s) => s.type === 'media').length, 0)
+    assert.equal(h.tikFetchCalls.length, 0)
   } finally {
     h.cleanup()
   }
