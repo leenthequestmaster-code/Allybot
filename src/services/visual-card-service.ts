@@ -2420,9 +2420,11 @@ export class VisualCardService {
   ): Promise<Buffer> {
     const resized = await sharp(imageBuffer)
       .resize(512, 512, {
-        // cover = isi penuh 512x512 dengan crop tengah (autocrop ON);
+        // cover = isi penuh 512x512; autocrop ON memakai attention
+        // (smartcrop libvips: crop mengarah ke subjek, bukan tengah buta).
         // inside = letterbox lama (OFF). Offset di bawah jadi 0 saat cover.
         fit: autocrop ? 'cover' : 'inside',
+        position: autocrop ? 'attention' : undefined,
         withoutEnlargement: false,
       })
       .png()

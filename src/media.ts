@@ -1,6 +1,7 @@
 import { spawn } from 'node:child_process'
 import sharp from 'sharp'
 import type { CoreMediaKind } from './framework/contracts.js'
+import { analyzeVideoBufferSmartCrop, explicitCropFilter, type SmartCropWindow } from './services/smart-crop.js'
 
 export const MEDIA_TRANSFORM_TIMEOUT_MS = 15_000
 export const MEDIA_TRANSFORM_MAX_OUTPUT_BYTES = 512 * 1024
@@ -101,24 +102,26 @@ export function runFfmpeg(args: readonly string[], input: Uint8Array, maxOutputB
 // backslash pada string runtime sudah cukup.
 export const STICKER_CROP_FILTER = 'crop=min(iw\\,ih):min(iw\\,ih)'
 
-export function stickerImageFilter(autocrop: boolean): string {
+export function stickerImageFilter(autocrop: boolean, window?: SmartCropWindow | null): string {
+  if (autocrop && window) return `${explicitCropFilter(window)},scale=512:512,format=rgba`
   return autocrop
     ? `${STICKER_CROP_FILTER},scale=512:512,format=rgba`
     : 'scale=512:512:force_original_aspect_ratio=decrease,pad=512:512:(ow-iw)/2:(oh-ih)/2:color=black@0.0,format=rgba'
 }
 
-export function stickerVideoFilter(autocrop: boolean): string {
+export function stickerVideoFilter(autocrop: boolean, window?: SmartCropWindow | null): string {
+  if (autocrop && window) return `fps=10,${explicitCropFilter(window)},scale=512:512,format=rgba`
   return autocrop
     ? `fps=10,${STICKER_CROP_FILTER},scale=512:512,format=rgba`
     : 'fps=10,scale=512:512:force_original_aspect_ratio=decrease,pad=512:512:(ow-iw)/2:(oh-ih)/2:color=black@0.0,format=rgba'
 }
 
-function imageToStickerArgs(autocrop = true): readonly string[] {
+function imageToStickerArgs(autocrop = true, window?: SmartCropWindow | null): readonly string[] {
   return [
     '-f', 'image2pipe',
     '-i', 'pipe:0',
     '-frames:v', '1',
-    '-vf', stickerImageFilter(autocrop),
+    '-vf', stickerImageFilter(autocrop, window),
     '-an',
     '-c:v', 'libwebp',
     '-lossless', '0',
@@ -167,11 +170,11 @@ function videoToGifArgs(): readonly string[] {
   ]
 }
 
-function videoToStickerArgs(autocrop = true): readonly string[] {
+function videoToStickerArgs(autocrop = true, window?: SmartCropWindow | null): readonly string[] {
   return [
     '-i', 'pipe:0',
     '-t', '6',
-    '-vf', stickerVideoFilter(autocrop),
+    '-vf', stickerVideoFilter(autocrop, window),
     '-an',
     '-c:v', 'libwebp',
     '-lossless', '0',
@@ -234,7 +237,10 @@ export class FfmpegMediaTransformer implements MediaTransformer {
     const autocrop = options?.autocrop !== false
     const outputLimit = target === 'sticker' ? MEDIA_TRANSFORM_MAX_OUTPUT_BYTES : MEDIA_TRANSFORM_HARD_OUTPUT_MAX_BYTES
     if (target === 'sticker' && (inputKind === 'video' || inputMimeType === 'image/gif')) {
-      return this.runner(videoToStickerArgs(autocrop), input, Math.min(this.maxOutputBytes, outputLimit), this.timeoutMs)
+      const window = autocrop
+        ? await analyzeVideoBufferSmartCrop(Buffer.from(input)).catch(() => null)
+        : null
+      return this.runner(videoToStickerArgs(autocrop, window), input, Math.min(this.maxOutputBytes, outputLimit), this.timeoutMs)
     }
     if (target === 'sticker' && inputKind === 'image' && inputMimeType.startsWith('image/')) {
       if (this.runner === runFfmpeg) {
@@ -242,6 +248,9 @@ export class FfmpegMediaTransformer implements MediaTransformer {
           const webp = await sharp(Buffer.from(input))
             .resize(512, 512, {
               fit: autocrop ? 'cover' : 'contain',
+              // attention = smartcrop libvips: crop mengarah ke subjek,
+              // bukan tengah buta. Gagal → catch di bawah → fallback ffmpeg.
+              position: autocrop ? 'attention' : undefined,
               background: { r: 0, g: 0, b: 0, alpha: 0 },
             })
             .webp({ quality: 75, effort: 1 })

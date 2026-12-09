@@ -1,5 +1,6 @@
 import type { CommandContext, Plugin } from '../contracts.js'
 import { FfmpegMediaTransformer, MediaTransformError, STICKER_CROP_FILTER, type MediaTransformer } from '../../media.js'
+import { analyzeVideoFileSmartCrop, explicitCropFilter } from '../../services/smart-crop.js'
 import { setStickerExif } from '../../services/sticker-exif.js'
 import { buildSoundStickerAssets } from '../../services/sound-sticker.js'
 import { VisualCardService } from '../../services/visual-card-service.js'
@@ -314,9 +315,15 @@ export function createMediaPlugin(options: MediaPluginOptions = {}): Plugin {
                     writeFile(animInPath, downloaded.data),
                   ])
 
-                  const baseFilter = autocrop
-                    ? `[0:v]fps=10,${STICKER_CROP_FILTER},scale=512:512,format=rgba[base]`
-                    : '[0:v]fps=10,scale=512:512:force_original_aspect_ratio=decrease,pad=512:512:(ow-iw)/2:(oh-ih)/2:color=black@0.0,format=rgba[base]'
+                  // Smart crop: satu frame tengah dianalisis; gagal → center (null).
+                  const smartWindow = autocrop
+                    ? await analyzeVideoFileSmartCrop(animInPath).catch(() => null)
+                    : null
+                  const baseFilter = autocrop && smartWindow
+                    ? `[0:v]fps=10,${explicitCropFilter(smartWindow)},scale=512:512,format=rgba[base]`
+                    : autocrop
+                      ? `[0:v]fps=10,${STICKER_CROP_FILTER},scale=512:512,format=rgba[base]`
+                      : '[0:v]fps=10,scale=512:512:force_original_aspect_ratio=decrease,pad=512:512:(ow-iw)/2:(oh-ih)/2:color=black@0.0,format=rgba[base]'
 
                   await new Promise<void>((resolve, reject) => {
                     const ffmpeg = spawn('ffmpeg', [
