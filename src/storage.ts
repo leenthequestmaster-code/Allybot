@@ -44,9 +44,14 @@ function parseValue<T>(value: string): T {
   return JSON.parse(value, BufferJSON.reviver) as T
 }
 
-function getMessageKey(key: WAMessageKey): { jid: string; id: string } | undefined {
+function getMessageKey(key: WAMessageKey): { jid: string; id: string; fromMe: boolean } | undefined {
   if (!key.remoteJid || !key.id) return undefined
-  return { jid: key.remoteJid, id: key.id }
+  // Direction is part of the key (Baileys 7.2.0 migration guide): a retry
+  // receipt must never resolve to the opposite direction's message, so an
+  // incoming and an outgoing message that share remoteJid + id are distinct
+  // rows. A key without fromMe is treated as incoming, matching the old
+  // behaviour and the callers that only carry incoming keys.
+  return { jid: key.remoteJid, id: key.id, fromMe: key.fromMe === true }
 }
 
 export class SqliteStorage {
@@ -106,10 +111,11 @@ export class SqliteStorage {
         account_id TEXT NOT NULL,
         remote_jid TEXT NOT NULL,
         message_id TEXT NOT NULL,
+        from_me INTEGER NOT NULL DEFAULT 0,
         value TEXT NOT NULL,
         timestamp INTEGER,
         updated_at TEXT NOT NULL,
-        PRIMARY KEY (account_id, remote_jid, message_id)
+        PRIMARY KEY (account_id, remote_jid, message_id, from_me)
       );
 
       CREATE INDEX IF NOT EXISTS idx_messages_account_time
@@ -124,6 +130,36 @@ export class SqliteStorage {
         updated_at INTEGER NOT NULL
       );
     `)
+
+    // Baileys 7.2.0: direction (fromMe) is part of the message key. Databases
+    // created before this change have a messages table without from_me; rebuild
+    // it once, keeping existing rows as incoming (from_me = 0). Rows stored by
+    // the old code came from incoming upserts, and the cache is TTL-bounded, so
+    // any mislabelled row expires on its own.
+    const messageColumns = this.db.prepare('PRAGMA table_info(messages)').all() as Array<{ name: string }>
+    if (messageColumns.length > 0 && !messageColumns.some((column) => column.name === 'from_me')) {
+      this.db.exec(`
+        DROP TABLE IF EXISTS messages_migrated;
+        CREATE TABLE messages_migrated (
+          account_id TEXT NOT NULL,
+          remote_jid TEXT NOT NULL,
+          message_id TEXT NOT NULL,
+          from_me INTEGER NOT NULL DEFAULT 0,
+          value TEXT NOT NULL,
+          timestamp INTEGER,
+          updated_at TEXT NOT NULL,
+          PRIMARY KEY (account_id, remote_jid, message_id, from_me)
+        );
+        INSERT INTO messages_migrated (account_id, remote_jid, message_id, from_me, value, timestamp, updated_at)
+          SELECT account_id, remote_jid, message_id, 0, value, timestamp, updated_at FROM messages;
+        DROP TABLE messages;
+        ALTER TABLE messages_migrated RENAME TO messages;
+        CREATE INDEX IF NOT EXISTS idx_messages_account_time
+          ON messages (account_id, timestamp);
+        CREATE INDEX IF NOT EXISTS messages_account_updated_idx
+          ON messages (account_id, updated_at DESC);
+      `)
+    }
 
     this.db
       .prepare(
@@ -249,15 +285,28 @@ export class SqliteStorage {
       this.db.prepare('DELETE FROM auth_keys WHERE account_id = ?').run(this.accountId)
     }
 
-    return { get, set, clear }
+    // Baileys 7.2.0: optional ids-only enumeration, used to drop secrets of
+    // cleared or deleted chats. The store is type-agnostic (key_type is a
+    // plain column), so the new `message-secret` type needs no special case
+    // here; it is stored and listed like any other type.
+    const db = this.db
+    const accountId = this.accountId
+    const listIds = async function* <T extends keyof SignalDataTypeMap>(type: T): AsyncIterable<string> {
+      const rows = db
+        .prepare('SELECT key_id FROM auth_keys WHERE account_id = ? AND key_type = ?')
+        .all(accountId, String(type)) as Array<{ key_id: string }>
+      for (const row of rows) yield row.key_id
+    }
+
+    return { get, set, clear, listIds }
   }
 
   saveMessages(messages: WAMessage[]): void {
     const now = new Date().toISOString()
     const upsertMessage = this.db.prepare(
-      `INSERT INTO messages (account_id, remote_jid, message_id, value, timestamp, updated_at)
-       VALUES (@account_id, @remote_jid, @message_id, @value, @timestamp, @updated_at)
-       ON CONFLICT(account_id, remote_jid, message_id) DO UPDATE SET
+      `INSERT INTO messages (account_id, remote_jid, message_id, from_me, value, timestamp, updated_at)
+       VALUES (@account_id, @remote_jid, @message_id, @from_me, @value, @timestamp, @updated_at)
+       ON CONFLICT(account_id, remote_jid, message_id, from_me) DO UPDATE SET
          value = excluded.value,
          timestamp = excluded.timestamp,
          updated_at = excluded.updated_at`,
@@ -275,6 +324,7 @@ export class SqliteStorage {
           account_id: this.accountId,
           remote_jid: key.jid,
           message_id: key.id,
+          from_me: key.fromMe ? 1 : 0,
           value,
           timestamp: message.messageTimestamp ? Number(message.messageTimestamp) : null,
           updated_at: now,
@@ -365,15 +415,15 @@ export class SqliteStorage {
       .prepare(
         `SELECT value AS data, updated_at
          FROM messages
-         WHERE account_id = ? AND remote_jid = ? AND message_id = ?`,
+         WHERE account_id = ? AND remote_jid = ? AND message_id = ? AND from_me = ?`,
       )
-      .get(this.accountId, normalized.jid, normalized.id) as StoredMessageRow | undefined
+      .get(this.accountId, normalized.jid, normalized.id, normalized.fromMe ? 1 : 0) as StoredMessageRow | undefined
     if (!row) return undefined
     const updatedAt = Date.parse(row.updated_at)
     if (!Number.isFinite(updatedAt) || updatedAt <= Date.now() - this.messageCacheTtlMs) {
       this.db
-        .prepare('DELETE FROM messages WHERE account_id = ? AND remote_jid = ? AND message_id = ?')
-        .run(this.accountId, normalized.jid, normalized.id)
+        .prepare('DELETE FROM messages WHERE account_id = ? AND remote_jid = ? AND message_id = ? AND from_me = ?')
+        .run(this.accountId, normalized.jid, normalized.id, normalized.fromMe ? 1 : 0)
       return undefined
     }
     return parseValue<proto.IMessage>(row.data)
@@ -383,8 +433,8 @@ export class SqliteStorage {
     const normalized = getMessageKey(key)
     if (!normalized) return false
     const res = this.db
-      .prepare('DELETE FROM messages WHERE account_id = ? AND remote_jid = ? AND message_id = ?')
-      .run(this.accountId, normalized.jid, normalized.id)
+      .prepare('DELETE FROM messages WHERE account_id = ? AND remote_jid = ? AND message_id = ? AND from_me = ?')
+      .run(this.accountId, normalized.jid, normalized.id, normalized.fromMe ? 1 : 0)
     return res.changes > 0
   }
 
