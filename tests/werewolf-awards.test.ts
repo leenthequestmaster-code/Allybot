@@ -311,7 +311,7 @@ test('Covers remaining awards: lone-wolf, clean-paws, deadeye, puppet-master, mi
   }
 });
 
-test('Renderer produces valid 1024x576 PNG (>10KB) using blank artwork template fallback for all tiers', async () => {
+test('Renderer produces valid 1024x576 PNG (>10KB) with shipped artwork for all tiers', async () => {
   const sampleAwards: WerewolfAwardResult[] = [
     {
       awardId: 'double-tap',
@@ -359,12 +359,45 @@ test('Renderer produces valid 1024x576 PNG (>10KB) using blank artwork template 
     },
   ];
 
-  // Confirm no custom artwork exists for double-tap in repo yet
-  assert.equal(resolveAwardArtworkPath('double-tap'), null);
+  // P3 shipped the award artwork, so the resolver now returns the real file.
+  const doubleTapArtwork = resolveAwardArtworkPath('double-tap');
+  assert.ok(doubleTapArtwork, 'Expected shipped artwork for double-tap to resolve');
+  assert.ok(
+    doubleTapArtwork.endsWith(path.join('awards', 'double-tap.jpg')),
+    `Expected artwork path to end with awards/double-tap.jpg, got ${doubleTapArtwork}`,
+  );
 
   for (const award of sampleAwards) {
     const png = await renderWerewolfAwardPng(award);
     assertValidAwardPng(png);
+  }
+});
+
+test('Resolver returns null for unknown award ids and renderer falls back to blank template without artwork', async () => {
+  assert.equal(resolveAwardArtworkPath('not-a-real-award'), null);
+
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ww-award-blank-'));
+  try {
+    // Empty custom dir: no artwork resolves, so the renderer must use the blank template.
+    assert.equal(resolveAwardArtworkPath('double-tap', [tmpDir]), null);
+
+    const png = await renderWerewolfAwardPng(
+      {
+        awardId: 'double-tap',
+        title: 'Double Tap',
+        tier: 'mythic',
+        description: 'Dua mangsa tumbang dalam satu malam.',
+        statLine: 'Double-kill dalam 1 malam',
+        recipientJid: '62800000001@s.whatsapp.net',
+        recipientName: 'Andi',
+        roleLabel: '🩸 Alpha Wolf',
+        artworkAsset: 'werewolf/awards/double-tap.jpg',
+      },
+      { artworkBaseDirs: [tmpDir] },
+    );
+    assertValidAwardPng(png);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
 
