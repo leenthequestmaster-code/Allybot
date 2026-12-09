@@ -126,11 +126,11 @@ export function buildZipArchive(entries: readonly { name: string; data: Buffer }
   return Buffer.concat([...localParts, ...centralParts, eocd])
 }
 
-async function toStaticWebpUnder100Kb(imageBuffer: Buffer): Promise<Buffer> {
+async function toStaticWebpUnder100Kb(imageBuffer: Buffer, autocrop = true): Promise<Buffer> {
   let quality = 82
   let buf = await sharp(imageBuffer)
     .resize(512, 512, {
-      fit: 'contain',
+      fit: autocrop ? 'cover' : 'contain',
       background: { r: 0, g: 0, b: 0, alpha: 0 },
     })
     .webp({ quality, effort: 4 })
@@ -140,7 +140,7 @@ async function toStaticWebpUnder100Kb(imageBuffer: Buffer): Promise<Buffer> {
     quality -= 12
     buf = await sharp(imageBuffer)
       .resize(512, 512, {
-        fit: 'contain',
+        fit: autocrop ? 'cover' : 'contain',
         background: { r: 0, g: 0, b: 0, alpha: 0 },
       })
       .webp({ quality, effort: 4 })
@@ -153,7 +153,7 @@ function isAnimatedWebpBuffer(buf: Buffer): boolean {
   return buf.includes(Buffer.from('ANIM'))
 }
 
-async function videoToAnimatedWebpUnder500Kb(videoBuffer: Buffer): Promise<Buffer> {
+async function videoToAnimatedWebpUnder500Kb(videoBuffer: Buffer, autocrop = true): Promise<Buffer> {
   const workDir = await mkdtemp(join(tmpdir(), 'allybot-spack-vid-'))
   try {
     const inPath = join(workDir, 'in.mp4')
@@ -170,7 +170,9 @@ async function videoToAnimatedWebpUnder500Kb(videoBuffer: Buffer): Promise<Buffe
         [
           '-hide_banner', '-y', '-i', inPath,
           '-t', String(preset.sec), '-an',
-          '-vf', `fps=${preset.fps},scale=512:512:force_original_aspect_ratio=decrease,pad=512:512:(ow-iw)/2:(oh-ih)/2:color=0x00000000,format=rgba`,
+          '-vf', autocrop
+            ? `fps=${preset.fps},crop=min(iw,ih):min(iw,ih),scale=512:512,format=rgba`
+            : `fps=${preset.fps},scale=512:512:force_original_aspect_ratio=decrease,pad=512:512:(ow-iw)/2:(oh-ih)/2:color=0x00000000,format=rgba`,
           '-c:v', 'libwebp_anim', '-loop', '0', '-preset', 'default', '-q:v', String(preset.quality),
           outPath,
         ],
@@ -233,6 +235,7 @@ export async function addImageToSpack(
 
 export async function finishSpackSession(
   remoteJid: string,
+  options?: { autocrop?: boolean },
 ): Promise<
   | {
       packName: string
@@ -246,6 +249,9 @@ export async function finishSpackSession(
   const session = getSpackSession(remoteJid)
   if (!session) return { error: 'no_session' }
 
+  // Default ON: tanpa opsi, item pack di-crop tengah ke 1:1.
+  const autocrop = options?.autocrop !== false
+
   if (session.images.length < MIN_STICKERS) {
     return { error: `too_few:${session.images.length}:${MIN_STICKERS}` }
   }
@@ -257,12 +263,12 @@ export async function finishSpackSession(
   const settled = await Promise.allSettled(
     sourceItems.map(async (item): Promise<{ buffer: Buffer; isAnimated: boolean }> => {
       if (item.kind === 'video') {
-        return { buffer: await videoToAnimatedWebpUnder500Kb(item.buffer), isAnimated: true }
+        return { buffer: await videoToAnimatedWebpUnder500Kb(item.buffer, autocrop), isAnimated: true }
       }
       if (item.kind === 'sticker' && isAnimatedWebpBuffer(item.buffer) && item.buffer.length <= 500 * 1024) {
         return { buffer: item.buffer, isAnimated: true }
       }
-      return { buffer: await toStaticWebpUnder100Kb(item.buffer), isAnimated: false }
+      return { buffer: await toStaticWebpUnder100Kb(item.buffer, autocrop), isAnimated: false }
     }),
   )
   const converted = settled

@@ -6,6 +6,7 @@ import {
   MEDIA_DOWNLOAD_TIMEOUT_MS,
   sourceFor,
   safeMediaFailure,
+  resolveAutocropEnabled,
 } from './media-common.js'
 import QRCode from 'qrcode'
 import { scanQrFromImage } from '../../services/qr-scanner.js'
@@ -75,7 +76,8 @@ export function registerMediaToolCommands(
               return
             }
 
-            const webpSticker = await mediaTransformer.transform(new Uint8Array(pngBuf), 'image/png', 'image', 'sticker')
+            const autocrop = resolveAutocropEnabled(commandContext.services, commandContext.message.senderJid)
+            const webpSticker = await mediaTransformer.transform(new Uint8Array(pngBuf), 'image/png', 'image', 'sticker', { autocrop })
             await commandContext.whatsapp.sendMedia(commandContext.message.remoteJid, {
               kind: 'sticker',
               data: webpSticker,
@@ -106,7 +108,9 @@ export function registerMediaToolCommands(
               return
             }
             await commandContext.react('⏳')
-            const result = await finishSpackSession(remoteJid)
+            // Konversi memakai setting PEMBUAT pack (actor sesi).
+            const autocrop = resolveAutocropEnabled(commandContext.services, active.actorJid)
+            const result = await finishSpackSession(remoteJid, { autocrop })
             if ('error' in result) {
               if (result.error.startsWith('too_few')) {
                 const parts = result.error.split(':')

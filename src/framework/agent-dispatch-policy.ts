@@ -48,6 +48,7 @@ export const AGENT_DISPATCH_BLOCKED_COMMANDS = new Set([
   'ai', 'chlona', 'ally', 'tanya',
   'vn', 'voicenote', // !vn = turn AI yang sama dengan !ai — tidak boleh di-dispatch bersarang
   'diag', 'health', // diagnostik internal (daftar service/node/uptime) — bukan untuk AI
+  'autocrop', // ubah setting pribadi user — hanya boleh diketik manual
 ])
 
 // Command yang WAJIB diketik manual user (tidak boleh di-dispatch AI maupun

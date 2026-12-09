@@ -24,12 +24,27 @@ function execFfmpeg(args: readonly string[], timeoutMs = 25_000): Promise<{ stdo
   })
 }
 
+export function soundStickerVideoFilter(fps: number, autocrop: boolean): string {
+  return autocrop
+    ? `fps=${fps},crop=min(iw,ih):min(iw,ih),scale=512:512,format=rgba`
+    : `fps=${fps},scale=512:512:force_original_aspect_ratio=decrease,pad=512:512:(ow-iw)/2:(oh-ih)/2:color=0x00000000,format=rgba`
+}
+
+export function soundStickerImageFilter(autocrop: boolean): string {
+  return autocrop
+    ? 'crop=min(iw,ih):min(iw,ih),scale=512:512,format=rgba'
+    : 'scale=512:512:force_original_aspect_ratio=decrease,pad=512:512:(ow-iw)/2:(oh-ih)/2:color=0x00000000,format=rgba'
+}
+
 export async function buildSoundStickerAssets(input: {
   readonly visualBuffer: Buffer
   readonly visualKind: 'video' | 'image' | 'sticker'
   readonly audioBuffer?: Buffer
   readonly audioKind?: 'audio' | 'video'
+  // Default true: tanpa opsi, visual di-crop tengah ke 1:1.
+  readonly autocrop?: boolean
 }): Promise<SoundStickerBuildResult> {
+  const autocrop = input.autocrop !== false
   const workDir = await mkdtemp(join(tmpdir(), 'allybot-saudio-'))
   try {
     const visualExt = input.visualKind === 'video' ? 'mp4' : input.visualKind === 'sticker' ? 'webp' : 'png'
@@ -89,7 +104,7 @@ export async function buildSoundStickerAssets(input: {
           '-i', visualPath,
           '-t', String(Math.min(durationSeconds, 8)),
           '-an',
-          '-vf', `fps=${preset.fps},scale=512:512:force_original_aspect_ratio=decrease,pad=512:512:(ow-iw)/2:(oh-ih)/2:color=0x00000000,format=rgba`,
+          '-vf', soundStickerVideoFilter(preset.fps, autocrop),
           '-c:v', 'libwebp_anim',
           '-loop', '0',
           '-preset', 'default',
@@ -105,7 +120,7 @@ export async function buildSoundStickerAssets(input: {
     } else {
       await execFfmpeg([
         '-i', visualPath,
-        '-vf', 'scale=512:512:force_original_aspect_ratio=decrease,pad=512:512:(ow-iw)/2:(oh-ih)/2:color=0x00000000,format=rgba',
+        '-vf', soundStickerImageFilter(autocrop),
         '-c:v', 'libwebp',
         '-q:v', '75',
         outWebpPath,
