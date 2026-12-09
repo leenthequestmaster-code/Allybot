@@ -149,18 +149,17 @@ async function main(): Promise<void> {
     }),
   )
   framework.registerService(new SandboxComputeService())
-  framework.registerService(
-    new AllysseaAgentService({
-      baseUrl: config.AI_BASE_URL,
-      modelId: config.AI_MODEL,
-      dailyTokenBudget: config.AI_DAILY_BUDGET_TOKENS,
-      archiveTokenBudget: config.AI_ARCHIVE_BUDGET_TOKENS,
-      dailyUsageLimitTokens: config.AI_DAILY_USAGE_LIMIT_TOKENS,
-      dailyUsageDbPath: config.DATABASE_PATH,
-      toolRouterEnabled: config.AGENT_TOOL_ROUTER_ENABLED,
-      logger,
-    }),
-  )
+  const agentService = new AllysseaAgentService({
+    baseUrl: config.AI_BASE_URL,
+    modelId: config.AI_MODEL,
+    dailyTokenBudget: config.AI_DAILY_BUDGET_TOKENS,
+    archiveTokenBudget: config.AI_ARCHIVE_BUDGET_TOKENS,
+    dailyUsageLimitTokens: config.AI_DAILY_USAGE_LIMIT_TOKENS,
+    dailyUsageDbPath: config.DATABASE_PATH,
+    toolRouterEnabled: config.AGENT_TOOL_ROUTER_ENABLED,
+    logger,
+  })
+  framework.registerService(agentService)
   framework.registerService(new ReminderService(config.DATABASE_PATH, whatsapp, logger))
   framework.registerService(new NoteService(config.DATABASE_PATH, logger))
   const groupSafetyService = new GroupSafetyService(config.DATABASE_PATH, logger, {
@@ -244,6 +243,8 @@ async function main(): Promise<void> {
     provider: videoProvider,
     cooldownMs: config.VIDEO_COOLDOWN_MS,
     dailyLimit: config.VIDEO_DAILY_LIMIT,
+    // G1 (P1): !vid ikut limit harian AI (gate di VideoService.enqueue).
+    dailyUsageGate: { isDailyCapReached: () => agentService.isDailyUsageLimitReached() },
   }))
   framework.registerPlugin(createSentryPlugin(sentry))
   framework.registerPlugin(technicalPlugin)

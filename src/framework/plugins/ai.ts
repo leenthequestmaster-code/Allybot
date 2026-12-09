@@ -1489,6 +1489,14 @@ export function createAiPlugin(options: AiPluginOptions = {}): Plugin {
               return
             }
 
+            // G1 (P1): !img ikut limit harian AI — tolak sebelum memanggil
+            // provider gambar, sama seperti !img2text/!ocr. Pesan penolakan
+            // = DAILY_USAGE_LIMIT_MESSAGE (tanpa detail internal).
+            if (isDailyCapReached()) {
+              await commandContext.reply(DAILY_USAGE_LIMIT_MESSAGE)
+              return
+            }
+
             await commandContext.react('⏳')
             await commandContext.reply('Status: Diproses\nGambar sedang diproses.')
 
@@ -1527,6 +1535,11 @@ export function createAiPlugin(options: AiPluginOptions = {}): Plugin {
                 negativePrompt,
               })
 
+              // G1 (P1): catat pemakaian sebagai baris log — provider
+              // gambar (Flow/9Router) tidak mengembalikan pemakaian token,
+              // jadi tidak ada angka token yang bisa dicatat (lihat PR).
+              commandContext.logger.info({ source: result.source }, '[img] generated')
+
               if (commandContext.whatsapp.sendMedia || commandContext.whatsapp.sendMediaAlbum) {
                 await deliverGeneratedImages(commandContext, result, 'Status: Berhasil\nGambar selesai diproses.')
                 await commandContext.react('✅')
@@ -1554,6 +1567,13 @@ export function createAiPlugin(options: AiPluginOptions = {}): Plugin {
             return
           }
 
+          // G1 (P1): !img ikut limit harian AI — tolak sebelum memanggil
+          // provider gambar (lihat catatan di cabang i2i di atas).
+          if (isDailyCapReached()) {
+            await commandContext.reply(DAILY_USAGE_LIMIT_MESSAGE)
+            return
+          }
+
           let finalPrompt = raw
           let negativePrompt: string | undefined
 
@@ -1573,6 +1593,7 @@ export function createAiPlugin(options: AiPluginOptions = {}): Plugin {
 
           try {
             const result = await generateImageWithAi(finalPrompt, { negativePrompt })
+            commandContext.logger.info({ source: result.source }, '[img] generated')
             if (commandContext.whatsapp.sendMedia || commandContext.whatsapp.sendMediaAlbum) {
               await deliverGeneratedImages(commandContext, result, 'Status: Berhasil\nGambar selesai dibuat.')
               await commandContext.react('✅')

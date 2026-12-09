@@ -1,5 +1,6 @@
 import type { CommandContext, Plugin, WhatsAppPort } from '../contracts.js'
 import { VideoService } from '../../services/video-service.js'
+import { DAILY_USAGE_LIMIT_MESSAGE } from '../../services/rate-limit-gate.js'
 
 export interface VideoPluginOptions {
   readonly videoService?: VideoService
@@ -68,6 +69,26 @@ export function createVideoPlugin(whatsapp?: WhatsAppPort, options: VideoPluginO
         context.services.get<VideoService>('video') ??
         new VideoService()
 
+      // G1 (P1): gate limit harian AI dari service agent — pola yang sama
+      // dengan rekap.ts. Bila service agent tidak terdaftar / belum siap,
+      // gate tidak aktif (fail-open) dan hanya kuota video yang berlaku.
+      const getDailyUsageGate = (): { isDailyCapReached: () => boolean } | undefined => {
+        if (typeof context.services?.has === 'function' && context.services.has('allyssea-agent')) {
+          try {
+            const agent = context.services.get('allyssea-agent') as {
+              isReady?: boolean
+              isDailyUsageLimitReached?: () => boolean
+            }
+            if (agent.isReady && typeof agent.isDailyUsageLimitReached === 'function') {
+              return { isDailyCapReached: () => agent.isDailyUsageLimitReached?.() ?? false }
+            }
+          } catch {
+            return undefined
+          }
+        }
+        return undefined
+      }
+
       // ── 1. Pembuatan Video dari Teks atau Gambar (!vid / !omnivid) ───────
       context.commands.register({
         name: 'vid',
@@ -98,6 +119,14 @@ export function createVideoPlugin(whatsapp?: WhatsAppPort, options: VideoPluginO
 
             const promptText = rawPrompt || 'Gerakkan objek secara alami dan halus'
             const senderJid = cmdContext.message.senderJid ?? cmdContext.message.remoteJid
+
+            // G1 (P1): !vid ikut limit harian AI — tolak sebelum kuota /
+            // unduh / antrean (pesan = DAILY_USAGE_LIMIT_MESSAGE).
+            if (getDailyUsageGate()?.isDailyCapReached()) {
+              await cmdContext.reply(DAILY_USAGE_LIMIT_MESSAGE)
+              return
+            }
+
             const quota = videoService.checkQuota(senderJid)
             if (!quota.allowed) {
               await cmdContext.reply(quota.reason ?? 'Status: Gagal\nBatas kuota pembuatan video tercapai.')
@@ -122,6 +151,10 @@ export function createVideoPlugin(whatsapp?: WhatsAppPort, options: VideoPluginO
                 imageBuffer: Buffer.from(downloaded.data),
               })
 
+              // G1 (P1): catat pemakaian sebagai baris log (provider video
+              // tidak mengembalikan token — lihat PR).
+              cmdContext.logger.info({ model: 'omni-flash', durationSeconds }, '[vid] generated')
+
               if (mediaPort.sendMedia) {
                 await mediaPort.sendMedia(cmdContext.message.remoteJid, {
                   kind: 'video',
@@ -143,9 +176,13 @@ export function createVideoPlugin(whatsapp?: WhatsAppPort, options: VideoPluginO
                 'Image to video animation failed',
               )
               await cmdContext.react('❌')
-              // Penolakan dari enqueue (kuota habis / antrean penuh) sudah
-              // membawa pesan yang jelas — teruskan apa adanya, jangan
-              // ditelan jadi pesan generik.
+              // Penolakan dari enqueue (kuota habis / antrean penuh /
+              // limit harian AI) sudah membawa pesan yang jelas — teruskan
+              // apa adanya, jangan ditelan jadi pesan generik.
+              if (error instanceof Error && error.message === DAILY_USAGE_LIMIT_MESSAGE) {
+                await cmdContext.reply(error.message)
+                return
+              }
               if (error instanceof Error && error.message.startsWith('Status:')) {
                 await cmdContext.reply(error.message)
                 return
@@ -177,6 +214,13 @@ export function createVideoPlugin(whatsapp?: WhatsAppPort, options: VideoPluginO
             return
           }
 
+          // G1 (P1): !vid ikut limit harian AI — tolak sebelum kuota /
+          // antrean (pesan = DAILY_USAGE_LIMIT_MESSAGE).
+          if (getDailyUsageGate()?.isDailyCapReached()) {
+            await cmdContext.reply(DAILY_USAGE_LIMIT_MESSAGE)
+            return
+          }
+
           const senderJid = cmdContext.message.senderJid ?? cmdContext.message.remoteJid
           const quota = videoService.checkQuota(senderJid)
           if (!quota.allowed) {
@@ -195,6 +239,7 @@ export function createVideoPlugin(whatsapp?: WhatsAppPort, options: VideoPluginO
               model: 'veo-lite',
               durationSeconds,
             })
+            cmdContext.logger.info({ model: 'veo-lite', durationSeconds }, '[vid] generated')
 
             if (mediaPort?.sendMedia) {
               await mediaPort.sendMedia(cmdContext.message.remoteJid, {
@@ -217,9 +262,13 @@ export function createVideoPlugin(whatsapp?: WhatsAppPort, options: VideoPluginO
               'Text to video generation failed',
             )
             await cmdContext.react('❌')
-            // Penolakan dari enqueue (kuota habis / antrean penuh) sudah
-            // membawa pesan yang jelas — teruskan apa adanya, jangan
-            // ditelan jadi pesan generik.
+            // Penolakan dari enqueue (kuota habis / antrean penuh /
+            // limit harian AI) sudah membawa pesan yang jelas — teruskan
+            // apa adanya, jangan ditelan jadi pesan generik.
+            if (error instanceof Error && error.message === DAILY_USAGE_LIMIT_MESSAGE) {
+              await cmdContext.reply(error.message)
+              return
+            }
             if (error instanceof Error && error.message.startsWith('Status:')) {
               await cmdContext.reply(error.message)
               return

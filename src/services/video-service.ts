@@ -5,6 +5,7 @@ import crypto from 'node:crypto'
 import { spawn } from 'node:child_process'
 import { chromium, type Browser, type BrowserContext, type Page } from 'playwright'
 import { normalizeFlowCookies } from './flow-image-service.js'
+import { DAILY_USAGE_LIMIT_MESSAGE } from './rate-limit-gate.js'
 
 function runFfmpegVideoCli(args: string[], inputBuffer: Buffer, isOpus = false): Promise<Buffer> {
   return new Promise((resolve, reject) => {
@@ -400,6 +401,12 @@ export interface VideoServiceOptions {
   readonly cooldownMs?: number
   readonly dailyLimit?: number
   /**
+   * G1 (P1): gate limit harian AI. Bila diisi dan cap tercapai, `enqueue`
+   * menolak sebelum reservasi kuota / antrean — tanpa memanggil provider.
+   * Tanpa gate, perilaku lama (hanya kuota video sendiri).
+   */
+  readonly dailyUsageGate?: { readonly isDailyCapReached: () => boolean }
+  /**
    * Maks. job video outstanding (berjalan + menunggu) per user. Default 2:
    * generasi ~1 menit/job, jadi 2 job ≈ 2 menit kerja tertahan per user —
    * cukup untuk satu job berjalan + satu menunggu, tapi satu user tidak
@@ -422,6 +429,7 @@ export class VideoService {
   private readonly provider: VideoProvider
   private readonly cooldownMs: number
   private readonly dailyLimit: number
+  private readonly dailyUsageGate?: { readonly isDailyCapReached: () => boolean }
   readonly maxQueuePerUser: number
   readonly maxQueueGlobal: number
   private readonly userCooldowns = new Map<string, number>()
@@ -436,6 +444,7 @@ export class VideoService {
     this.provider = options.provider ?? new MockVideoProvider()
     this.cooldownMs = options.cooldownMs ?? 60_000
     this.dailyLimit = options.dailyLimit ?? 10
+    this.dailyUsageGate = options.dailyUsageGate
     this.maxQueuePerUser = options.maxQueuePerUser ?? 2
     this.maxQueueGlobal = options.maxQueueGlobal ?? 10
   }
@@ -541,6 +550,12 @@ export class VideoService {
     // Semua cek + reservasi di bawah ini sinkron (tanpa await di antaranya):
     // dua `enqueue` bersamaan tidak bisa sama-sama lolos, karena reservasi
     // pertama langsung terlihat oleh panggilan kedua (JS single-threaded).
+    // G1 (P1): tolak sebelum reservasi kuota / antrean — provider tidak
+    // dipanggil sama sekali bila limit harian AI tercapai.
+    if (this.dailyUsageGate?.isDailyCapReached()) {
+      throw new Error(DAILY_USAGE_LIMIT_MESSAGE)
+    }
+
     const quota = this.checkQuota(senderJid)
     if (!quota.allowed) {
       throw new Error(quota.reason ?? 'Status: Gagal\nBatas kuota pembuatan video tercapai.')
