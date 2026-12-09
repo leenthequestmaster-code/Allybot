@@ -222,7 +222,7 @@ Nama-nama ini diklaim katalog lama (terakhir diubah 2026-10-10) tetapi tidak ter
 | `!vn` (voicenote) | Member | AI_ENABLED=true | Tanya Chlona, jawabannya dikirim sebagai pesan suara | Format: !vn <pertanyaan atau instruksi> |
 | `!summarize` (ringkas) [hidden] | Member | AI_ENABLED=true | Ringkas teks yang kamu kirim secara langsung | — |
 | `!aidetection` (aidetect, deteksiai) [hidden] | Member | AI_ENABLED=true | Deteksi teks AI via reply message atau teks input | — |
-| `!botprofile` (bprofile) | Member | Selalu | Show the safe public Allybot profile | Cukup ketik !botprofile. |
+| `!botprofile` (bprofile) | Member | Selalu | Show the Chlona profile with GFX poster | Cukup ketik !botprofile. |
 | `!wiki` (wikipedia) | Member | BOT_PROFILE=general | Ringkasan artikel dari Wikipedia | Format: !wiki <topik atau istilah> |
 | `!cuaca` (weather) | Member | BOT_PROFILE=general | Informasi prakiraan cuaca suatu kota | Format: !cuaca <nama kota> (atau cukup ketik !cuaca untuk kota default) |
 | `!donasi` (donate, donatur) | Member | Selalu | Dukung operasional Allybot & unlock fitur eksklusif seumur hidup | — |
