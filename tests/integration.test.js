@@ -120,7 +120,7 @@ test('Technical commands provide routed ping, safe profile, and owner-only cache
   assert.match(core.sent[0].text, /Latency: \d+ ms/)
 
   await core.emitMessage({ id: 'profile', remoteJid: '120363000000000001@g.us', senderJid: '6281200000001@s.whatsapp.net', text: '!bprofile', timestamp: Date.now(), fromMe: false })
-  assert.match(core.sent[1].text, /Allybot Profile/)
+  assert.match(core.sent[1].text, /Halo, aku Chlona/)
   assert.match(core.sent[1].text, /Node\.js/)
   assert.equal(core.sent[1].text.includes('6281200000001@s.whatsapp.net'), false)
   assert.equal(core.sent[1].text.includes('databasePath'), false)
