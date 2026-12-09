@@ -29,6 +29,12 @@ export const FISH_TTS_MODEL = 's3-pro-free'
 export const FISH_TTS_LANGUAGE = 'id'
 /** Prosody tempo, aligned with the Chlona identity (voice notes softer + slower). Range 0.5–2. */
 export const FISH_TTS_PROSODY_SPEED = 0.9
+/** Default timeout for one Fish Audio TTS request. Fish free tier answers in
+ *  ~49 s live (measured 2026-12-09, twice in a row); the old 15 s default
+ *  aborted every new request into the Google fallback. 60 s keeps Fish usable
+ *  while staying far below the G8 turn deadline (300 s). Override per call via
+ *  `VoiceSynthesisOptions.timeoutMs`. */
+export const FISH_TTS_TIMEOUT_MS = 60_000
 
 const VOICE_CACHE_DIR = join(process.cwd(), 'data', 'cache', 'voice')
 
@@ -194,7 +200,7 @@ export async function synthesizeNaturalSpeech(
 
   const voiceId = options?.voiceId || process.env.FISH_VOICE_ID || DEFAULT_CHLONA_VOICE_ID
   const token = options?.token || process.env.FISH_AUDIO_TOKEN
-  const timeoutMs = options?.timeoutMs ?? 15_000
+  const timeoutMs = options?.timeoutMs ?? FISH_TTS_TIMEOUT_MS
   const cacheDir = options?.cacheDir ?? VOICE_CACHE_DIR
   const logger = options?.logger
 
