@@ -300,8 +300,8 @@ export const COMMAND_HELP_MAP: Readonly<Record<string, CommandHelpEntry>> = {
     type: 'N',
   },
   botprofile: {
-    summary: 'Buka keterangan pengembang dan versi bot yang berjalan',
-    description: 'Tampilkan identitas resmi pengembang bot, nomor kontak darurat, dan versi aplikasi terkini.',
+    summary: 'Lihat profil Chlona, teman cerita Allyssea',
+    description: 'Tampilkan perkenalan Chlona beserta poster GFX-nya — teman cerita yang bisa dipercaya, personal, dan tidak menghakimi.',
     usage: 'Cukup ketik !botprofile.',
     examples: ['!botprofile'],
     type: 'N',

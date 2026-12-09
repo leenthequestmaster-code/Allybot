@@ -1,3 +1,5 @@
+import { existsSync, readFileSync } from 'node:fs'
+import { join } from 'node:path'
 import type { CommandContext, Plugin } from '../contracts.js'
 import { permissionNames } from '../../permissions.js'
 import { isGroupJid } from '../validation.js'
@@ -100,18 +102,44 @@ function ownerProfileText(photoStatus: string): string {
   ].join('\n')
 }
 
-function profileText(context: CommandContext): string {
-  const ownerJid = context.config.botOwnerJid
-  const ownerDisplay = ownerJid ? ownerJid.split('@')[0] : '6283197859955'
+const BOTPROFILE_POSTER_ASSET = 'chlona/botprofile-poster.jpg'
+
+const botProfilePosterCache = new Map<string, Buffer | null>()
+
+export function resolveBotProfilePosterPath(): string | undefined {
+  const candidates = [
+    join(process.cwd(), 'dist', 'assets', BOTPROFILE_POSTER_ASSET),
+    join(process.cwd(), 'assets', BOTPROFILE_POSTER_ASSET),
+  ]
+  for (const fullPath of candidates) {
+    if (existsSync(fullPath)) return fullPath
+  }
+  return undefined
+}
+
+function loadBotProfilePoster(): Buffer | undefined {
+  const cached = botProfilePosterCache.get(BOTPROFILE_POSTER_ASSET)
+  if (cached !== undefined) return cached ?? undefined
+  const posterPath = resolveBotProfilePosterPath()
+  if (!posterPath) {
+    botProfilePosterCache.set(BOTPROFILE_POSTER_ASSET, null)
+    return undefined
+  }
+  const buf = readFileSync(posterPath)
+  botProfilePosterCache.set(BOTPROFILE_POSTER_ASSET, buf)
+  return buf
+}
+
+export function profileText(context: CommandContext): string {
   return [
-    '*Allybot Profile*',
+    '🌳 Halo, aku Chlona — teman cerita Allyssea.',
     '',
-    'Allybot adalah asisten digital dan pendamping interaktif untuk tata kelola komunitas, petualangan roleplay Allyssea, eksplorasi kecerdasan buatan, hingga studio media.',
+    'Hadir, mendengar, menemani. Aku bisa dipercaya, mengenalmu secara personal, dan tidak menghakimi apa pun yang kamu ceritakan.',
     '',
-    `• Nama    : Allybot`,
-    `• Creator : Cyrus (+${ownerDisplay})`,
+    '• Nama    : Chlona (Allybot)',
+    '• Creator : Cyrus',
     `• Runtime : Node.js ${process.versions.node}`,
-    `• Versi   : v0.1.0`,
+    '• Versi   : v0.1.0',
     `• Prefix  : ${context.prefix}`,
   ].join('\n')
 }
@@ -167,12 +195,27 @@ export const technicalPlugin: Plugin = {
     context.commands.register({
       name: 'botprofile',
       aliases: ['bprofile'],
-      description: 'Show the safe public Allybot profile',
+      description: 'Show the Chlona profile with GFX poster',
       category: 'tools',
       menuOrder: 4,
       cooldownMs: 3000,
       handler: async (commandContext) => {
-        await commandContext.reply(profileText(commandContext))
+        const text = profileText(commandContext)
+        const poster = loadBotProfilePoster()
+        if (poster && commandContext.whatsapp.sendMedia) {
+          try {
+            await commandContext.whatsapp.sendMedia(commandContext.message.remoteJid, {
+              kind: 'image',
+              data: new Uint8Array(poster),
+              mimeType: 'image/jpeg',
+              caption: text,
+            })
+            return
+          } catch (error) {
+            commandContext.logger.warn({ errorName: error instanceof Error ? error.name : 'UnknownError' }, 'botprofile poster delivery failed, falling back to text')
+          }
+        }
+        await commandContext.reply(text)
       },
     })
 
