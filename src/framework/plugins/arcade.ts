@@ -180,6 +180,24 @@ function formatMentionTag(jid: string): string {
   return `@${digits}`;
 }
 
+/**
+ * Satu baris leaderboard Arcade: token mention SELALU ada (tanpa token,
+ * array `mentions` yang dikirim bersama pesan tidak jadi tag di WhatsApp),
+ * nama tampil di samping token.
+ */
+export function formatArcadeLeaderboardLine(
+  entry: { userJid: string; displayName: string; totalScore: number; totalWins: number; totalGames: number },
+  index: number,
+): string {
+  const medal = index === 0 ? '🥇' : index === 1 ? '🥈' : index === 2 ? '🥉' : `${index + 1}.`;
+  return `${medal} ${formatMentionTag(entry.userJid)} (*${entry.displayName}*) — Skor: ${entry.totalScore} | Menang: ${entry.totalWins}/${entry.totalGames}`;
+}
+
+/** Daftar token mention pemain, satu baris (dipakai beat prologue Werewolf). */
+export function formatWerewolfPlayerMentionLine(jids: readonly string[]): string {
+  return jids.map((j) => formatMentionTag(j)).join(' ');
+}
+
 const WW_NIGHT_DM_RE =
   /^(?:(?:[!./?]?(?:ww|werewolf)\s+)?(?:kill|bunuh|mangsa|seer|terawang|cek|guard|lindungi|lindung|protect|shoot|tembak|track|lacak|sk|serang|double|bloodlust)\s+)?(?:#?\d{1,2}(?:\s+#?\d{1,2})?|skip|lewat|abstain)$/i;
 
@@ -1685,7 +1703,7 @@ export function createArcadePlugin(
         ].join('\n'),
       },
       {
-        text: '🐺 *WEREWOLF V2 DIMULAI!*\nSemua warga harap tenang — kartu peran rahasia segera dibagikan lewat *DM pribadi*...',
+        text: `🐺 *WEREWOLF V2 DIMULAI!*\nSemua warga harap tenang — kartu peran rahasia segera dibagikan lewat *DM pribadi*...\n👥 Warga: ${formatWerewolfPlayerMentionLine(playerMentions)}`,
         bannerAsset: WEREWOLF_BANNERS.start,
         mentions: playerMentions,
       },
@@ -2097,11 +2115,10 @@ export function createArcadePlugin(
         await ctx.reply('📊 Belum ada data pertandingan arcade yang tercatat.');
         return;
       }
-      const lines = top.map((t, idx) => {
-        const medal = idx === 0 ? '🥇' : idx === 1 ? '🥈' : idx === 2 ? '🥉' : `${idx + 1}.`;
-        return `${medal} *${t.displayName}* — Skor: ${t.totalScore} | Menang: ${t.totalWins}/${t.totalGames}`;
+      const lines = top.map((t, idx) => formatArcadeLeaderboardLine(t, idx));
+      await ctx.reply(`🏆 *ARCADE LEADERBOARD TOP 10*\n\n${lines.join('\n')}`, {
+        mentions: top.map((t) => t.userJid),
       });
-      await ctx.reply(`🏆 *ARCADE LEADERBOARD TOP 10*\n\n${lines.join('\n')}`);
       return;
     }
 
@@ -2848,11 +2865,10 @@ export function createArcadePlugin(
             await ctx.reply('📊 Belum ada data pertandingan arcade yang tercatat.');
             return;
           }
-          const lines = top.map((t, idx) => {
-            const medal = idx === 0 ? '🥇' : idx === 1 ? '🥈' : idx === 2 ? '🥉' : `${idx + 1}.`;
-            return `${medal} *${t.displayName}* — Skor: ${t.totalScore} | Menang: ${t.totalWins}/${t.totalGames}`;
+          const lines = top.map((t, idx) => formatArcadeLeaderboardLine(t, idx));
+          await ctx.reply(`🏆 *ARCADE LEADERBOARD TOP 10*\n\n${lines.join('\n')}`, {
+            mentions: top.map((t) => t.userJid),
           });
-          await ctx.reply(`🏆 *ARCADE LEADERBOARD TOP 10*\n\n${lines.join('\n')}`);
         },
       });
 

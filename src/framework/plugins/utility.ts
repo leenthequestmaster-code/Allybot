@@ -88,6 +88,17 @@ function donorMentionToken(userJid: string): string {
   return `@${userJid.replace(/[^0-9]/g, '')}`
 }
 
+/**
+ * Label donatur untuk Hall of Fame: token mention SELALU ada (tanpa token,
+ * array `mentions` yang dikirim bersama pesan tidak jadi tag di WhatsApp),
+ * nama tampil di samping token bila diketahui.
+ */
+export function formatDonorLabel(userJid: string, displayName?: string): string {
+  const token = donorMentionToken(userJid)
+  const name = displayName?.trim()
+  return name ? `${token} (${name})` : token
+}
+
 function connectionStatus(context: CommandContext): string {
   return context.whatsapp.currentStatus ?? (context.whatsapp.isConnected ? 'connected' : 'idle')
 }
@@ -501,7 +512,7 @@ context.commands.register({
         const shown = donators.slice(0, MAX_DONATORS_SHOWN)
         const lines = shown.map((donor, index) => {
           const displayName = commandContext.whatsapp.getDisplayName?.(donor.userJid)?.trim()
-          const label = displayName || donorMentionToken(donor.userJid)
+          const label = formatDonorLabel(donor.userJid, displayName)
           const note = customDonatorNote(donor.notes)
           return `${index + 1}. ${label} — ${formatDonationDate(donor.createdAt)}${note ? ` — “${note}”` : ''}`
         })
