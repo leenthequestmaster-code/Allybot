@@ -565,9 +565,10 @@ export function registerMediaToolCommands(
             })
             const inputBuffer = Buffer.from(downloaded.data)
 
-            // Pesan "lagi diproses" untuk input besar (≥1024 px, ~45 dtk di
-            // Colab). Input kecil (~14 dtk) cukup react ⏳. Dimensi tak
-            // terbaca — biarkan upscaleImage yang menolak dengan jelas.
+            // Pesan "lagi diproses" untuk input besar (≥1024 px, ~30–40 dtk
+            // di ONNX lokal; input kecil ~6–14 dtk cukup react ⏳).
+            // Dimensi tak terbaca — biarkan upscaleImage yang menolak
+            // dengan jelas.
             try {
               const dims = await getImageDimensions(inputBuffer)
               if (Math.max(dims.width, dims.height) >= UPSCALE_MAX_SIDE_PX) {
@@ -581,13 +582,16 @@ export function registerMediaToolCommands(
 
             // D3: SEMUA hasil dikirim sebagai dokumen (WA pasti mengompres
             // gambar 4096 px yang dikirim sebagai image) — byte utuh.
+            // Bila RAM guard menurunkan input 1024 px ke 512 px, caption
+            // menyebutnya jujur (hasil tetap 2048 px, dari input 512 px).
             const outSide = upscaled.outputPx.split('x')[0] || '2048'
+            const ramNote = upscaled.ramDownscaled ? ' • turun ke 512 px (RAM rendah)' : ''
             await commandContext.whatsapp.sendMedia(commandContext.message.remoteJid, {
               kind: 'document',
               data: new Uint8Array(upscaled.buffer),
               mimeType: 'image/png',
               fileName: `hd-${outSide}.png`,
-              caption: `HD • ${upscaled.model} • ${(upscaled.latencyMs / 1000).toFixed(1)}s`,
+              caption: `HD • ${upscaled.model} • ${(upscaled.latencyMs / 1000).toFixed(1)}s${ramNote}`,
             })
           } catch (error) {
             commandContext.logger.warn({ error }, 'hd upscale failed')
