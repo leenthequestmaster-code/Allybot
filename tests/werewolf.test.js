@@ -4,13 +4,19 @@ import assert from 'node:assert/strict';
 import {
   WerewolfEngine,
   WEREWOLF_BANNERS,
+  WEREWOLF_ROLE_LABELS,
   allocateWerewolfRoles,
   buildWerewolfAwardInput,
   getAliveWerewolfPlayers,
   getAliveNightActors,
+  getWerewolfPlayerEffectiveRole,
   isActiveWolf,
+  isWolfAura,
+  normalizeWerewolfRoleAlias,
+  parseWerewolfClaim,
 } from '../dist/services/arcade/index.js';
 import { computeWerewolfAwards } from '../dist/services/arcade/werewolf-awards.js';
+import { loadStaticBannerAsset } from '../dist/framework/plugins/arcade.js';
 
 const GROUP = '120363000000000001@g.us';
 
@@ -120,10 +126,11 @@ function advanceDayNoLynchToNextNight(engine, state) {
 }
 
 // ============================================================================
-// 1. 12-ROLE ALLOCATION TABLE & LOBBY BOUNDS (5..16)
+// 1. 25-ROLE ALLOCATION (§18/§19/§20): CORE + ROTATION SLOTS + VILLAGER TABLE,
+//    DETERMINISTIC SEED, CONSTRAINT SWEEP, SEED IN GAME LOG
 // ============================================================================
 
-test('1. 12-role allocation table matches exact specs for 5..16 players and enforces min=5 max=16', () => {
+test('1. Rebalance allocator: fixed core, rotation slots, exact villager table (§18), deterministic seed, constraints never violated', () => {
   const engine = new WerewolfEngine();
   assert.equal(engine.minPlayers, 5);
   assert.equal(engine.maxPlayers, 16);
@@ -134,26 +141,92 @@ test('1. 12-role allocation table matches exact specs for 5..16 players and enfo
       return acc;
     }, {});
 
-  const expected = {
-    5: { werewolf: 1, seer: 1, guardian: 1, villager: 2 },
-    6: { werewolf: 1, seer: 1, guardian: 1, sheriff: 1, jester: 1, villager: 1 },
-    7: { werewolf: 1, seer: 1, guardian: 1, sheriff: 1, jester: 1, villager: 2 },
-    8: { werewolf: 1, infected: 1, seer: 1, guardian: 1, sheriff: 1, mayor: 1, jester: 1, villager: 1 },
-    9: { alpha_wolf: 1, infected: 1, seer: 1, guardian: 1, sheriff: 1, mayor: 1, tracker: 1, jester: 1, villager: 1 },
-    10: { alpha_wolf: 1, infected: 1, seer: 1, guardian: 1, sheriff: 1, mayor: 1, tracker: 1, jester: 1, executioner: 1, villager: 1 },
-    11: { alpha_wolf: 1, werewolf: 1, infected: 1, seer: 1, guardian: 1, sheriff: 1, mayor: 1, tracker: 1, jester: 1, serial_killer: 1, villager: 1 },
-    12: { alpha_wolf: 1, werewolf: 1, infected: 1, seer: 1, guardian: 1, sheriff: 1, mayor: 1, tracker: 1, jester: 1, serial_killer: 1, villager: 2 },
-    13: { alpha_wolf: 1, werewolf: 1, infected: 1, seer: 1, guardian: 1, sheriff: 1, mayor: 1, tracker: 1, jester: 1, executioner: 1, serial_killer: 1, villager: 2 },
-    14: { alpha_wolf: 1, werewolf: 2, infected: 1, seer: 1, guardian: 1, sheriff: 1, mayor: 1, tracker: 1, jester: 1, executioner: 1, serial_killer: 1, villager: 2 },
-    15: { alpha_wolf: 1, werewolf: 2, infected: 1, seer: 1, guardian: 1, sheriff: 1, mayor: 1, tracker: 1, jester: 1, executioner: 1, serial_killer: 1, villager: 3 },
-    16: { alpha_wolf: 1, werewolf: 2, infected: 1, seer: 1, guardian: 1, sheriff: 1, mayor: 1, tracker: 1, jester: 1, executioner: 1, serial_killer: 1, villager: 4 },
+  const VILLAGER_TABLE = {
+    5: 2, 6: 2, 7: 3, 8: 3, 9: 4, 10: 4,
+    11: 4, 12: 5, 13: 6, 14: 6, 15: 7, 16: 8,
   };
+  const CORE_WOLVES = {
+    5: { werewolf: 1 }, 6: { werewolf: 1 }, 7: { werewolf: 1 }, 8: { werewolf: 1 },
+    9: { alpha_wolf: 1 }, 10: { alpha_wolf: 1 },
+    11: { alpha_wolf: 1, werewolf: 1 }, 12: { alpha_wolf: 1, werewolf: 1 },
+    13: { alpha_wolf: 1, werewolf: 1 },
+    14: { alpha_wolf: 1, werewolf: 2 }, 15: { alpha_wolf: 1, werewolf: 2 },
+    16: { alpha_wolf: 1, werewolf: 2 },
+  };
+  const NEUTRALS = new Set(['jester', 'executioner', 'serial_killer', 'survivor', 'servant', 'gambler', 'lone_wolf']);
+  const ROTATION_WOLVES = new Set(['infected', 'mad_wolf', 'lone_wolf']);
 
+  // Determinism: same seed -> identical allocation (roles + order)
   for (let n = 5; n <= 16; n++) {
-    const { roles } = allocateWerewolfRoles(n, 100 + n);
-    assert.equal(roles.length, n);
-    assert.deepEqual(countRoles(roles), expected[n], `Mismatch for ${n} players`);
+    const a = allocateWerewolfRoles(n, 42);
+    const b = allocateWerewolfRoles(n, 42);
+    assert.deepEqual(a.roles, b.roles, `Non-deterministic allocation at N=${n}`);
+    assert.equal(a.roles.length, n);
   }
+
+  // Constraint sweep: 200 seeds x N 5..16 — no rule ever violated
+  for (let n = 5; n <= 16; n++) {
+    for (let seed = 1; seed <= 200; seed++) {
+      const { roles } = allocateWerewolfRoles(n, seed);
+      const c = countRoles(roles);
+      assert.equal(roles.length, n, `N=${n} seed=${seed}`);
+      // Core: exactly 1 Seer + 1 Guardian, wolves per table, Mayor fixed N>=10
+      assert.equal(c.seer ?? 0, 1, `N=${n} seed=${seed}: seer`);
+      assert.equal(c.guardian ?? 0, 1, `N=${n} seed=${seed}: guardian`);
+      for (const [role, want] of Object.entries(CORE_WOLVES[n])) {
+        assert.equal(c[role] ?? 0, want, `N=${n} seed=${seed}: ${role}`);
+      }
+      if (n >= 10) assert.equal(c.mayor ?? 0, 1, `N=${n} seed=${seed}: mayor fixed`);
+      if (n <= 7) assert.equal(c.mayor ?? 0, 0, `N=${n} seed=${seed}: no mayor`);
+      // Villager count matches §18 exactly
+      assert.equal(c.villager ?? 0, VILLAGER_TABLE[n], `N=${n} seed=${seed}: villager`);
+      // Rotation slots: 0 @5, 1 @6-7, 2 @8+ (core + slots + villager = N)
+      const coreCount = Object.values(CORE_WOLVES[n]).reduce((a, b) => a + b, 0) + 2 + (n >= 10 ? 1 : 0);
+      const slots = n - coreCount - VILLAGER_TABLE[n];
+      const rotationRoles = roles.filter((r) => {
+        if (['werewolf', 'alpha_wolf', 'seer', 'guardian', 'villager'].includes(r)) return false;
+        if (r === 'mayor') return n < 10; // Mayor fixed N>=10, rotation at 8-9
+        return true;
+      });
+      assert.equal(rotationRoles.length, slots, `N=${n} seed=${seed}: rotation slots`);
+      // No role duplicated (except villager / werewolf core)
+      for (const [role, count] of Object.entries(c)) {
+        if (role !== 'villager' && role !== 'werewolf') {
+          assert.equal(count, 1, `N=${n} seed=${seed}: duplicate ${role}`);
+        }
+      }
+      // Max 1 neutral per game
+      const neutralCount = roles.filter((r) => NEUTRALS.has(r)).length;
+      assert.ok(neutralCount <= 1, `N=${n} seed=${seed}: ${neutralCount} neutrals`);
+      // Max 1 rotation wolf per game
+      const rotWolfCount = roles.filter((r) => ROTATION_WOLVES.has(r)).length;
+      assert.ok(rotWolfCount <= 1, `N=${n} seed=${seed}: ${rotWolfCount} rotation wolves`);
+      // Lone Wolf never shares a game with Serial Killer
+      assert.ok(
+        !(roles.includes('lone_wolf') && roles.includes('serial_killer')),
+        `N=${n} seed=${seed}: Lone Wolf + Serial Killer`,
+      );
+    }
+  }
+
+  // Very Rare roles CAN appear in small games (6-7) — observed at least once
+  let veryRareInSmall = false;
+  for (let seed = 1; seed <= 500; seed++) {
+    const { roles } = allocateWerewolfRoles(6, seed);
+    if (roles.some((r) => ['judge', 'lone_wolf', 'serial_killer', 'gambler'].includes(r))) {
+      veryRareInSmall = true;
+      break;
+    }
+  }
+  assert.ok(veryRareInSmall, 'Very Rare role never appeared in 500 small games');
+
+  // Seed recorded in state + game log (Fase F) after START
+  const { state } = startToNight1(engine, 10, { seed: 1234 });
+  assert.equal(state.allocationSeed, 1234);
+  assert.ok(
+    state.chronology.some((line) => /Alokasi peran \(seed 1234\)/.test(line)),
+    'Seed line missing from chronology',
+  );
 
   // Reject < 5 players on START
   const { state: lobby4 } = setupLobby(engine, 4);
@@ -169,16 +242,20 @@ test('1. 12-role allocation table matches exact specs for 5..16 players and enfo
   });
   assert.equal(join17.success, false);
 
-  // Executioner target strictly excludes infected across many seeds
+  // Executioner target strictly excludes infected (rotation may or may not
+  // allocate Executioner — collect across seeds, require at least one hit)
+  let executionerGames = 0;
   for (let seed = 1; seed <= 25; seed++) {
-    const { state } = startToNight1(engine, 10, { seed });
-    const exec = state.players.find((p) => p.role === 'executioner');
-    assert.ok(exec);
-    const target = state.players.find((p) => p.jid === exec.executionerTargetJid);
+    const { state: s10 } = startToNight1(engine, 10, { seed });
+    const exec = s10.players.find((p) => p.role === 'executioner');
+    if (!exec) continue;
+    executionerGames += 1;
+    const target = s10.players.find((p) => p.jid === exec.executionerTargetJid);
     assert.ok(target);
     assert.notEqual(target.role, 'infected');
     assert.ok(['villager', 'seer', 'guardian', 'sheriff', 'mayor', 'tracker'].includes(target.role));
   }
+  assert.ok(executionerGames >= 1, 'No Executioner allocated in 25 games at N=10');
 });
 
 // ============================================================================
@@ -187,7 +264,7 @@ test('1. 12-role allocation table matches exact specs for 5..16 players and enfo
 
 test('2. True Sleeper infected: Villager card pre-N3, scans clean, Sheriff misfires on pre-N3, transforms on N3', () => {
   const engine = new WerewolfEngine();
-  const { distRes, state: baseState } = startToNight1(engine, 8, { seed: 7 });
+  const { distRes, state: baseState } = startToNight1(engine, 8, { seed: 9 }); // seed 9 allocates Infected at N=8
 
   const infectedFromStart = distRes.state.players.find((p) => p.role === 'infected');
   assert.ok(infectedFromStart);
@@ -1438,4 +1515,1190 @@ test('13. Jester eliminated via 2 consecutive AFK timeouts does NOT win', () => 
   assert.equal(deadJester.eliminatedBy, 'afk');
   assert.equal(r2.state.status, 'vote_resolution'); // Game continues, Jester did NOT win!
   assert.notEqual(r2.state.winnerFaction, 'neutral');
+});
+
+// ============================================================================
+// REBALANCE HELPERS (tests 14+)
+// ============================================================================
+
+function nightAct(engine, state, jid, payload) {
+  const res = engine.processAction(state, {
+    type: 'NIGHT_ACTION',
+    playerJid: jid,
+    isDirectMessage: true,
+    payload,
+  });
+  assert.equal(res.success, true, res.error);
+  return res;
+}
+
+function resolveNight(engine, state) {
+  return engine.processAction(state, { type: 'RESOLVE_NIGHT', playerJid: state.hostJid });
+}
+
+function openVote(engine, state) {
+  const res = engine.processAction(state, { type: 'OPEN_VOTE', playerJid: state.hostJid });
+  assert.equal(res.success, true, res.error);
+  assert.equal(res.state.status, 'day_vote_dm');
+  return res.state;
+}
+
+function voteFor(engine, state, jid, targetNumber) {
+  const res = engine.processAction(state, {
+    type: 'VOTE',
+    playerJid: jid,
+    isDirectMessage: true,
+    payload: { targetNumber },
+  });
+  assert.equal(res.success, true, res.error);
+  return res.state;
+}
+
+function voteSkip(engine, state, jid) {
+  const res = engine.processAction(state, {
+    type: 'VOTE',
+    playerJid: jid,
+    isDirectMessage: true,
+    payload: { skip: true },
+  });
+  assert.equal(res.success, true, res.error);
+  return res.state;
+}
+
+function moderateOut(engine, state, jid, seat) {
+  const res = engine.processAction(state, {
+    type: 'MODERATE_ELIMINATE',
+    playerJid: jid,
+    payload: { targetNumber: seat },
+  });
+  assert.equal(res.success, true, res.error);
+  return res.state;
+}
+
+// ============================================================================
+// 14. HUNTER: NIGHT SHOT KILLS WOLF, TIMEOUT = NO SHOT, SHOT JESTER DOES NOT
+//     WIN, AFK/MODERATION DEATH GIVES NO SHOT
+// ============================================================================
+
+test('14. Hunter post-death shot: night kill queues hunter_shot, shot kills wolf, timeout skips, shot Jester does not win, moderation gives no shot', () => {
+  const engine = new WerewolfEngine();
+
+  // Branch A: Wolf kills Hunter at night -> hunter_shot -> Hunter shoots Wolf -> villagers win
+  {
+    const { state: base } = startToNight1(engine, 8, { seed: 601 });
+    let state = assignExplicitRoles(base, {
+      1: 'werewolf', 2: 'hunter', 3: 'seer', 4: 'guardian',
+      5: 'villager', 6: 'villager', 7: 'villager', 8: 'villager',
+    });
+    const [wolf, hunter, seer, guard] = state.players;
+    state = nightAct(engine, state, wolf.jid, { targetNumber: hunter.seat }).state;
+    state = nightAct(engine, state, seer.jid, { skip: true }).state;
+    const res = nightAct(engine, state, guard.jid, { skip: true });
+    assert.equal(res.state.status, 'hunter_shot');
+    assert.deepEqual(res.state.pendingHunterJids, [hunter.jid]);
+    const shotDm = res.directMessages.find((d) => d.recipientJid === hunter.jid);
+    assert.ok(shotDm);
+    assert.match(shotDm.text, /tembak/i);
+    const shot = engine.processAction(res.state, {
+      type: 'HUNTER_SHOT',
+      playerJid: hunter.jid,
+      isDirectMessage: true,
+      payload: { targetNumber: wolf.seat },
+    });
+    assert.equal(shot.success, true, shot.error);
+    assert.equal(shot.state.status, 'epilogue_win');
+    assert.equal(shot.state.winnerFaction, 'villagers');
+    assert.equal(shot.state.players.find((p) => p.jid === wolf.jid).eliminatedBy, 'hunter');
+    assert.equal(shot.state.players.find((p) => p.jid === hunter.jid).eliminatedBy, 'werewolf');
+  }
+
+  // Branch B: Timeout (RESOLVE_HUNTER_SHOT) = no shot, game continues
+  {
+    const { state: base } = startToNight1(engine, 8, { seed: 602 });
+    let state = assignExplicitRoles(base, {
+      1: 'werewolf', 2: 'hunter', 3: 'seer', 4: 'guardian',
+      5: 'villager', 6: 'villager', 7: 'villager', 8: 'villager',
+    });
+    const [wolf, hunter, seer, guard] = state.players;
+    state = nightAct(engine, state, wolf.jid, { targetNumber: hunter.seat }).state;
+    state = nightAct(engine, state, seer.jid, { skip: true }).state;
+    state = nightAct(engine, state, guard.jid, { skip: true }).state;
+    assert.equal(state.status, 'hunter_shot');
+    const timeout = engine.processAction(state, {
+      type: 'RESOLVE_HUNTER_SHOT',
+      playerJid: state.hostJid,
+    });
+    assert.equal(timeout.success, true, timeout.error);
+    assert.equal(timeout.state.status, 'day_investigation');
+    assert.equal(timeout.state.players.find((p) => p.jid === wolf.jid).isEliminated, false);
+  }
+
+  // Branch C: Hunter shoots Jester -> Jester dies but does NOT win
+  {
+    const { state: base } = startToNight1(engine, 8, { seed: 603 });
+    let state = assignExplicitRoles(base, {
+      1: 'werewolf', 2: 'hunter', 3: 'jester', 4: 'seer',
+      5: 'guardian', 6: 'villager', 7: 'villager', 8: 'villager',
+    });
+    const [wolf, hunter, jester, seer, guard] = state.players;
+    state = nightAct(engine, state, wolf.jid, { targetNumber: hunter.seat }).state;
+    state = nightAct(engine, state, seer.jid, { skip: true }).state;
+    state = nightAct(engine, state, guard.jid, { skip: true }).state;
+    assert.equal(state.status, 'hunter_shot');
+    const shot = engine.processAction(state, {
+      type: 'HUNTER_SHOT',
+      playerJid: hunter.jid,
+      isDirectMessage: true,
+      payload: { targetNumber: jester.seat },
+    });
+    assert.equal(shot.state.status, 'day_investigation');
+    assert.equal(shot.state.players.find((p) => p.jid === jester.jid).isEliminated, true);
+    assert.equal(shot.state.players.find((p) => p.jid === jester.jid).eliminatedBy, 'hunter');
+    assert.notEqual(shot.state.winnerFaction, 'neutral');
+  }
+
+  // Branch D: Hunter moderated out -> no hunter_shot phase at all
+  {
+    const { state: base } = startToNight1(engine, 8, { seed: 604 });
+    let state = assignExplicitRoles(base, {
+      1: 'werewolf', 2: 'hunter', 3: 'seer', 4: 'guardian',
+      5: 'villager', 6: 'villager', 7: 'villager', 8: 'villager',
+    });
+    const [, hunter] = state.players;
+    state = moderateOut(engine, state, hunter.jid, hunter.seat);
+    assert.equal(state.status, 'night');
+    const dawn = resolveNight(engine, state);
+    assert.equal(dawn.state.status, 'day_investigation');
+    assert.equal(dawn.state.pendingHunterJids, undefined);
+  }
+});
+
+// ============================================================================
+// 15. APPRENTICE SEER: NO ACTION WHILE SEER LIVES, INHERITS CHECKS AFTER
+//     SEER DIES, FINDINGS UNDER OWN JID, LABEL STAYS "MURID SEER"
+// ============================================================================
+
+test('15. Apprentice Seer inherits Seer checks the night after Seer dies; cannot act while Seer lives', () => {
+  const engine = new WerewolfEngine();
+  assert.match(WEREWOLF_ROLE_LABELS.apprentice_seer, /Murid Seer/);
+  const { state: base } = startToNight1(engine, 8, { seed: 611 });
+  let state = assignExplicitRoles(base, {
+    1: 'werewolf', 2: 'seer', 3: 'apprentice_seer', 4: 'guardian',
+    5: 'villager', 6: 'villager', 7: 'villager', 8: 'villager',
+  });
+  const [wolf, seer, apprentice, guard] = state.players;
+
+  // Night 1: Apprentice cannot act while Seer lives
+  const blocked = engine.processAction(state, {
+    type: 'NIGHT_ACTION',
+    playerJid: apprentice.jid,
+    isDirectMessage: true,
+    payload: { targetNumber: wolf.seat },
+  });
+  assert.equal(blocked.success, false);
+
+  // Night 1: Wolf kills Seer
+  state = nightAct(engine, state, wolf.jid, { targetNumber: seer.seat }).state;
+  state = nightAct(engine, state, seer.jid, { targetNumber: wolf.seat }).state;
+  state = nightAct(engine, state, guard.jid, { skip: true }).state;
+  assert.equal(state.status, 'day_investigation');
+  assert.equal(state.players.find((p) => p.jid === seer.jid).isEliminated, true);
+
+  // Night 2: Apprentice inherits — checks Wolf -> WEREWOLF, hit under own JID
+  state = advanceDayNoLynchToNextNight(engine, state).state;
+  assert.equal(state.day, 2);
+  state = nightAct(engine, state, wolf.jid, { skip: true }).state;
+  state = nightAct(engine, state, guard.jid, { skip: true }).state;
+  const check = nightAct(engine, state, apprentice.jid, { targetNumber: wolf.seat });
+  assert.equal(check.state.status, 'day_investigation');
+  const dm = check.directMessages.find(
+    (d) => d.recipientJid === apprentice.jid && /Hasil Terawangan/i.test(d.text),
+  );
+  assert.ok(dm);
+  assert.match(dm.text, /WEREWOLF/i);
+  assert.equal(check.state.telemetry.seerEnemyHitsByJid[apprentice.jid], 1);
+  assert.equal(check.state.telemetry.seerEnemyHitsByJid[seer.jid], 1); // Seer's own N1 check before dying
+});
+
+// ============================================================================
+// 16. JAILER: JAILED TARGET CANNOT BE KILLED, 1-NIGHT COOLDOWN, 2X SAME
+//     TARGET MUST CHANGE, MAY JAIL SELF
+// ============================================================================
+
+test('16. Jailer blocks pack kill on jailed target, 1-night cooldown, 2x-same-target must change, self-jail allowed', () => {
+  const engine = new WerewolfEngine();
+  const { state: base } = startToNight1(engine, 9, { seed: 621 });
+  let state = assignExplicitRoles(base, {
+    1: 'werewolf', 2: 'jailer', 3: 'seer', 4: 'guardian',
+    5: 'villager', 6: 'villager', 7: 'villager', 8: 'villager', 9: 'villager',
+  });
+  const [wolf, jailer, seer, guard] = state.players;
+
+  // Night 1: jail Seer; Wolf attacks Seer -> Seer survives
+  state = nightAct(engine, state, jailer.jid, { targetNumber: seer.seat }).state;
+  state = nightAct(engine, state, wolf.jid, { targetNumber: seer.seat }).state;
+  state = resolveNight(engine, state).state;
+  assert.equal(state.status, 'day_investigation');
+  assert.equal(state.players.find((p) => p.jid === seer.jid).isEliminated, false);
+  const jailerAfterN1 = state.players.find((p) => p.jid === jailer.jid);
+  assert.equal(jailerAfterN1.jailerLastUsedDay, 1);
+  assert.equal(jailerAfterN1.jailerLastTargetJid, seer.jid);
+
+  // Night 2: cooldown — jail rejected
+  state = advanceDayNoLynchToNextNight(engine, state).state;
+  const cd = engine.processAction(state, {
+    type: 'NIGHT_ACTION',
+    playerJid: jailer.jid,
+    isDirectMessage: true,
+    payload: { targetNumber: seer.seat },
+  });
+  assert.equal(cd.success, false);
+  assert.match(cd.error, /cooldown/i);
+  state = resolveNight(engine, state).state;
+
+  // Night 3: jail Seer again (2nd consecutive) — allowed
+  state = advanceDayNoLynchToNextNight(engine, state).state;
+  state = nightAct(engine, state, jailer.jid, { targetNumber: seer.seat }).state;
+  state = resolveNight(engine, state).state;
+  assert.equal(state.players.find((p) => p.jid === jailer.jid).jailerLastUsedDay, 3);
+
+  // Night 4: cooldown again
+  state = advanceDayNoLynchToNextNight(engine, state).state;
+  const cd4 = engine.processAction(state, {
+    type: 'NIGHT_ACTION',
+    playerJid: jailer.jid,
+    isDirectMessage: true,
+    payload: { targetNumber: seer.seat },
+  });
+  assert.equal(cd4.success, false);
+  state = resolveNight(engine, state).state;
+
+  // Night 5: 3rd consecutive jailing of Seer rejected — must change target
+  state = advanceDayNoLynchToNextNight(engine, state).state;
+  const mustChange = engine.processAction(state, {
+    type: 'NIGHT_ACTION',
+    playerJid: jailer.jid,
+    isDirectMessage: true,
+    payload: { targetNumber: seer.seat },
+  });
+  assert.equal(mustChange.success, false);
+  assert.match(mustChange.error, /2× berturut-turut/i);
+  const other = state.players.find((p) => p.seat === 5);
+  state = nightAct(engine, state, jailer.jid, { targetNumber: other.seat }).state;
+  state = resolveNight(engine, state).state;
+  assert.equal(state.players.find((p) => p.jid === jailer.jid).jailerLastTargetJid, other.jid);
+
+  // Self-jail branch: Jailer jails self, Wolf attacks Jailer -> Jailer survives
+  const { state: base2 } = startToNight1(engine, 9, { seed: 622 });
+  let s2 = assignExplicitRoles(base2, {
+    1: 'werewolf', 2: 'jailer', 3: 'seer', 4: 'guardian',
+    5: 'villager', 6: 'villager', 7: 'villager', 8: 'villager', 9: 'villager',
+  });
+  const [wolf2, jailer2] = s2.players;
+  s2 = nightAct(engine, s2, jailer2.jid, { targetNumber: jailer2.seat }).state;
+  s2 = nightAct(engine, s2, wolf2.jid, { targetNumber: jailer2.seat }).state;
+  s2 = resolveNight(engine, s2).state;
+  assert.equal(s2.players.find((p) => p.jid === jailer2.jid).isEliminated, false);
+});
+
+// ============================================================================
+// 17. JUDGE: DESIGNATION HANGS TARGET REGARDLESS OF TALLY (EVEN 0 VOTES),
+//     STILL VOTES NORMALLY, ONCE PER GAME, JESTER DESIGNATED = JESTER WINS
+// ============================================================================
+
+test('17. Judge designation overrides tally even with 0 votes, is once per game, and designating Jester lets Jester win', () => {
+  const engine = new WerewolfEngine();
+  const roles8 = {
+    1: 'werewolf', 2: 'judge', 3: 'seer', 4: 'guardian',
+    5: 'jester', 6: 'villager', 7: 'villager', 8: 'villager',
+  };
+
+  // Branch A: designated Villager (#6, 0 votes) hanged despite Wolf leading 2-1
+  {
+    const { state: base } = startToNight1(engine, 8, { seed: 631 });
+    let state = assignExplicitRoles(base, roles8);
+    const [wolf, judge, seer, guard, , v6, v7, v8] = state.players;
+    state = resolveNight(engine, state).state;
+    state = openVote(engine, state);
+    const designate = engine.processAction(state, {
+      type: 'JUDGE_DESIGNATE',
+      playerJid: judge.jid,
+      isDirectMessage: true,
+      payload: { targetNumber: v6.seat },
+    });
+    assert.equal(designate.success, true, designate.error);
+    assert.equal(designate.state.judgeTargetJid, v6.jid);
+    assert.match(designate.directMessages[0].text, /PUTUSAN HAKIM/i);
+    // Second designation same game -> rejected
+    const again = engine.processAction(designate.state, {
+      type: 'JUDGE_DESIGNATE',
+      playerJid: judge.jid,
+      isDirectMessage: true,
+      payload: { targetNumber: v7.seat },
+    });
+    assert.equal(again.success, false);
+    assert.match(again.error, /sekali sepanjang game/i);
+    state = designate.state;
+    state = voteFor(engine, state, judge.jid, wolf.seat); // Judge still votes normally
+    state = voteFor(engine, state, wolf.jid, seer.seat);
+    state = voteFor(engine, state, seer.jid, wolf.seat);
+    state = voteSkip(engine, state, guard.jid);
+    state = voteSkip(engine, state, state.players.find((p) => p.seat === 5).jid);
+    state = voteSkip(engine, state, v7.jid);
+    state = voteSkip(engine, state, v8.jid);
+    const res = engine.processAction(state, { type: 'RESOLVE_VOTES', playerJid: state.hostJid });
+    assert.match(res.broadcastMessage, /PUTUSAN HAKIM/i);
+    assert.equal(res.state.players.find((p) => p.jid === v6.jid).isEliminated, true);
+    assert.equal(res.state.players.find((p) => p.jid === wolf.jid).isEliminated, false);
+    assert.equal(res.state.status, 'vote_resolution');
+  }
+
+  // Branch B: Judge designates Jester -> Jester wins
+  {
+    const { state: base } = startToNight1(engine, 8, { seed: 632 });
+    let state = assignExplicitRoles(base, roles8);
+    const [, judge, , , jester] = state.players;
+    state = resolveNight(engine, state).state;
+    state = openVote(engine, state);
+    state = engine.processAction(state, {
+      type: 'JUDGE_DESIGNATE',
+      playerJid: judge.jid,
+      isDirectMessage: true,
+      payload: { targetNumber: jester.seat },
+    }).state;
+    for (const p of getAliveWerewolfPlayers(state)) {
+      state = voteSkip(engine, state, p.jid);
+    }
+    const res = engine.processAction(state, { type: 'RESOLVE_VOTES', playerJid: state.hostJid });
+    assert.equal(res.state.status, 'epilogue_win');
+    assert.equal(res.state.winnerFaction, 'neutral');
+    assert.equal(res.state.winnerRole, 'jester');
+    assert.deepEqual(res.state.winnerJids, [jester.jid]);
+  }
+});
+
+// ============================================================================
+// 18. SURVIVOR + SERVANT CO-WIN (SERVANT WINS EVEN DEAD IF MASTER LIVES)
+// ============================================================================
+
+test('18. Survivor co-wins when alive at game end; Servant co-wins even dead if master is alive; random master fallback on timeout', () => {
+  const engine = new WerewolfEngine();
+
+  // Survivor alive at village win -> co-winner
+  {
+    const { state: base } = startToNight1(engine, 6, { seed: 641 });
+    let state = assignExplicitRoles(base, {
+      1: 'werewolf', 2: 'survivor', 3: 'seer', 4: 'guardian', 5: 'villager', 6: 'villager',
+    });
+    const [wolf, survivor] = state.players;
+    state = moderateOut(engine, state, wolf.jid, wolf.seat);
+    assert.equal(state.status, 'epilogue_win');
+    assert.equal(state.winnerFaction, 'villagers');
+    assert.ok(state.winnerJids.includes(survivor.jid), 'Survivor must co-win');
+  }
+
+  // Servant picks master (Seer), dies, master lives -> Servant still co-wins
+  {
+    const { startRes, distRes } = startToNight1(engine, 6, { seed: 642 });
+    let distState = assignExplicitRoles(distRes.state, {
+      1: 'werewolf', 2: 'servant', 3: 'seer', 4: 'guardian', 5: 'villager', 6: 'villager',
+    });
+    // NOTE: assignExplicitRoles must run on the role_distribution state so the
+    // choice survives START_NIGHT (it preserves servantMasterJid).
+    const [, servant, seer] = distState.players;
+    const choose = engine.processAction(distState, {
+      type: 'SERVANT_CHOOSE',
+      playerJid: servant.jid,
+      isDirectMessage: true,
+      payload: { targetNumber: seer.seat },
+    });
+    assert.equal(choose.success, true, choose.error);
+    assert.match(choose.directMessages[0].text, /TUANMU TERPILIH/i);
+    // Choosing again -> rejected; choosing self -> rejected
+    const again = engine.processAction(choose.state, {
+      type: 'SERVANT_CHOOSE',
+      playerJid: servant.jid,
+      isDirectMessage: true,
+      payload: { targetNumber: 5 },
+    });
+    assert.equal(again.success, false);
+    void startRes;
+    let state = engine.processAction(choose.state, {
+      type: 'START_NIGHT',
+      playerJid: choose.state.hostJid,
+    }).state;
+    assert.equal(state.status, 'night');
+    const [wolf] = state.players;
+    state = moderateOut(engine, state, servant.jid, servant.seat);
+    state = moderateOut(engine, state, wolf.jid, wolf.seat);
+    assert.equal(state.status, 'epilogue_win');
+    assert.equal(state.winnerFaction, 'villagers');
+    assert.ok(state.winnerJids.includes(servant.jid), 'Dead Servant with living master must co-win');
+  }
+
+  // Timeout fallback: RESOLVE_SERVANT_CHOICE assigns a random living master
+  {
+    const { distRes } = startToNight1(engine, 6, { seed: 643 });
+    const distState = assignExplicitRoles(distRes.state, {
+      1: 'werewolf', 2: 'servant', 3: 'seer', 4: 'guardian', 5: 'villager', 6: 'villager',
+    });
+    const [, servant] = distState.players;
+    const resolved = engine.processAction(distState, {
+      type: 'RESOLVE_SERVANT_CHOICE',
+      playerJid: distState.hostJid,
+    });
+    assert.equal(resolved.success, true, resolved.error);
+    const masterJid = resolved.state.players.find((p) => p.jid === servant.jid).servantMasterJid;
+    assert.ok(masterJid);
+    assert.notEqual(masterJid, servant.jid);
+    assert.ok(resolved.state.players.some((p) => p.jid === masterJid && !p.isEliminated));
+  }
+});
+
+// ============================================================================
+// 19. KNIGHT: REFLEX KILLS ATTACKER ON NIGHT KILLS ONLY (PACK/SK/LONE WOLF),
+//     NEVER ON SHERIFF SHOT OR LYNCH
+// ============================================================================
+
+test('19. Knight reflex kills one attacker on night kills (pack/SK/Lone Wolf) but never on Sheriff shot or lynch', () => {
+  const engine = new WerewolfEngine();
+
+  // Pack kill on Knight -> 1 random living wolf dies (only wolf here) -> villagers win
+  {
+    const { state: base } = startToNight1(engine, 8, { seed: 651 });
+    let state = assignExplicitRoles(base, {
+      1: 'werewolf', 2: 'knight', 3: 'seer', 4: 'guardian',
+      5: 'villager', 6: 'villager', 7: 'villager', 8: 'villager',
+    });
+    const [wolf, knight] = state.players;
+    state = nightAct(engine, state, wolf.jid, { targetNumber: knight.seat }).state;
+    state = resolveNight(engine, state).state;
+    assert.equal(state.players.find((p) => p.jid === knight.jid).eliminatedBy, 'werewolf');
+    assert.equal(state.players.find((p) => p.jid === wolf.jid).eliminatedBy, 'knight');
+    assert.equal(state.status, 'epilogue_win');
+    assert.equal(state.winnerFaction, 'villagers');
+  }
+
+  // SK kill on Knight -> SK dies, Wolf's separate victim still dies
+  {
+    const { state: base } = startToNight1(engine, 9, { seed: 652 });
+    let state = assignExplicitRoles(base, {
+      1: 'werewolf', 2: 'serial_killer', 3: 'knight', 4: 'seer', 5: 'guardian',
+      6: 'villager', 7: 'villager', 8: 'villager', 9: 'villager',
+    });
+    const [wolf, sk, knight, , , v6] = state.players;
+    state = nightAct(engine, state, sk.jid, { targetNumber: knight.seat }).state;
+    state = nightAct(engine, state, wolf.jid, { targetNumber: v6.seat }).state;
+    state = resolveNight(engine, state).state;
+    assert.equal(state.players.find((p) => p.jid === sk.jid).eliminatedBy, 'knight');
+    assert.equal(state.players.find((p) => p.jid === v6.jid).isEliminated, true);
+    assert.equal(state.status, 'day_investigation');
+  }
+
+  // Sheriff shot on Knight -> Knight dies, Wolf lives (no reflex)
+  {
+    const { state: base } = startToNight1(engine, 9, { seed: 653 });
+    let state = assignExplicitRoles(base, {
+      1: 'werewolf', 2: 'sheriff', 3: 'knight', 4: 'seer', 5: 'guardian',
+      6: 'villager', 7: 'villager', 8: 'villager', 9: 'villager',
+    });
+    const [wolf, sheriff, knight] = state.players;
+    state = resolveNight(engine, state).state;
+    state = advanceDayNoLynchToNextNight(engine, state).state;
+    assert.equal(state.day, 2);
+    state = nightAct(engine, state, sheriff.jid, { targetNumber: knight.seat }).state;
+    state = resolveNight(engine, state).state;
+    assert.equal(state.players.find((p) => p.jid === knight.jid).eliminatedBy, 'sheriff');
+    assert.equal(state.players.find((p) => p.jid === wolf.jid).isEliminated, false);
+  }
+
+  // Knight lynched by day vote -> no wolf dies
+  {
+    const { state: base } = startToNight1(engine, 8, { seed: 654 });
+    let state = assignExplicitRoles(base, {
+      1: 'werewolf', 2: 'knight', 3: 'seer', 4: 'guardian',
+      5: 'villager', 6: 'villager', 7: 'villager', 8: 'villager',
+    });
+    const [wolf, knight, seer, guard, v5, v6, v7, v8] = state.players;
+    state = resolveNight(engine, state).state;
+    state = openVote(engine, state);
+    state = voteFor(engine, state, seer.jid, knight.seat);
+    state = voteFor(engine, state, guard.jid, knight.seat);
+    state = voteFor(engine, state, v5.jid, knight.seat);
+    state = voteFor(engine, state, v6.jid, knight.seat);
+    state = voteSkip(engine, state, wolf.jid);
+    state = voteSkip(engine, state, v7.jid);
+    state = voteSkip(engine, state, v8.jid);
+    const res = engine.processAction(state, { type: 'RESOLVE_VOTES', playerJid: state.hostJid });
+    assert.equal(res.state.players.find((p) => p.jid === knight.jid).isEliminated, true);
+    assert.equal(res.state.players.find((p) => p.jid === wolf.jid).isEliminated, false);
+  }
+});
+
+// ============================================================================
+// 20. TRAPPER: REFLEX KILLS ATTACKER ON ATTEMPTED NIGHT ATTACK (PACK/SK),
+//     CANNOT TRAP SELF, NEVER TRIGGERED BY SHERIFF SHOT
+// ============================================================================
+
+test('20. Trapper reflex kills attacker on attempted night attack, cannot trap self, Sheriff shot does not trigger it', () => {
+  const engine = new WerewolfEngine();
+
+  // Pack attack on trapped Villager -> Wolf dies, Villager survives
+  {
+    const { state: base } = startToNight1(engine, 8, { seed: 661 });
+    let state = assignExplicitRoles(base, {
+      1: 'werewolf', 2: 'trapper', 3: 'seer', 4: 'guardian',
+      5: 'villager', 6: 'villager', 7: 'villager', 8: 'villager',
+    });
+    const [wolf, trapper, , , v5] = state.players;
+    state = nightAct(engine, state, trapper.jid, { targetNumber: v5.seat }).state;
+    state = nightAct(engine, state, wolf.jid, { targetNumber: v5.seat }).state;
+    state = resolveNight(engine, state).state;
+    assert.equal(state.players.find((p) => p.jid === wolf.jid).eliminatedBy, 'trapper');
+    assert.equal(state.players.find((p) => p.jid === v5.jid).isEliminated, false);
+  }
+
+  // SK attack on trapped Villager -> SK dies, Villager survives; Wolf's victim still dies
+  {
+    const { state: base } = startToNight1(engine, 9, { seed: 662 });
+    let state = assignExplicitRoles(base, {
+      1: 'werewolf', 2: 'serial_killer', 3: 'trapper', 4: 'seer', 5: 'guardian',
+      6: 'villager', 7: 'villager', 8: 'villager', 9: 'villager',
+    });
+    const [wolf, sk, trapper, , , v6, v7] = state.players;
+    state = nightAct(engine, state, trapper.jid, { targetNumber: v6.seat }).state;
+    state = nightAct(engine, state, sk.jid, { targetNumber: v6.seat }).state;
+    state = nightAct(engine, state, wolf.jid, { targetNumber: v7.seat }).state;
+    state = resolveNight(engine, state).state;
+    assert.equal(state.players.find((p) => p.jid === sk.jid).eliminatedBy, 'trapper');
+    assert.equal(state.players.find((p) => p.jid === v6.jid).isEliminated, false);
+    assert.equal(state.players.find((p) => p.jid === v7.jid).isEliminated, true);
+  }
+
+  // Self-trap rejected
+  {
+    const { state: base } = startToNight1(engine, 8, { seed: 663 });
+    let state = assignExplicitRoles(base, {
+      1: 'werewolf', 2: 'trapper', 3: 'seer', 4: 'guardian',
+      5: 'villager', 6: 'villager', 7: 'villager', 8: 'villager',
+    });
+    const [, trapper] = state.players;
+    const self = engine.processAction(state, {
+      type: 'NIGHT_ACTION',
+      playerJid: trapper.jid,
+      isDirectMessage: true,
+      payload: { targetNumber: trapper.seat },
+    });
+    assert.equal(self.success, false);
+  }
+
+  // Sheriff shoots trapped Villager -> Villager dies, Wolf lives (trap not triggered)
+  {
+    const { state: base } = startToNight1(engine, 9, { seed: 664 });
+    let state = assignExplicitRoles(base, {
+      1: 'werewolf', 2: 'sheriff', 3: 'trapper', 4: 'seer', 5: 'guardian',
+      6: 'villager', 7: 'villager', 8: 'villager', 9: 'villager',
+    });
+    const [wolf, sheriff, trapper, , , v6] = state.players;
+    state = resolveNight(engine, state).state;
+    state = advanceDayNoLynchToNextNight(engine, state).state;
+    state = nightAct(engine, state, trapper.jid, { targetNumber: v6.seat }).state;
+    state = nightAct(engine, state, sheriff.jid, { targetNumber: v6.seat }).state;
+    state = resolveNight(engine, state).state;
+    assert.equal(state.players.find((p) => p.jid === v6.jid).eliminatedBy, 'sheriff');
+    assert.equal(state.players.find((p) => p.jid === wolf.jid).isEliminated, false);
+  }
+});
+
+// ============================================================================
+// 21. BAIT: FIRST NIGHT ATTACK KILLS ATTACKER (BAIT SURVIVES), SECOND ATTACK
+//     SAME NIGHT KILLS BAIT, SHERIFF SHOT DOES NOT TRIGGER IT
+// ============================================================================
+
+test('21. Bait first night attack kills the attacker and spares Bait; second attack same night kills Bait; Sheriff shot does not trigger it', () => {
+  const engine = new WerewolfEngine();
+
+  // Pack attacks Bait -> Wolf dies, Bait survives, flag consumed
+  {
+    const { state: base } = startToNight1(engine, 8, { seed: 671 });
+    let state = assignExplicitRoles(base, {
+      1: 'werewolf', 2: 'bait', 3: 'seer', 4: 'guardian',
+      5: 'villager', 6: 'villager', 7: 'villager', 8: 'villager',
+    });
+    const [wolf, bait] = state.players;
+    state = nightAct(engine, state, wolf.jid, { targetNumber: bait.seat }).state;
+    state = resolveNight(engine, state).state;
+    assert.equal(state.players.find((p) => p.jid === wolf.jid).eliminatedBy, 'bait');
+    assert.equal(state.players.find((p) => p.jid === bait.jid).isEliminated, false);
+    assert.equal(state.players.find((p) => p.jid === bait.jid).baitTriggered, true);
+  }
+
+  // Pack attacks Bait first (Wolf dies), SK attacks Bait second -> Bait dies
+  {
+    const { state: base } = startToNight1(engine, 9, { seed: 672 });
+    let state = assignExplicitRoles(base, {
+      1: 'werewolf', 2: 'serial_killer', 3: 'bait', 4: 'seer', 5: 'guardian',
+      6: 'villager', 7: 'villager', 8: 'villager', 9: 'villager',
+    });
+    const [wolf, sk, bait] = state.players;
+    state = nightAct(engine, state, wolf.jid, { targetNumber: bait.seat }).state;
+    state = nightAct(engine, state, sk.jid, { targetNumber: bait.seat }).state;
+    state = resolveNight(engine, state).state;
+    assert.equal(state.players.find((p) => p.jid === wolf.jid).eliminatedBy, 'bait');
+    assert.equal(state.players.find((p) => p.jid === bait.jid).eliminatedBy, 'serial_killer');
+  }
+
+  // Sheriff shoots Bait -> Bait dies, Wolf lives (no reflex)
+  {
+    const { state: base } = startToNight1(engine, 9, { seed: 673 });
+    let state = assignExplicitRoles(base, {
+      1: 'werewolf', 2: 'sheriff', 3: 'bait', 4: 'seer', 5: 'guardian',
+      6: 'villager', 7: 'villager', 8: 'villager', 9: 'villager',
+    });
+    const [wolf, sheriff, bait] = state.players;
+    state = resolveNight(engine, state).state;
+    state = advanceDayNoLynchToNextNight(engine, state).state;
+    state = nightAct(engine, state, sheriff.jid, { targetNumber: bait.seat }).state;
+    state = resolveNight(engine, state).state;
+    assert.equal(state.players.find((p) => p.jid === bait.jid).eliminatedBy, 'sheriff');
+    assert.equal(state.players.find((p) => p.jid === wolf.jid).isEliminated, false);
+  }
+});
+
+// ============================================================================
+// 22. MAD WOLF: REVENGE VICTIM DRAWN FROM ITS VOTERS, NO VICTIM WHEN NOBODY
+//     VOTED FOR IT (JUDGE 0-VOTE CASE), VICTIM ENTERS EXECUTIONER TRANSFORM SET
+// ============================================================================
+
+test('22. Mad Wolf revenge kills one of its voters; no victim when hanged with 0 votes (Judge); victim who is Executioner target transforms Executioner', () => {
+  const engine = new WerewolfEngine();
+
+  // Branch A: Mad Wolf lynched by 6 voters -> 1 random voter dies by mad_wolf
+  {
+    const { state: base } = startToNight1(engine, 10, { seed: 681 });
+    let state = assignExplicitRoles(base, {
+      1: 'alpha_wolf', 2: 'mad_wolf', 3: 'seer', 4: 'guardian', 5: 'sheriff',
+      6: 'mayor', 7: 'tracker', 8: 'jester', 9: 'villager', 10: 'villager',
+    });
+    const [alpha, madWolf, seer, guard, sheriff, mayor, tracker, jester, v9, v10] = state.players;
+    state = resolveNight(engine, state).state;
+    state = openVote(engine, state);
+    const voters = [seer, guard, sheriff, mayor, tracker, jester];
+    for (const v of voters) state = voteFor(engine, state, v.jid, madWolf.seat);
+    state = voteSkip(engine, state, alpha.jid);
+    state = voteSkip(engine, state, v9.jid);
+    state = voteSkip(engine, state, v10.jid);
+    const res = engine.processAction(state, { type: 'RESOLVE_VOTES', playerJid: state.hostJid });
+    assert.equal(res.state.players.find((p) => p.jid === madWolf.jid).isEliminated, true);
+    const revengeVictims = res.state.players.filter((p) => p.eliminatedBy === 'mad_wolf');
+    assert.equal(revengeVictims.length, 1);
+    assert.ok(voters.some((v) => v.jid === revengeVictims[0].jid), 'Revenge victim must be one of its voters');
+    assert.equal(res.state.status, 'vote_resolution');
+  }
+
+  // Branch B: Judge designates Mad Wolf with 0 votes -> hanged, no revenge victim
+  {
+    const { state: base } = startToNight1(engine, 8, { seed: 682 });
+    let state = assignExplicitRoles(base, {
+      1: 'werewolf', 2: 'mad_wolf', 3: 'judge', 4: 'seer',
+      5: 'guardian', 6: 'villager', 7: 'villager', 8: 'villager',
+    });
+    const [, madWolf, judge] = state.players;
+    state = resolveNight(engine, state).state;
+    state = openVote(engine, state);
+    state = engine.processAction(state, {
+      type: 'JUDGE_DESIGNATE',
+      playerJid: judge.jid,
+      isDirectMessage: true,
+      payload: { targetNumber: madWolf.seat },
+    }).state;
+    for (const p of getAliveWerewolfPlayers(state)) {
+      state = voteSkip(engine, state, p.jid);
+    }
+    const res = engine.processAction(state, { type: 'RESOLVE_VOTES', playerJid: state.hostJid });
+    assert.equal(res.state.players.find((p) => p.jid === madWolf.jid).isEliminated, true);
+    assert.equal(res.state.players.filter((p) => p.eliminatedBy === 'mad_wolf').length, 0);
+  }
+
+  // Branch C: Mad Wolf revenge victim is Executioner target -> Executioner turns Jester
+  {
+    const { state: base } = startToNight1(engine, 11, { seed: 683 });
+    let state = assignExplicitRoles(base, {
+      1: 'alpha_wolf', 2: 'mad_wolf', 3: 'executioner', 4: 'seer', 5: 'guardian',
+      6: 'sheriff', 7: 'mayor', 8: 'tracker', 9: 'jester', 10: 'villager', 11: 'villager',
+    });
+    const [alpha, madWolf, exec, seer, guard, sheriff, mayor, tracker, jester, v10, v11] = state.players;
+    state.players.find((p) => p.jid === exec.jid).executionerTargetJid = v10.jid;
+    state = resolveNight(engine, state).state;
+    state = openVote(engine, state);
+    // Voters for Mad Wolf: the Executioner target (#10) + 5 others (6 votes > 4 skips)
+    const voters = [v10, seer, guard, sheriff, mayor, tracker];
+    for (const v of voters) state = voteFor(engine, state, v.jid, madWolf.seat);
+    state = voteSkip(engine, state, alpha.jid);
+    state = voteSkip(engine, state, exec.jid);
+    state = voteSkip(engine, state, jester.jid);
+    state = voteSkip(engine, state, v11.jid);
+    const res = engine.processAction(state, { type: 'RESOLVE_VOTES', playerJid: state.hostJid });
+    const victim = res.state.players.find((p) => p.eliminatedBy === 'mad_wolf');
+    assert.ok(victim, 'Expected exactly one Mad Wolf revenge victim');
+    if (victim.jid === v10.jid) {
+      const turned = res.state.players.find((p) => p.jid === exec.jid);
+      assert.equal(turned.role, 'jester');
+      assert.equal(turned.transformedFromExecutioner, true);
+    } else {
+      // Victim was another voter — Executioner must NOT transform
+      assert.equal(res.state.players.find((p) => p.jid === exec.jid).role, 'executioner');
+    }
+  }
+});
+
+// ============================================================================
+// 23. FISHERMAN: DETERMINISTIC YA/TIDAK FROM EFFECTIVE ROLE/FACTION,
+//     INFECTED PRE-N3 READS VILLAGER, QUOTA 1/DAY EXPIRES, DAY 2 REJECTED,
+//     UNPARSEABLE QUESTION COSTS NO QUOTA
+// ============================================================================
+
+test('23. Fisherman answers Ya/Tidak from effective role/faction; Infected pre-N3 reads villager; quota 1/day, Day 2 rejected, bad question costs no quota', () => {
+  const engine = new WerewolfEngine();
+  const roles8 = {
+    1: 'werewolf', 2: 'fisherman', 3: 'seer', 4: 'guardian',
+    5: 'infected', 6: 'villager', 7: 'villager', 8: 'villager',
+  };
+  const ask = (state, fisherJid, targetJid, claim) =>
+    engine.processAction(state, {
+      type: 'FISHERMAN_ASK',
+      playerJid: fisherJid,
+      isDirectMessage: true,
+      payload: { questionTargetJid: targetJid, questionClaim: claim },
+    });
+
+  // Branch A: "tanya 1 serigala" -> YA; second question same day -> rejected (quota spent)
+  {
+    const { state: base } = startToNight1(engine, 8, { seed: 691 });
+    let state = assignExplicitRoles(base, roles8);
+    const [wolf, fisher] = state.players;
+    state = resolveNight(engine, state).state;
+    assert.equal(state.day, 1);
+    const ans = ask(state, fisher.jid, wolf.jid, 'serigala');
+    assert.equal(ans.success, true, ans.error);
+    assert.match(ans.directMessages[0].text, /✅ YA/);
+    assert.equal(ans.state.players.find((p) => p.jid === fisher.jid).fishermanAskedDays.length, 1);
+    const second = ask(ans.state, fisher.jid, wolf.jid, 'seer');
+    assert.equal(second.success, false);
+    assert.match(second.error, /sudah dipakai/i);
+  }
+
+  // Branch B: unparseable claim -> rejected WITHOUT consuming quota, then valid ask works
+  {
+    const { state: base } = startToNight1(engine, 8, { seed: 692 });
+    let state = assignExplicitRoles(base, roles8);
+    const [wolf, fisher] = state.players;
+    state = resolveNight(engine, state).state;
+    const bad = ask(state, fisher.jid, wolf.jid, 'xyz-tidak-ada');
+    assert.equal(bad.success, false);
+    assert.match(bad.error, /Kuota TIDAK terpakai/i);
+    assert.equal((bad.state.players.find((p) => p.jid === fisher.jid).fishermanAskedDays ?? []).length, 0);
+    const good = ask(bad.state, fisher.jid, wolf.jid, 'serigala');
+    assert.equal(good.success, true, good.error);
+    assert.match(good.directMessages[0].text, /✅ YA/);
+  }
+
+  // Branch C: Infected pre-N3 — "warga" -> YA, "serigala" -> TIDAK (effective role)
+  {
+    const { state: base } = startToNight1(engine, 8, { seed: 693 });
+    let state = assignExplicitRoles(base, roles8);
+    const [, fisher, , , infected] = state.players;
+    state = resolveNight(engine, state).state;
+    assert.equal(getWerewolfPlayerEffectiveRole(infected), 'villager');
+    const asVillager = ask(state, fisher.jid, infected.jid, 'warga');
+    assert.equal(asVillager.success, true, asVillager.error);
+    assert.match(asVillager.directMessages[0].text, /✅ YA/);
+    const asWolf = ask(state, fisher.jid, infected.jid, 'serigala');
+    assert.equal(asWolf.success, true, asWolf.error);
+    assert.match(asWolf.directMessages[0].text, /❌ TIDAK/);
+  }
+
+  // Branch D: Day 2 discussion -> rejected (only Day 1/3/5)
+  {
+    const { state: base } = startToNight1(engine, 8, { seed: 694 });
+    let state = assignExplicitRoles(base, roles8);
+    const [wolf, fisher] = state.players;
+    state = resolveNight(engine, state).state;
+    state = advanceDayNoLynchToNextNight(engine, state).state;
+    assert.equal(state.day, 2);
+    state = resolveNight(engine, state).state;
+    assert.equal(state.day, 2);
+    const day2 = ask(state, fisher.jid, wolf.jid, 'serigala');
+    assert.equal(day2.success, false);
+    assert.match(day2.error, /Hari 1, 3, atau 5/i);
+  }
+});
+
+// ============================================================================
+// 24. GAMBLER: CORRECT GUESS = INSTANT WIN (RESOLVED FIRST), WRONG GUESS =
+//     DEATH WITH NIGHT KILLS CONTINUING, NO SELF-GUESS, TRUE-ROLE EVALUATION
+// ============================================================================
+
+test('24. Gambler correct guess wins instantly before night kills; wrong guess kills Gambler only; self-guess rejected; Infected guessed by true role', () => {
+  const engine = new WerewolfEngine();
+
+  // Correct guess -> instant win, night kills never happen
+  {
+    const { state: base } = startToNight1(engine, 8, { seed: 701 });
+    let state = assignExplicitRoles(base, {
+      1: 'werewolf', 2: 'gambler', 3: 'seer', 4: 'guardian',
+      5: 'villager', 6: 'villager', 7: 'villager', 8: 'villager',
+    });
+    const [wolf, gambler, , , v5] = state.players;
+    state = nightAct(engine, state, wolf.jid, { targetNumber: v5.seat }).state;
+    state = nightAct(engine, state, gambler.jid, { targetNumber: wolf.seat, guessedRole: 'werewolf' }).state;
+    const res = resolveNight(engine, state);
+    assert.equal(res.state.status, 'epilogue_win');
+    assert.equal(res.state.winnerFaction, 'neutral');
+    assert.equal(res.state.winnerRole, 'gambler');
+    assert.deepEqual(res.state.winnerJids, [gambler.jid]);
+    assert.equal(res.state.players.find((p) => p.jid === v5.jid).isEliminated, false);
+  }
+
+  // Wrong guess -> Gambler dies, Wolf's kill still lands, game continues
+  {
+    const { state: base } = startToNight1(engine, 8, { seed: 702 });
+    let state = assignExplicitRoles(base, {
+      1: 'werewolf', 2: 'gambler', 3: 'seer', 4: 'guardian',
+      5: 'villager', 6: 'villager', 7: 'villager', 8: 'villager',
+    });
+    const [wolf, gambler, , , v5, v6] = state.players;
+    state = nightAct(engine, state, wolf.jid, { targetNumber: v6.seat }).state;
+    state = nightAct(engine, state, gambler.jid, { targetNumber: v5.seat, guessedRole: 'seer' }).state;
+    const res = resolveNight(engine, state);
+    assert.equal(res.state.status, 'day_investigation');
+    assert.equal(res.state.players.find((p) => p.jid === gambler.jid).eliminatedBy, 'gambler');
+    assert.equal(res.state.players.find((p) => p.jid === v6.jid).isEliminated, true);
+  }
+
+  // Self-guess rejected at action time
+  {
+    const { state: base } = startToNight1(engine, 8, { seed: 703 });
+    let state = assignExplicitRoles(base, {
+      1: 'werewolf', 2: 'gambler', 3: 'seer', 4: 'guardian',
+      5: 'villager', 6: 'villager', 7: 'villager', 8: 'villager',
+    });
+    const [, gambler] = state.players;
+    const self = engine.processAction(state, {
+      type: 'NIGHT_ACTION',
+      playerJid: gambler.jid,
+      isDirectMessage: true,
+      payload: { targetNumber: gambler.seat, guessedRole: 'gambler' },
+    });
+    assert.equal(self.success, false);
+    assert.match(self.error, /diri sendiri/i);
+  }
+
+  // True role: Infected pre-N3 guessed as 'infected' -> correct -> instant win
+  {
+    const { state: base } = startToNight1(engine, 8, { seed: 704 });
+    let state = assignExplicitRoles(base, {
+      1: 'werewolf', 2: 'gambler', 3: 'infected', 4: 'seer',
+      5: 'guardian', 6: 'villager', 7: 'villager', 8: 'villager',
+    });
+    const [, gambler, infected] = state.players;
+    state = nightAct(engine, state, gambler.jid, { targetNumber: infected.seat, guessedRole: 'infected' }).state;
+    const res = resolveNight(engine, state);
+    assert.equal(res.state.status, 'epilogue_win');
+    assert.equal(res.state.winnerRole, 'gambler');
+  }
+
+  // Alias parsing: 'pemburu' normalizes to hunter; unknown role rejected
+  assert.equal(normalizeWerewolfRoleAlias('pemburu'), 'hunter');
+  assert.equal(normalizeWerewolfRoleAlias('Seer'), 'seer');
+  assert.equal(normalizeWerewolfRoleAlias('xyz-tidak-ada'), undefined);
+  assert.deepEqual(parseWerewolfClaim('serigala'), { kind: 'faction', faction: 'werewolves' });
+  assert.deepEqual(parseWerewolfClaim('murid seer'), { kind: 'role', role: 'apprentice_seer' });
+  assert.equal(parseWerewolfClaim('bukan-peran'), null);
+});
+
+// ============================================================================
+// 25. LONE WOLF: SEER READS WOLF, OWN KILL MAY TARGET PACK WOLF, NOT COUNTED
+//     IN PARITY / initialWolfCount, SOLE-SURVIVOR WIN ONLY
+// ============================================================================
+
+test('25. Lone Wolf reads as wolf to Seer, kills pack wolves, is excluded from parity and initialWolfCount, wins only as sole survivor', () => {
+  const engine = new WerewolfEngine();
+
+  // Seer reads Lone Wolf as WEREWOLF; isWolfAura true, isActiveWolf false
+  {
+    const { state: base } = startToNight1(engine, 8, { seed: 711 });
+    let state = assignExplicitRoles(base, {
+      1: 'werewolf', 2: 'lone_wolf', 3: 'seer', 4: 'guardian',
+      5: 'villager', 6: 'villager', 7: 'villager', 8: 'villager',
+    });
+    const [wolf, lw, seer, guard] = state.players;
+    assert.equal(isWolfAura(lw), true);
+    assert.equal(isActiveWolf(lw), false);
+    assert.equal(state.telemetry.initialWolfCount, 1);
+    state = nightAct(engine, state, seer.jid, { targetNumber: lw.seat }).state;
+    state = nightAct(engine, state, wolf.jid, { skip: true }).state;
+    state = nightAct(engine, state, guard.jid, { skip: true }).state;
+    const res = nightAct(engine, state, lw.jid, { skip: true });
+    assert.equal(res.state.status, 'day_investigation');
+    const dm = res.directMessages.find(
+      (d) => d.recipientJid === seer.jid && /Hasil Terawangan/i.test(d.text),
+    );
+    assert.ok(dm);
+    assert.match(dm.text, /WEREWOLF/i);
+    assert.equal(res.state.telemetry.seerEnemyHitsByJid[seer.jid], 1);
+  }
+
+  // Lone Wolf kills a pack Wolf at night
+  {
+    const { state: base } = startToNight1(engine, 8, { seed: 712 });
+    let state = assignExplicitRoles(base, {
+      1: 'werewolf', 2: 'lone_wolf', 3: 'seer', 4: 'guardian',
+      5: 'villager', 6: 'villager', 7: 'villager', 8: 'villager',
+    });
+    const [wolf, lw] = state.players;
+    state = nightAct(engine, state, lw.jid, { targetNumber: wolf.seat }).state;
+    state = resolveNight(engine, state).state;
+    assert.equal(state.players.find((p) => p.jid === wolf.jid).eliminatedBy, 'lone_wolf');
+    assert.equal(state.players.find((p) => p.jid === lw.jid).isEliminated, false);
+    assert.equal(state.status, 'day_investigation');
+  }
+
+  // Pack Wolf eliminated while Lone Wolf lives -> game continues (no village win)
+  {
+    const { state: base } = startToNight1(engine, 5, { seed: 713 });
+    let state = assignExplicitRoles(base, {
+      1: 'werewolf', 2: 'lone_wolf', 3: 'seer', 4: 'guardian', 5: 'villager',
+    });
+    const [wolf, lw] = state.players;
+    state = moderateOut(engine, state, wolf.jid, wolf.seat);
+    assert.notEqual(state.status, 'epilogue_win');
+    state = moderateOut(engine, state, lw.jid, lw.seat);
+    assert.equal(state.status, 'epilogue_win');
+    assert.equal(state.winnerFaction, 'villagers');
+  }
+
+  // Lone Wolf + 1 Villager: Lone Wolf kills Villager -> sole survivor wins
+  {
+    const { state: base } = startToNight1(engine, 5, { seed: 714 });
+    let state = assignExplicitRoles(base, {
+      1: 'werewolf', 2: 'lone_wolf', 3: 'seer', 4: 'guardian', 5: 'villager',
+    });
+    const [wolf, lw, seer, guard, v5] = state.players;
+    state = moderateOut(engine, state, wolf.jid, wolf.seat);
+    state = moderateOut(engine, state, seer.jid, seer.seat);
+    state = moderateOut(engine, state, guard.jid, guard.seat);
+    assert.equal(state.status, 'night');
+    state = nightAct(engine, state, lw.jid, { targetNumber: v5.seat }).state;
+    assert.equal(state.status, 'epilogue_win');
+    assert.equal(state.winnerFaction, 'neutral');
+    assert.equal(state.winnerRole, 'lone_wolf');
+    assert.deepEqual(state.winnerJids, [lw.jid]);
+  }
+});
+
+// ============================================================================
+// 26. WIN BRANCHES PREVIOUSLY UNTESTED: VILLAGE WIN BY LYNCH, PACK PARITY
+//     WIN, DRAW WITH 0 ALIVE
+// ============================================================================
+
+test('26. Win branches: village win by lynching last wolf, pack parity win, draw when 0 alive', () => {
+  const engine = new WerewolfEngine();
+
+  // Village win by lynch
+  {
+    const { state: base } = startToNight1(engine, 5, { seed: 721 });
+    let state = assignExplicitRoles(base, {
+      1: 'werewolf', 2: 'seer', 3: 'guardian', 4: 'villager', 5: 'villager',
+    });
+    const [wolf, seer, guard, v4, v5] = state.players;
+    state = resolveNight(engine, state).state;
+    state = openVote(engine, state);
+    state = voteFor(engine, state, seer.jid, wolf.seat);
+    state = voteFor(engine, state, guard.jid, wolf.seat);
+    state = voteFor(engine, state, v4.jid, wolf.seat);
+    state = voteSkip(engine, state, wolf.jid);
+    state = voteSkip(engine, state, v5.jid);
+    const res = engine.processAction(state, { type: 'RESOLVE_VOTES', playerJid: state.hostJid });
+    assert.equal(res.state.status, 'epilogue_win');
+    assert.equal(res.state.winnerFaction, 'villagers');
+  }
+
+  // Pack parity win: Wolf + Guardian left after night kill
+  {
+    const { state: base } = startToNight1(engine, 5, { seed: 722 });
+    let state = assignExplicitRoles(base, {
+      1: 'werewolf', 2: 'seer', 3: 'guardian', 4: 'villager', 5: 'villager',
+    });
+    const [wolf, seer, guard, v4, v5] = state.players;
+    state = moderateOut(engine, state, seer.jid, seer.seat);
+    state = moderateOut(engine, state, v5.jid, v5.seat);
+    assert.notEqual(state.status, 'epilogue_win');
+    state = nightAct(engine, state, wolf.jid, { targetNumber: v4.seat }).state;
+    state = resolveNight(engine, state).state;
+    assert.equal(state.status, 'epilogue_win');
+    assert.equal(state.winnerFaction, 'werewolves');
+    assert.ok(state.winnerJids.includes(wolf.jid));
+  }
+
+  // Draw: Wolf and SK kill each other on the same night with nobody else alive
+  {
+    const { state: base } = startToNight1(engine, 6, { seed: 723 });
+    let state = assignExplicitRoles(base, {
+      1: 'werewolf', 2: 'serial_killer', 3: 'seer', 4: 'guardian', 5: 'villager', 6: 'villager',
+    });
+    const [wolf, sk, seer, guard, v5, v6] = state.players;
+    state = moderateOut(engine, state, seer.jid, seer.seat);
+    state = moderateOut(engine, state, guard.jid, guard.seat);
+    state = moderateOut(engine, state, v5.jid, v5.seat);
+    state = moderateOut(engine, state, v6.jid, v6.seat);
+    assert.notEqual(state.status, 'epilogue_win');
+    state = nightAct(engine, state, wolf.jid, { targetNumber: sk.seat }).state;
+    // SK's action is the last pending night action -> auto-resolves the night
+    const draw = nightAct(engine, state, sk.jid, { targetNumber: wolf.seat });
+    assert.equal(draw.state.status, 'epilogue_win');
+    assert.equal(draw.state.winnerFaction, 'none');
+    assert.deepEqual(draw.state.winnerJids, []);
+    assert.match(draw.broadcastMessage, /seri/i);
+  }
+});
+
+// ============================================================================
+// 27. ART: ALL 25 ROLES HAVE BANNER ENTRIES, ROLE DMS CARRY ROLE-SPECIFIC
+//     TEXT + IMAGE ASSET (NO VILLAGER DEFAULT FALLBACK), MISSING ART FILE
+//     RETURNS undefined (TEXT FALLBACK) INSTEAD OF THROWING
+// ============================================================================
+
+test('27. All 25 roles have banner entries and role-specific distribution DMs; missing art file falls back to text', () => {
+  const engine = new WerewolfEngine();
+
+  // Banner completeness: every role label has a matching role-<role>.jpg entry
+  // (multi-word roles use hyphens in the file name, e.g. role-alpha-wolf.jpg).
+  const roleIds = Object.keys(WEREWOLF_ROLE_LABELS);
+  assert.equal(roleIds.length, 25);
+  for (const role of roleIds) {
+    assert.equal(
+      WEREWOLF_BANNERS.roles[role],
+      `werewolf/role-${role.replace(/_/g, '-')}.jpg`,
+      `Missing/wrong banner for ${role}`,
+    );
+  }
+
+  // Role distribution DMs: each of the 13 new roles gets its own card text +
+  // its own image asset (never the Villager default). Seeds are scanned
+  // deterministically until the role is allocated at N=12.
+  const NEW_ROLES = [
+    ['hunter', 'Pemburu'],
+    ['apprentice_seer', 'Murid Seer'],
+    ['jailer', 'Sipir'],
+    ['judge', 'Hakim'],
+    ['survivor', 'Penyintas'],
+    ['knight', 'Ksatria'],
+    ['servant', 'Pelayan'],
+    ['trapper', 'Penjebak'],
+    ['mad_wolf', 'Serigala Gila'],
+    ['bait', 'Umpan'],
+    ['fisherman', 'Nelayan'],
+    ['gambler', 'Penjudi'],
+    ['lone_wolf', 'Serigala Tunggal'],
+  ];
+  for (const [role, name] of NEW_ROLES) {
+    let found = null;
+    for (let seed = 1; seed <= 300 && !found; seed++) {
+      const { distRes, state } = startToNight1(engine, 12, { seed });
+      const player = state.players.find((p) => p.role === role);
+      if (player) {
+        found = { distRes, player };
+      }
+    }
+    assert.ok(found, `Role ${role} never allocated in 300 seeds at N=12`);
+    const dm = found.distRes.directMessages.find((d) => d.recipientJid === found.player.jid);
+    assert.ok(dm, `No distribution DM for ${role}`);
+    assert.match(dm.text, new RegExp(name, 'i'), `DM for ${role} lacks its role name`);
+    assert.equal(dm.imageAsset, WEREWOLF_BANNERS.roles[role]);
+  }
+
+  // Missing art file -> undefined (caller falls back to text), never throws;
+  // existing art file -> Buffer. Cache is exercised by calling twice.
+  const existing = loadStaticBannerAsset('werewolf/role-hunter.jpg');
+  assert.ok(Buffer.isBuffer(existing), 'Existing art file must load as Buffer');
+  assert.equal(loadStaticBannerAsset('werewolf/role-tidak-ada.jpg'), undefined);
+  assert.equal(loadStaticBannerAsset('werewolf/role-tidak-ada.jpg'), undefined);
+  assert.equal(loadStaticBannerAsset(undefined), undefined);
+});
+
+// ============================================================================
+// 28. AWARDS: NEW VILLAGER ROLES ARE VILLAGER-FACTION (HUNTER CAN EARN
+//     MASTER-DETECTIVE), MAD WOLF COUNTS AS PACK WOLF FOR THE LONE-WOLF AWARD
+// ============================================================================
+
+test('28. Awards classify new roles: Hunter earns villager Master Detective, Mad Wolf earns pack lone-wolf award', () => {
+  const engine = new WerewolfEngine();
+
+  // Hunter: 2 correct enemy votes across 2 days -> Master Detective (villager faction)
+  {
+    const { state: base } = startToNight1(engine, 8, { seed: 731 });
+    let state = assignExplicitRoles(base, {
+      1: 'werewolf', 2: 'hunter', 3: 'seer', 4: 'guardian',
+      5: 'villager', 6: 'villager', 7: 'villager', 8: 'villager',
+    });
+    const [wolf, hunter, seer, guard, v5, v6, v7, v8] = state.players;
+    for (let round = 0; round < 2; round++) {
+      if (round === 0) {
+        state = resolveNight(engine, state).state;
+      } else {
+        // After RESOLVE_VOTES the state is vote_resolution -> START_NIGHT
+        const n2 = engine.processAction(state, { type: 'START_NIGHT', playerJid: state.hostJid });
+        assert.equal(n2.success, true, n2.error);
+        assert.equal(n2.state.status, 'night');
+        assert.equal(n2.state.day, 2);
+        state = resolveNight(engine, n2.state).state;
+      }
+      state = openVote(engine, state);
+      state = voteFor(engine, state, hunter.jid, wolf.seat);
+      if (round === 0) state = voteFor(engine, state, seer.jid, wolf.seat);
+      else state = voteSkip(engine, state, seer.jid);
+      state = voteSkip(engine, state, wolf.jid); // Wolf must vote too (else 2x AFK idle-kill)
+      state = voteSkip(engine, state, guard.jid);
+      state = voteSkip(engine, state, v5.jid);
+      state = voteSkip(engine, state, v6.jid);
+      state = voteSkip(engine, state, v7.jid);
+      state = voteSkip(engine, state, v8.jid);
+      const res = engine.processAction(state, { type: 'RESOLVE_VOTES', playerJid: state.hostJid });
+      assert.equal(res.state.status, 'vote_resolution');
+      state = res.state;
+    }
+    assert.equal(state.telemetry.correctEnemyVotesByJid[hunter.jid], 2);
+    state = moderateOut(engine, state, wolf.jid, wolf.seat);
+    assert.equal(state.status, 'epilogue_win');
+    const awards = computeWerewolfAwards(buildWerewolfAwardInput(state));
+    assert.ok(
+      awards.some((a) => a.awardId === 'master-detective' && a.recipientJid === hunter.jid),
+      'Expected Hunter to receive Master Detective as a villager-faction player',
+    );
+  }
+
+  // Mad Wolf: sole surviving pack wolf when werewolves win -> lone-wolf award
+  {
+    const { state: base } = startToNight1(engine, 8, { seed: 732 });
+    let state = assignExplicitRoles(base, {
+      1: 'werewolf', 2: 'mad_wolf', 3: 'seer', 4: 'guardian',
+      5: 'villager', 6: 'villager', 7: 'villager', 8: 'villager',
+    });
+    const [wolf, madWolf, seer, guard, v5, v6, v7, v8] = state.players;
+    state = moderateOut(engine, state, wolf.jid, wolf.seat);
+    state = moderateOut(engine, state, seer.jid, seer.seat);
+    state = moderateOut(engine, state, guard.jid, guard.seat);
+    state = moderateOut(engine, state, v6.jid, v6.seat);
+    state = moderateOut(engine, state, v7.jid, v7.seat);
+    state = moderateOut(engine, state, v8.jid, v8.seat);
+    assert.equal(state.status, 'epilogue_win');
+    assert.equal(state.winnerFaction, 'werewolves');
+    const awards = computeWerewolfAwards(buildWerewolfAwardInput(state));
+    assert.ok(
+      awards.some((a) => a.awardId === 'lone-wolf' && a.recipientJid === madWolf.jid),
+      'Expected Mad Wolf to receive the lone-wolf (sole surviving pack wolf) award',
+    );
+    void v5;
+  }
 });
