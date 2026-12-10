@@ -19,6 +19,8 @@ import {
   createArcadeEngineRegistry,
   formatCashGunsAimList,
   formatCashGunsTargetList,
+  normalizeWerewolfRoleAlias,
+  parseWerewolfClaim,
 } from './arcade-engines.js';
 import { renderArcadeGameStatePng } from './arcade-renderer.js';
 import type { Service, ServiceContext, WhatsAppPort } from '../../framework/contracts.js';
@@ -1277,6 +1279,74 @@ export class ArcadeService implements Service {
     return { kind: 'redirect', shooterJid: shooter.jid, newTargetJid: newTarget.jid };
   }
 
+  private parseFishermanQuestion(
+    session: ActiveArcadeSession,
+    senderJid: string,
+    text: string,
+  ): { kind: 'action'; targetJid: string; claim: string } | { kind: 'hint'; error: string } {
+    const state = session.state;
+    const players: GamePlayer[] = Array.isArray(state?.players) ? state.players : [];
+    const hint = (
+      detail?: string,
+    ): { kind: 'hint'; error: string } => ({
+      kind: 'hint',
+      error: [
+        'Format pertanyaan Nelayan: `tanya <pemain> <peran/faksi>` — contoh: `tanya 3 serigala`, `tanya Budi seer`.',
+        detail,
+        'Kuota TIDAK terpakai.',
+      ]
+        .filter(Boolean)
+        .join(' '),
+    });
+    void senderJid;
+    const rest = text.trim().replace(/^tanya\s+/i, '');
+    const tokens = rest.split(/\s+/).filter(Boolean);
+    if (tokens.length < 2) return hint();
+    let targetText: string;
+    let claimText: string;
+    if (/^#?\d{1,2}$/.test(tokens[0])) {
+      targetText = tokens[0];
+      claimText = tokens.slice(1).join(' ');
+    } else {
+      // Klaim = sufiks terpanjang (s.d. 3 kata) yang bisa diparse
+      // ("murid seer", "serigala gila"); sisanya nama target.
+      let found: { target: string; claim: string } | undefined;
+      for (let len = Math.min(3, tokens.length - 1); len >= 1; len--) {
+        const candidate = tokens.slice(tokens.length - len).join(' ');
+        if (parseWerewolfClaim(candidate)) {
+          found = { target: tokens.slice(0, tokens.length - len).join(' '), claim: candidate };
+          break;
+        }
+      }
+      if (!found) return hint('klaim peran/faksi tidak dikenal.');
+      targetText = found.target;
+      claimText = found.claim;
+    }
+    if (!parseWerewolfClaim(claimText)) return hint('klaim peran/faksi tidak dikenal.');
+    const seatMatch = targetText.match(/^#?(\d{1,2})$/);
+    if (seatMatch) {
+      const seat = Number.parseInt(seatMatch[1], 10);
+      const seated = players[seat - 1];
+      if (!seated) return hint(`nomor ${seat} di luar jangkauan (1–${players.length}).`);
+      if (seated.isEliminated) return hint(`#${seat} ${seated.name} sudah gugur.`);
+      return { kind: 'action', targetJid: seated.jid, claim: claimText };
+    }
+    const needle = targetText.toLowerCase();
+    const byName = (pred: (name: string) => boolean): GamePlayer[] =>
+      players.filter((pl) => pred((pl.name ?? '').toLowerCase()));
+    let matches = byName((name) => name === needle);
+    if (matches.length === 0) matches = byName((name) => name.startsWith(needle));
+    if (matches.length === 0) matches = byName((name) => name.includes(needle));
+    if (matches.length === 1) {
+      if (matches[0].isEliminated) return hint(`${matches[0].name} sudah gugur.`);
+      return { kind: 'action', targetJid: matches[0].jid, claim: claimText };
+    }
+    if (matches.length > 1) {
+      return hint(`target "${targetText}" ambigu: ${matches.map((pl) => pl.name).join(', ')}.`);
+    }
+    return hint(`target "${targetText}" tidak ditemukan.`);
+  }
+
   public async dispatchDirectMessageAction(params: {
     senderJid: string;
     text: string;
@@ -1413,6 +1483,42 @@ export class ArcadeService implements Service {
           },
         });
       }
+      // Gambler: "<angka> <peran>" — contoh "3 seer". Peran tak dikenal
+      // dibalas petunjuk (bukan ditelan diam-diam); engine memvalidasi
+      // ulang peran + larangan tebak diri sendiri. Peran boleh multi-kata
+      // ("murid seer") atau bertanda hubung — normalisasi ada di engine.
+      const gamblerMatch = clean.match(
+        /^(?:[!./?]?(?:ww|werewolf)\s+)?#?(\d{1,2})\s+([A-Za-z][A-Za-z -]*)$/i,
+      );
+      if (gamblerMatch) {
+        const guessedRole = normalizeWerewolfRoleAlias(gamblerMatch[2].trim());
+        if (!guessedRole) {
+          return {
+            handled: true,
+            groupJid: session.groupJid,
+            gameType: session.gameType,
+            result: {
+              success: false,
+              error:
+                'Format tebakan Penjudi: `<angka> <peran>` — contoh: `3 seer`. Peran yang kamu tulis tidak dikenal.',
+              state: session.state,
+            },
+          };
+        }
+        return await this.dispatchAction({
+          groupJid: session.groupJid,
+          renderPng: false,
+          action: {
+            type: 'NIGHT_ACTION',
+            playerJid: resolvedPlayerJid,
+            isDirectMessage: true,
+            payload: {
+              targetNumber: Number.parseInt(gamblerMatch[1], 10),
+              guessedRole,
+            },
+          },
+        });
+      }
       const singleMatch = clean.match(
         /^(?:(?:[!./?]?(?:ww|werewolf)\s+)?(?:kill|bunuh|mangsa|seer|terawang|cek|guard|lindungi|lindung|protect|shoot|tembak|track|lacak|sk|serang)\s+)?#?(\d{1,2})$/i,
       );
@@ -1430,8 +1536,50 @@ export class ArcadeService implements Service {
       }
     }
 
+    // 3b. Werewolf Fisherman question (DM, day_investigation):
+    //     "tanya <pemain> <peran/faksi>" — contoh "tanya 3 serigala".
+    //     Pertanyaan yang tidak bisa diparse dibalas petunjuk (kuota TIDAK
+    //     terpakai); engine memvalidasi hari/kuota/peran penanya.
+    if (session.gameType === 'werewolf' && session.state.status === 'day_investigation') {
+      if (/^tanya\s+\S+/i.test(clean)) {
+        const parsed = this.parseFishermanQuestion(session, resolvedPlayerJid, clean);
+        if (parsed.kind === 'hint') {
+          return {
+            handled: true,
+            groupJid: session.groupJid,
+            gameType: session.gameType,
+            result: { success: false, error: parsed.error, state: session.state },
+          };
+        }
+        return await this.dispatchAction({
+          groupJid: session.groupJid,
+          renderPng: false,
+          action: {
+            type: 'FISHERMAN_ASK',
+            playerJid: resolvedPlayerJid,
+            isDirectMessage: true,
+            payload: { questionTargetJid: parsed.targetJid, questionClaim: parsed.claim },
+          },
+        });
+      }
+    }
+
     // 4. Werewolf v2 secret DM day voting: "3" | "#3" | "vote 3" | "pilih 3" | "skip"
     if (session.gameType === 'werewolf' && session.state.status === 'day_vote_dm') {
+      // Judge: "hakim <nomor>" | "judge <nomor>" — penunjukan sekali/game.
+      const judgeMatch = clean.match(/^(?:hakim|judge)\s+#?(\d{1,2})$/i);
+      if (judgeMatch) {
+        return await this.dispatchAction({
+          groupJid: session.groupJid,
+          renderPng: false,
+          action: {
+            type: 'JUDGE_DESIGNATE',
+            playerJid: resolvedPlayerJid,
+            isDirectMessage: true,
+            payload: { targetNumber: Number.parseInt(judgeMatch[1], 10) },
+          },
+        });
+      }
       if (
         /^(?:(?:[!./?]?(?:ww|werewolf)\s+)?(?:vote|pilih|voting)\s+)?(?:skip|abstain|lewat)$/i.test(
           clean,
@@ -1509,6 +1657,54 @@ export class ArcadeService implements Service {
             playerJid: resolvedPlayerJid,
             isDirectMessage: true,
             payload: { cardIndex, chosenColor },
+          },
+        });
+      }
+    }
+
+    // 4b. Werewolf Hunter post-death shot (DM, status 'hunter_shot'):
+    //     "3" | "#3" | "skip" — Pemburu yang gugur menembak satu pemain.
+    if (session.gameType === 'werewolf' && session.state.status === 'hunter_shot') {
+      if (/^(?:[!./?]?(?:ww|werewolf)\s+)?(?:skip|lewat|abstain)$/i.test(clean)) {
+        return await this.dispatchAction({
+          groupJid: session.groupJid,
+          renderPng: false,
+          action: {
+            type: 'HUNTER_SHOT',
+            playerJid: resolvedPlayerJid,
+            isDirectMessage: true,
+            payload: { skip: true },
+          },
+        });
+      }
+      const shotMatch = clean.match(/^(?:[!./?]?(?:ww|werewolf)\s+)?#?(\d{1,2})$/i);
+      if (shotMatch) {
+        return await this.dispatchAction({
+          groupJid: session.groupJid,
+          renderPng: false,
+          action: {
+            type: 'HUNTER_SHOT',
+            playerJid: resolvedPlayerJid,
+            isDirectMessage: true,
+            payload: { targetNumber: Number.parseInt(shotMatch[1], 10) },
+          },
+        });
+      }
+    }
+
+    // 4c. Werewolf Servant master choice (DM, status 'role_distribution'):
+    //     "3" | "#3" — Pelayan memilih siapa yang ia layani.
+    if (session.gameType === 'werewolf' && session.state.status === 'role_distribution') {
+      const masterMatch = clean.match(/^(?:[!./?]?(?:ww|werewolf)\s+)?#?(\d{1,2})$/i);
+      if (masterMatch) {
+        return await this.dispatchAction({
+          groupJid: session.groupJid,
+          renderPng: false,
+          action: {
+            type: 'SERVANT_CHOOSE',
+            playerJid: resolvedPlayerJid,
+            isDirectMessage: true,
+            payload: { targetNumber: Number.parseInt(masterMatch[1], 10) },
           },
         });
       }

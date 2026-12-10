@@ -59,9 +59,22 @@ export type WerewolfAwardPlayerRole =
   | 'werewolf'
   | 'alpha_wolf'
   | 'infected'
+  | 'mad_wolf'
   | 'jester'
   | 'executioner'
-  | 'serial_killer';
+  | 'serial_killer'
+  | 'hunter'
+  | 'apprentice_seer'
+  | 'jailer'
+  | 'judge'
+  | 'survivor'
+  | 'knight'
+  | 'servant'
+  | 'trapper'
+  | 'bait'
+  | 'fisherman'
+  | 'gambler'
+  | 'lone_wolf';
 
 export type WerewolfAwardWinnerFaction = 'villagers' | 'werewolves' | 'neutral' | 'none';
 
@@ -282,9 +295,22 @@ const ROLE_LABELS: Record<string, string> = {
   werewolf: '🐺 Werewolf',
   alpha_wolf: '🩸 Alpha Wolf',
   infected: '🦠 Infected',
+  mad_wolf: '🌕 Serigala Gila',
   jester: '🃏 Jester',
   executioner: '🪓 Executioner',
   serial_killer: '🔪 Serial Killer',
+  hunter: '🏹 Pemburu',
+  apprentice_seer: '🔮 Murid Seer',
+  jailer: '🔒 Sipir',
+  judge: '⚖️ Hakim',
+  survivor: '🌿 Penyintas',
+  knight: '⚔️ Ksatria',
+  servant: '🧹 Pelayan',
+  trapper: '🪤 Penjebak',
+  bait: '🪱 Umpan',
+  fisherman: '🎣 Nelayan',
+  gambler: '🎲 Penjudi',
+  lone_wolf: '🌑 Serigala Tunggal',
 };
 
 const VILLAGER_BASE_ROLES = new Set<string>([
@@ -294,6 +320,14 @@ const VILLAGER_BASE_ROLES = new Set<string>([
   'sheriff',
   'mayor',
   'tracker',
+  'hunter',
+  'apprentice_seer',
+  'jailer',
+  'judge',
+  'knight',
+  'trapper',
+  'bait',
+  'fisherman',
 ]);
 
 export function createInitialWerewolfTelemetry(initialWolfCount = 0): WerewolfMatchTelemetry {
@@ -328,7 +362,10 @@ function isWerewolfFaction(
   player: WerewolfAwardPlayerInput,
   telemetry: WerewolfMatchTelemetry,
 ): boolean {
-  if (player.role === 'werewolf' || player.role === 'alpha_wolf') {
+  // Mad Wolf adalah anggota kawanan penuh; Lone Wolf adalah faksi solo
+  // (netral) dan TIDAK pernah masuk faksi serigala untuk award — meski
+  // id award 'lone-wolf' (serigala kawanan terakhir) memakai nama yang sama.
+  if (player.role === 'werewolf' || player.role === 'alpha_wolf' || player.role === 'mad_wolf') {
     return true;
   }
   if (player.role === 'infected') {
