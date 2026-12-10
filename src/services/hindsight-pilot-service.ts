@@ -10,10 +10,13 @@
 //   rollback = ubah `enabled` jadi false, tanpa restart bot.
 // - Guard scope fail-closed: hanya grup test `120363413579664631@g.us` dan
 //   bank `ops-testing-bot-jir` yang pernah dipakai. Scope lain -> no-op.
-// - Anggaran: sebelum setiap retain, cek token input hari ini dari metrik
+// - Anggaran: sebelum setiap retain, cek token input pilot hari ini dari metrik
 //   Prometheus Hindsight (sumber utama §4.4 — `usage` respons retain TIDAK
-//   mencakup konsolidasi otomatis pasca-retain, temuan G5 probe). Bila
-//   >= budget harian -> retain dilewati + log peringatan sekali/hari.
+//   mencakup konsolidasi otomatis pasca-retain, temuan G5 probe). Dihitung dari
+//   scope retain/reflect saja (konsolidasi internal tidak dihitung, P0-3);
+//   baseline dari snapshot tengah malam 00:00 WIB (bukan cek pertama).
+//   Bila >= budget harian -> retain dilewati + log peringatan sekali/hari.
+//   Tanpa baseline yang valid -> retain dilewati (fail-closed).
 // - Recall bayangan TIDAK PERNAH masuk prompt; hasilnya hanya dicatat ke
 //   `recall-compare.jsonl` untuk perbandingan offline (§4.3).
 //
@@ -21,7 +24,7 @@
 // `HINDSIGHT_TENANT_API_KEY` atau `/opt/hindsight-pilot/.env` (chmod 600,
 // milik VPS) dan TIDAK PERNAH dicetak/dilog.
 
-import { appendFileSync, existsSync, readFileSync, writeFileSync } from 'node:fs'
+import { appendFileSync, existsSync, readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { HindsightClient } from '@vectorize-io/hindsight-client'
 import type { RecallResult } from '@vectorize-io/hindsight-client'
@@ -122,21 +125,103 @@ function loadTenantApiKey(): string | null {
   }
 }
 
-/** Total token input LLM Hindsight sejak container start (metrik Prometheus). */
-async function fetchMetricsInputTotal(): Promise<number | null> {
+/** Scope input yang BUKAN belanja pilot langsung: konsolidasi otomatis
+ * pasca-retain di dalam container Hindsight (tidak bisa dibatasi pilot).
+ * Semua scope lain dihitung sebagai belanja pilot (default-include). */
+export const HINDSIGHT_INTERNAL_INPUT_SCOPES: readonly string[] = ['consolidation', 'consolidation_dedup']
+
+/** Pola angka Prometheus: bulat, desimal, dan notasi ilmiah (P0-3 — regex
+ * lama ([\d.]+) membaca 1.039155e+06 sebagai 1,04). */
+const PROM_NUMBER_PATTERN = '[+-]?(?:\\d+\\.?\\d*|\\.\\d+)(?:[eE][+-]?\\d+)?'
+
+export interface HindsightMetricsByScope {
+  readonly pilotInput: number
+  readonly totalInput: number
+  readonly inputByScope: Readonly<Record<string, number>>
+}
+
+/** Parse teks /metrics Prometheus menjadi total + rincian per scope (pure, untuk tes). */
+export function parseHindsightMetricsText(text: string): HindsightMetricsByScope {
+  const re = new RegExp(
+    `^hindsight_llm_tokens_input_tokens_total\\{([^}]*)\\}\\s+(${PROM_NUMBER_PATTERN})`,
+  )
+  const byScope: Record<string, number> = {}
+  let total = 0
+  for (const line of text.split('\n')) {
+    if (line.startsWith('#') || !line.trim()) continue
+    const m = line.match(re)
+    if (!m) continue
+    const v = Number(m[2])
+    if (!Number.isFinite(v)) continue
+    const scope = (m[1].match(/scope="([^"]*)"/) ?? [])[1] ?? '(unknown)'
+    total += v
+    byScope[scope] = (byScope[scope] ?? 0) + v
+  }
+  const pilot = Object.entries(byScope).reduce(
+    (sum, [scope, v]) => (HINDSIGHT_INTERNAL_INPUT_SCOPES.includes(scope) ? sum : sum + v),
+    0,
+  )
+  return { pilotInput: pilot, totalInput: total, inputByScope: byScope }
+}
+
+export type HindsightDayBaseline =
+  | { readonly mode: 'pilot'; readonly pilotToday: number; readonly totalToday: number; readonly reset: boolean }
+  | { readonly mode: 'total-legacy'; readonly pilotToday: null; readonly totalToday: number; readonly reset: boolean }
+  | { readonly mode: 'none'; readonly pilotToday: null; readonly totalToday: null; readonly reset: false }
+
+/**
+ * Tentukan baseline hari ini dari isi pilot-day-baseline.json (pure, untuk tes).
+ * - v2 {date, pilotInputBaseline, totalInputBaseline}: gate per belanja pilot.
+ * - legacy {date, inputTokensBaseline}: gate per total container (interim, konservatif).
+ * - Selain itu: tidak ada baseline yang bisa dipakai -> mode 'none' (fail-closed).
+ * Pembaca TIDAK PERNAH menulis file baseline; hanya snapshot tengah malam
+ * (snapshot-midnight-baseline.mjs, cron 00:00 WIB) yang menulisnya (P0-3).
+ */
+export function resolveHindsightDayBaseline(
+  saved: unknown,
+  today: string,
+  pilotNow: number,
+  totalNow: number,
+): HindsightDayBaseline {
+  const isNum = (x: unknown): x is number => typeof x === 'number' && Number.isFinite(x) && x >= 0
+  if (saved !== null && typeof saved === 'object') {
+    const o = saved as Record<string, unknown>
+    if (
+      o['date'] === today &&
+      isNum(o['pilotInputBaseline']) &&
+      isNum(o['totalInputBaseline']) &&
+      (o['pilotInputBaseline'] as number) <= (o['totalInputBaseline'] as number)
+    ) {
+      const reset =
+        pilotNow < (o['pilotInputBaseline'] as number) || totalNow < (o['totalInputBaseline'] as number)
+      return {
+        mode: 'pilot',
+        pilotToday: Math.max(0, Math.floor(pilotNow - (o['pilotInputBaseline'] as number))),
+        totalToday: Math.max(0, Math.floor(totalNow - (o['totalInputBaseline'] as number))),
+        reset,
+      }
+    }
+    if (o['date'] === today && isNum(o['inputTokensBaseline'])) {
+      const reset = totalNow < (o['inputTokensBaseline'] as number)
+      return {
+        mode: 'total-legacy',
+        pilotToday: null,
+        totalToday: Math.max(0, Math.floor(totalNow - (o['inputTokensBaseline'] as number))),
+        reset,
+      }
+    }
+  }
+  return { mode: 'none', pilotToday: null, totalToday: null, reset: false }
+}
+
+/** Total + rincian per scope token input LLM Hindsight sejak container start. */
+async function fetchMetricsByScope(): Promise<HindsightMetricsByScope | null> {
   try {
     const res = await fetch(HINDSIGHT_PILOT_METRICS_URL, { signal: AbortSignal.timeout(3_000) })
     if (!res.ok) return null
     const text = await res.text()
-    let total = 0
-    let seen = false
-    for (const line of text.split('\n')) {
-      const m = line.match(/^hindsight_llm_tokens_input_tokens_total\{[^}]*\}\s+([\d.]+)/)
-      if (!m) continue
-      seen = true
-      total += parseFloat(m[1] ?? '0')
-    }
-    return seen ? total : null
+    const parsed = parseHindsightMetricsText(text)
+    return Object.keys(parsed.inputByScope).length > 0 ? parsed : null
   } catch {
     return null
   }
@@ -191,40 +276,50 @@ export class HindsightPilotService {
   }
 
   /**
-   * Token input LLM pilot hari ini (WIB), dari metrik Prometheus (§4.4).
-   * Mengembalikan null bila metrik tidak bisa dibaca (anggaran tak diketahui).
-   * Baseline harian disimpan di pilot-day-baseline.json agar survive restart;
-   * bila metrik reset (container restart) baseline ikut di-reset.
+   * Token input pilot hari ini (WIB), dari metrik Prometheus (§4.4, P0-3).
+   * - Baseline v2 (snapshot tengah malam): belanja pilot langsung (semua scope
+   *   kecuali konsolidasi internal Hindsight).
+   * - Baseline legacy: total container (interim, konservatif).
+   * - Tanpa baseline yang bisa dipakai: null (fail-closed; retain dilewati).
+   * Pembaca TIDAK PERNAH menulis file baseline; hanya snapshot tengah malam
+   * yang menulisnya. Counter reset (container restart) -> hitungan hari ini 0.
    */
   async getTodayInputTokens(): Promise<number | null> {
     try {
-      const total = await fetchMetricsInputTotal()
-      if (total === null) return null
+      const metrics = await fetchMetricsByScope()
+      if (metrics === null) return null
       const today = wibDateString()
-      let baseline = total
+      let saved: unknown = null
       try {
-        if (existsSync(BASELINE_FILE)) {
-          const saved = JSON.parse(readFileSync(BASELINE_FILE, 'utf8')) as {
-            date?: unknown
-            inputTokensBaseline?: unknown
-          }
-          if (
-            saved.date === today &&
-            typeof saved.inputTokensBaseline === 'number' &&
-            saved.inputTokensBaseline <= total
-          ) {
-            baseline = saved.inputTokensBaseline
-          }
-        }
+        if (existsSync(BASELINE_FILE)) saved = JSON.parse(readFileSync(BASELINE_FILE, 'utf8')) as unknown
       } catch {
-        // Baseline rusak -> reset ke total saat ini (hari ini dihitung 0).
+        saved = null
       }
-      try {
-        writeFileSync(BASELINE_FILE, JSON.stringify({ date: today, inputTokensBaseline: baseline }) + '\n')
-      } catch {
-        // Baseline tidak bisa ditulis -> tetap kembalikan hitungan memori.
+      const r = resolveHindsightDayBaseline(saved, today, metrics.pilotInput, metrics.totalInput)
+      if (r.mode === 'none') {
+        this.warnOnce(
+          'baseline-missing',
+          'baseline anggaran Hindsight hari ini tidak ada / tidak valid (butuh snapshot tengah malam); retain dilewati (fail-closed)',
+          { today },
+        )
+        return null
       }
-      return Math.max(0, Math.floor(total - baseline))
+      if (r.reset) {
+        this.warnOnce(
+          'metrics-reset',
+          'counter Prometheus Hindsight lebih kecil dari baseline (kemungkinan container restart); hitungan hari ini dimulai dari 0',
+          { today },
+        )
+      }
+      if (r.mode === 'total-legacy') {
+        this.warnOnce(
+          'baseline-legacy',
+          'baseline anggaran masih format lama (total container); gate memakai total sampai snapshot tengah malam pertama',
+          { today, totalToday: r.totalToday },
+        )
+        return r.totalToday
+      }
+      return r.pilotToday
     } catch {
       return null
     }
