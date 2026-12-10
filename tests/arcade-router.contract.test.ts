@@ -22,6 +22,7 @@ import type {
 } from '../src/framework/contracts.js';
 import {
   BlackjackEngine,
+  allocateWerewolfRoles,
   type BlackjackState,
   type CashGunsState,
   type LudoState,
@@ -33,6 +34,7 @@ import {
 import { ArcadeService } from '../src/services/arcade/arcade-service.js';
 import {
   createArcadePlugin,
+  isArcadeMoveOrDm,
   resolveArcadeAction,
   type WerewolfPacingTiming,
 } from '../src/framework/plugins/arcade.js';
@@ -1345,6 +1347,195 @@ describe('werewolf routing contract', () => {
   });
 });
 
+describe('werewolf rebalance DM routing contract', () => {
+  let h: Harness;
+
+  beforeEach(async () => {
+    h = await createHarness();
+    await openGame(h, 'werewolf', { seed: 7, minDiscussionMs: 0 });
+    for (const who of ['p2', 'p3', 'p4', 'p5'] as const) {
+      await engineJoin(h, who);
+    }
+    await engineStart(h);
+    await h.service.dispatchAction({
+      groupJid: GROUP,
+      renderPng: false,
+      action: { type: 'ADVANCE_PROLOGUE', playerJid: JID.host },
+    });
+    await h.service.dispatchAction({
+      groupJid: GROUP,
+      renderPng: false,
+      action: { type: 'START_NIGHT', playerJid: JID.host },
+    });
+  });
+
+  afterEach(() => {
+    h.cleanup();
+  });
+
+  const state = () => sessionState<WerewolfState>(h);
+  const playerByWho = (who: Who) => state().players.find((p) => p.jid === JID[who])!;
+  // White-box role override: the 5-player seed-7 game has no rotation slots,
+  // so new roles are assigned directly to test ROUTING (engine behavior is
+  // covered by tests/werewolf.test.js).
+  const setRole = (who: Who, role: string) => {
+    const p = playerByWho(who) as unknown as Record<string, unknown>;
+    p.role = role;
+    p.originalRole = role;
+  };
+  const skipNightToDay = async () => {
+    for (const actor of state().players.filter((p) =>
+      ['werewolf', 'seer', 'guardian'].includes(p.role),
+    )) {
+      await h.service.dispatchDirectMessageAction({ senderJid: actor.jid, text: 'skip', renderPng: false });
+    }
+    assert.equal(state().status, 'day_investigation');
+  };
+  const dm = (who: Who, text: string) =>
+    h.service.dispatchDirectMessageAction({ senderJid: JID[who], text, renderPng: false });
+
+  test('DM "<n> <peran>" routes to the Gambler guess (NIGHT_ACTION + guessedRole)', async () => {
+    setRole('p2', 'gambler');
+    const target = state().players.find((p) => p.jid !== JID.p2)!;
+    const out = await dm('p2', `${target.seat} seer`);
+    assert.equal(out.handled, true);
+    assert.equal(out.result?.success, true, out.result?.error);
+    assert.equal(state().nightActions.gamblerTargetJid, target.jid);
+    assert.equal(state().nightActions.gamblerGuessedRole, 'seer');
+    assert.equal(lastDispatchedAction(h).type, 'NIGHT_ACTION');
+    assert.equal(
+      (lastDispatchedAction(h).payload as Record<string, unknown>)?.guessedRole,
+      'seer',
+    );
+  });
+
+  test('DM "<n> <peran-tidak-dikenal>" is handled with a hint and consumes nothing', async () => {
+    setRole('p2', 'gambler');
+    const out = await dm('p2', '3 xyz-tidak-ada');
+    assert.equal(out.handled, true);
+    assert.equal(out.result?.success, false);
+    assert.match(out.result?.error ?? '', /Format tebakan Penjudi/i);
+    assert.equal(state().nightActions.gamblerTargetJid, undefined);
+  });
+
+  test('Gambler DM through the plugin event hook reaches the engine', async () => {
+    setRole('p2', 'gambler');
+    const target = state().players.find((p) => p.jid !== JID.p2)!;
+    await h.dmMessage(`${target.seat} seer`, 'p2');
+    assert.equal(state().nightActions.gamblerTargetJid, target.jid);
+  });
+
+  test('DM "tanya <pemain> <peran>" routes to FISHERMAN_ASK and answers Ya/Tidak in DM', async () => {
+    setRole('p2', 'fisherman');
+    await skipNightToDay();
+    const wolf = state().players.find((p) => p.role === 'werewolf')!;
+    const out = await dm('p2', `tanya ${wolf.seat} serigala`);
+    assert.equal(out.handled, true);
+    assert.equal(out.result?.success, true, out.result?.error);
+    assert.equal(lastDispatchedAction(h).type, 'FISHERMAN_ASK');
+    assert.deepEqual(state().players.find((p) => p.jid === JID.p2)!.fishermanAskedDays, [1]);
+    // Answer comes back as a directMessage in the dispatch result
+    // (the plugin's dispatchOutput is what actually sends it as a DM).
+    const answer = (out.result?.directMessages ?? []).find((d) => d.recipientJid === JID.p2);
+    assert.ok(answer, 'expected a Fisherman answer DM in the result');
+    assert.match(answer.text, /✅ YA/);
+  });
+
+  test('DM "tanya <pemain> <klaim-tidak-dikenal>" is handled with a hint and costs no quota', async () => {
+    setRole('p2', 'fisherman');
+    await skipNightToDay();
+    const out = await dm('p2', 'tanya 3 xyz-tidak-ada');
+    assert.equal(out.handled, true);
+    assert.equal(out.result?.success, false);
+    assert.match(out.result?.error ?? '', /Kuota TIDAK terpakai/i);
+    assert.deepEqual(
+      state().players.find((p) => p.jid === JID.p2)!.fishermanAskedDays ?? [],
+      [],
+    );
+  });
+
+  test('DM "hakim <n>" / "judge <n>" routes to JUDGE_DESIGNATE during day_vote_dm', async () => {
+    await skipNightToDay();
+    await h.service.dispatchAction({
+      groupJid: GROUP,
+      renderPng: false,
+      action: { type: 'OPEN_VOTE', playerJid: JID.host },
+    });
+    assert.equal(state().status, 'day_vote_dm');
+    setRole('p2', 'judge');
+    const target = state().players.find((p) => p.jid !== JID.p2)!;
+    const out = await dm('p2', `hakim ${target.seat}`);
+    assert.equal(out.handled, true);
+    assert.equal(out.result?.success, true, out.result?.error);
+    assert.equal(state().judgeTargetJid, target.jid);
+    assert.equal(lastDispatchedAction(h).type, 'JUDGE_DESIGNATE');
+    // A non-Judge sending the same format is handled with an engine error
+    const notJudge = await dm('p3', `judge ${target.seat}`);
+    assert.equal(notJudge.handled, true);
+    assert.equal(notJudge.result?.success, false);
+    assert.match(notJudge.result?.error ?? '', /Hanya Hakim/i);
+  });
+
+  test('DM "<n>" / "skip" during hunter_shot routes to HUNTER_SHOT', async () => {
+    setRole('p2', 'hunter');
+    const hunter = playerByWho('p2') as unknown as Record<string, unknown>;
+    hunter.isEliminated = true;
+    hunter.eliminatedBy = 'werewolf';
+    const s = state() as unknown as Record<string, unknown>;
+    s.status = 'hunter_shot';
+    s.pendingHunterJids = [JID.p2];
+    const target = state().players.find((p) => p.jid !== JID.p2 && !p.isEliminated)!;
+    const out = await dm('p2', String(target.seat));
+    assert.equal(out.handled, true);
+    assert.equal(out.result?.success, true, out.result?.error);
+    assert.equal(lastDispatchedAction(h).type, 'HUNTER_SHOT');
+    // Re-read from live state: dispatchAction replaces the state object.
+    const shot = state().players.find((p) => p.jid === target.jid)!;
+    assert.equal(shot.isEliminated, true);
+    assert.equal(shot.eliminatedBy, 'hunter');
+  });
+
+  test('DM "<n>" during role_distribution routes to SERVANT_CHOOSE', async () => {
+    const s = state() as unknown as Record<string, unknown>;
+    s.status = 'role_distribution';
+    setRole('p2', 'servant');
+    const target = state().players.find((p) => p.jid !== JID.p2)!;
+    const out = await dm('p2', String(target.seat));
+    assert.equal(out.handled, true);
+    assert.equal(out.result?.success, true, out.result?.error);
+    assert.equal(lastDispatchedAction(h).type, 'SERVANT_CHOOSE');
+    assert.equal(
+      state().players.find((p) => p.jid === JID.p2)!.servantMasterJid,
+      target.jid,
+    );
+  });
+
+  test('isArcadeMoveOrDm gates the new DM formats per phase', async () => {
+    const gate = (status: string, text: string) =>
+      isArcadeMoveOrDm(
+        {
+          getActiveSessionForPlayerDm: () => ({
+            gameType: 'werewolf',
+            state: { status },
+          }),
+        } as unknown as ArcadeService,
+        { remoteJid: JID.p2, senderJid: JID.p2, text },
+      );
+    assert.equal(gate('night', '3 seer'), true);
+    assert.equal(gate('night', '3 xyz'), true); // gate matches shape; engine validates the role
+    assert.equal(gate('night', 'halo bot'), false);
+    assert.equal(gate('day_investigation', 'tanya 3 serigala'), true);
+    assert.equal(gate('day_investigation', '3 seer'), false);
+    assert.equal(gate('day_vote_dm', 'hakim 3'), true);
+    assert.equal(gate('day_vote_dm', 'judge 3'), true);
+    assert.equal(gate('day_vote_dm', '3'), true);
+    assert.equal(gate('hunter_shot', '3'), true);
+    assert.equal(gate('hunter_shot', 'skip'), true);
+    assert.equal(gate('role_distribution', '3'), true);
+    assert.equal(gate('role_distribution', 'tanya 3 seer'), false);
+  });
+});
+
 describe('LID x PN matrix across LMS Quiz and Cash & Guns DM routing', () => {
   const LID = {
     host: '90000111@lid',
@@ -2269,12 +2460,20 @@ describe('Werewolf v2 Wave 2 Orchestrator, Arena Gate, Recovery & Award Ceremony
     const svc = new ArcadeService({ dbPath: join(dir, 'arcade.sqlite'), enableAutoTimers: false });
     try {
       const pJids = Array.from({ length: 9 }, (_, i) => `628555000${i + 1}@s.whatsapp.net`);
+      // Rotation roles are drawn per seed now (rebalance §20) — find a seed
+      // that allocates Sheriff + Tracker at N=9 (Alpha Wolf is fixed there).
+      let seed = 1;
+      for (; seed <= 500; seed++) {
+        const roles = allocateWerewolfRoles(9, seed).roles;
+        if (roles.includes('sheriff') && roles.includes('tracker')) break;
+      }
+      assert.ok(seed <= 500, 'no seed allocates sheriff + tracker at N=9');
       await svc.startGame({
         groupJid: GROUP,
         gameType: 'werewolf',
         hostJid: pJids[0],
         hostName: 'P1',
-        customConfig: { seed: 42 },
+        customConfig: { seed },
         renderPng: false,
       });
       for (let i = 1; i < pJids.length; i += 1) {

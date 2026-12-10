@@ -47,6 +47,7 @@ import type {
 } from '../../services/arcade/arcade-engines.js';
 import {
   WEREWOLF_BANNERS,
+  buildServantChoiceDm,
   buildWerewolfAwardInput,
   buildWerewolfRoleRosterSummary,
   getAliveWerewolfPlayers,
@@ -83,6 +84,8 @@ export interface WerewolfPacingTiming {
   readonly voteResolutionBeatMs: number;
   readonly epilogueBeatMs: number;
   readonly awardBeatMs: number;
+  readonly hunterShotTimeoutMs: number;
+  readonly servantChoiceTimeoutMs: number;
   readonly minDiscussionMs?: number;
   readonly spectatorDmCooldownMs: number;
   readonly spectatorCollectiveWindowMs: number;
@@ -110,6 +113,8 @@ export const DEFAULT_WEREWOLF_PACING_TIMING: WerewolfPacingTiming = {
   voteResolutionBeatMs: 3_000,
   epilogueBeatMs: 3_500,
   awardBeatMs: 3_500,
+  hunterShotTimeoutMs: 45_000,
+  servantChoiceTimeoutMs: 45_000,
   spectatorDmCooldownMs: 180_000,
   spectatorCollectiveWindowMs: 30_000,
   spectatorCollectiveCooldownMs: 60_000,
@@ -127,7 +132,11 @@ export interface ArcadePluginOptions {
 let sharedService: ArcadeService | null = null;
 const bannerAssetCache = new Map<string, Buffer | null>();
 
-function loadStaticBannerAsset(relAssetPath?: string): Buffer | undefined {
+/**
+ * Muat aset banner statis (di-cache; file hilang → undefined agar pengirim
+ * jatuh ke fallback teks). Diekspor untuk tes fallback art hilang.
+ */
+export function loadStaticBannerAsset(relAssetPath?: string): Buffer | undefined {
   if (!relAssetPath) return undefined;
   const cached = bannerAssetCache.get(relAssetPath);
   if (cached !== undefined) return cached ?? undefined;
@@ -201,6 +210,19 @@ export function formatWerewolfPlayerMentionLine(jids: readonly string[]): string
 const WW_NIGHT_DM_RE =
   /^(?:(?:[!./?]?(?:ww|werewolf)\s+)?(?:kill|bunuh|mangsa|seer|terawang|cek|guard|lindungi|lindung|protect|shoot|tembak|track|lacak|sk|serang|double|bloodlust)\s+)?(?:#?\d{1,2}(?:\s+#?\d{1,2})?|skip|lewat|abstain)$/i;
 
+// Gambler: "<angka> <peran>" — contoh "3 seer" (peran bebas, divalidasi engine).
+const WW_GAMBLER_DM_RE =
+  /^(?:[!./?]?(?:ww|werewolf)\s+)?#?\d{1,2}\s+[a-z][a-z -]*$/i;
+
+// Fisherman: "tanya <pemain> <peran/faksi>" — contoh "tanya 3 serigala".
+const WW_FISHERMAN_DM_RE = /^tanya\s+\S+\s+\S+/i;
+
+// Judge: "hakim <nomor>" | "judge <nomor>" saat day_vote_dm.
+const WW_JUDGE_DM_RE = /^(?:hakim|judge)\s+#?\d{1,2}$/i;
+
+// Servant: angka pemain saat role_distribution.
+const WW_SERVANT_DM_RE = /^#?\d{1,2}$/;
+
 const WW_VOTE_DM_RE =
   /^(?:(?:[!./?]?(?:ww|werewolf)\s+)?(?:vote|pilih|voting)\s+)?(?:#?\d{1,2}|skip|abstain|lewat)$/i;
 
@@ -247,10 +269,19 @@ export function isArcadeMoveOrDm(
       }
     }
     if (dmSession.gameType === 'werewolf') {
-      if (dmSession.state?.status === 'night' && WW_NIGHT_DM_RE.test(text)) {
+      if (dmSession.state?.status === 'night' && (WW_NIGHT_DM_RE.test(text) || WW_GAMBLER_DM_RE.test(text))) {
         return true;
       }
-      if (dmSession.state?.status === 'day_vote_dm' && WW_VOTE_DM_RE.test(text)) {
+      if (dmSession.state?.status === 'day_vote_dm' && (WW_VOTE_DM_RE.test(text) || WW_JUDGE_DM_RE.test(text))) {
+        return true;
+      }
+      if (dmSession.state?.status === 'day_investigation' && WW_FISHERMAN_DM_RE.test(text)) {
+        return true;
+      }
+      if (dmSession.state?.status === 'hunter_shot' && WW_NIGHT_DM_RE.test(text)) {
+        return true;
+      }
+      if (dmSession.state?.status === 'role_distribution' && WW_SERVANT_DM_RE.test(text)) {
         return true;
       }
     }
@@ -1384,6 +1415,53 @@ export function createArcadePlugin(
     }
   };
 
+  const runHunterShotSequence = async (
+    groupJid: string,
+    generation: number,
+    signal: AbortSignal,
+    hunterOut: ArcadeDispatchOutput,
+    activeWhatsapp: WhatsAppPort,
+    svc: ArcadeService,
+  ): Promise<void> => {
+    if (!svc.isSessionGenerationCurrent(groupJid, generation) || signal.aborted) return;
+    const state = hunterOut.result?.state as WerewolfState | undefined;
+    if (!state || state.status !== 'hunter_shot') return;
+
+    // 1. Umumkan kematian + tembakan (fajar/tally sudah termasuk di broadcast)
+    if (hunterOut.result?.broadcastMessage) {
+      const sent = await sendBeat(groupJid, hunterOut.result.broadcastMessage, activeWhatsapp, {
+        bannerAsset: hunterOut.result.bannerAsset ?? WEREWOLF_BANNERS.kill,
+        mentions: hunterOut.result.mentions,
+        delayMs: Math.min(timing.dawnBeatMs, 1_500),
+        signal,
+      });
+      if (!sent || !svc.isSessionGenerationCurrent(groupJid, generation)) return;
+    }
+
+    // 2. Kirim DM info malam + prompt tembakan Pemburu
+    const dmsOk = await sendSequentialDms(
+      hunterOut.result?.directMessages,
+      activeWhatsapp,
+      0,
+      signal,
+    );
+    if (!dmsOk || !svc.isSessionGenerationCurrent(groupJid, generation)) return;
+
+    // 3. Timer: timeout = tidak ada tembakan → RESOLVE_HUNTER_SHOT
+    if (shouldSchedulePhaseTimers(svc)) {
+      svc.registerSessionSubTimer(groupJid, timing.hunterShotTimeoutMs, async () => {
+        const cur = svc.getActiveSession(groupJid);
+        if (!cur || cur.gameType !== 'werewolf' || cur.state?.status !== 'hunter_shot') return;
+        const resolved = await svc.dispatchAction({
+          groupJid,
+          renderPng: false,
+          action: { type: 'RESOLVE_HUNTER_SHOT', playerJid: cur.hostJid },
+        });
+        await handleWerewolfActionResult(null, groupJid, 'hunter_shot', resolved, activeWhatsapp, groupJid);
+      });
+    }
+  };
+
   const runDayInvestigationSequence = async (
     groupJid: string,
     generation: number,
@@ -1736,6 +1814,38 @@ export function createArcadePlugin(
     );
     if (!dmsOk || !svc.isSessionGenerationCurrent(groupJid, generation)) return;
 
+    // Servant memilih master via DM (45 dtk; timeout → master diundi acak).
+    // Pemilihan terjadi di sini — sebelum Malam ke-1 — agar master sudah
+    // pasti ada saat kondisi menang dievaluasi.
+    const roleState = roleOut.result.state as WerewolfState | undefined;
+    const servant = roleState?.players.find((p) => !p.isEliminated && p.role === 'servant');
+    if (servant && roleState) {
+      await sendSingleDmWithSilentRetry(buildServantChoiceDm(roleState, servant), activeWhatsapp, signal);
+      if (!svc.isSessionGenerationCurrent(groupJid, generation) || signal.aborted) return;
+      const choiceDeadline = Date.now() + timing.servantChoiceTimeoutMs;
+      while (Date.now() < choiceDeadline) {
+        if (!svc.isSessionGenerationCurrent(groupJid, generation) || signal.aborted) return;
+        const curState = svc.getActiveSession(groupJid)?.state as WerewolfState | undefined;
+        const curServant = curState?.players.find((p) => p.jid === servant.jid);
+        if (curServant?.servantMasterJid) break;
+        if (curState?.status !== 'role_distribution') break;
+        const slept = await abortableSleep(500, signal);
+        if (!slept) return;
+      }
+      if (!svc.isSessionGenerationCurrent(groupJid, generation) || signal.aborted) return;
+      const finalState = svc.getActiveSession(groupJid)?.state as WerewolfState | undefined;
+      const finalServant = finalState?.players.find((p) => p.jid === servant.jid);
+      if (finalServant && !finalServant.servantMasterJid && finalState?.status === 'role_distribution') {
+        const resolved = await svc.dispatchAction({
+          groupJid,
+          renderPng: false,
+          action: { type: 'RESOLVE_SERVANT_CHOICE', playerJid: finalState.hostJid },
+        });
+        await sendSequentialDms(resolved.result?.directMessages, activeWhatsapp, 0, signal);
+        if (!svc.isSessionGenerationCurrent(groupJid, generation) || signal.aborted) return;
+      }
+    }
+
     // Send 1 group message + 5s pause -> START_NIGHT
     const roleNoticeOk = await sendBeat(
       groupJid,
@@ -1818,6 +1928,76 @@ export function createArcadePlugin(
       const bumped = svc.bumpSessionGeneration(groupJid);
       if (bumped) {
         void runDawnTransitionSequence(
+          groupJid,
+          bumped.generation,
+          bumped.signal,
+          out,
+          activeWhatsapp,
+          svc,
+        ).catch(() => undefined);
+      }
+      return;
+    }
+
+    // 3a. Night / Day Vote DM -> Hunter Shot (Pemburu gugur dalam game)
+    if (
+      (prevStatus === 'night' || prevStatus === 'day_vote_dm') &&
+      newStatus === 'hunter_shot'
+    ) {
+      const bumped = svc.bumpSessionGeneration(groupJid);
+      if (bumped) {
+        void runHunterShotSequence(
+          groupJid,
+          bumped.generation,
+          bumped.signal,
+          out,
+          activeWhatsapp,
+          svc,
+        ).catch(() => undefined);
+      }
+      return;
+    }
+
+    // 3b. Hunter Shot -> Hunter Shot (Pemburu berikutnya dalam antrean)
+    if (prevStatus === 'hunter_shot' && newStatus === 'hunter_shot') {
+      const bumped = svc.bumpSessionGeneration(groupJid);
+      if (bumped) {
+        void runHunterShotSequence(
+          groupJid,
+          bumped.generation,
+          bumped.signal,
+          out,
+          activeWhatsapp,
+          svc,
+        ).catch(() => undefined);
+      }
+      return;
+    }
+
+    // 3c. Hunter Shot -> Dawn / Day (konteks malam, antrean habis)
+    if (
+      prevStatus === 'hunter_shot' &&
+      (newStatus === 'dawn_transition' || newStatus === 'day_investigation')
+    ) {
+      const bumped = svc.bumpSessionGeneration(groupJid);
+      if (bumped) {
+        void runDawnTransitionSequence(
+          groupJid,
+          bumped.generation,
+          bumped.signal,
+          out,
+          activeWhatsapp,
+          svc,
+        ).catch(() => undefined);
+      }
+      return;
+    }
+
+    // 3d. Hunter Shot -> Vote Resolution (konteks sidang, antrean habis)
+    if (prevStatus === 'hunter_shot' && newStatus === 'vote_resolution') {
+      const bumped = svc.bumpSessionGeneration(groupJid);
+      if (bumped) {
+        void runVoteResolutionSequence(
           groupJid,
           bumped.generation,
           bumped.signal,
