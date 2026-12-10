@@ -1469,6 +1469,7 @@ export function createArcadePlugin(
     dayOut: ArcadeDispatchOutput,
     activeWhatsapp: WhatsAppPort,
     svc: ArcadeService,
+    deliverDirectMessages = true,
   ): Promise<void> => {
     if (!svc.isSessionGenerationCurrent(groupJid, generation) || signal.aborted) return;
     const state = dayOut.result?.state as WerewolfState | undefined;
@@ -1476,6 +1477,17 @@ export function createArcadePlugin(
 
     await unlockGroup(groupJid, activeWhatsapp);
     if (!svc.isSessionGenerationCurrent(groupJid, generation) || signal.aborted) return;
+
+    // W-H2: kirim DM pengingat Fisherman (dibangun engine di
+    // enterDayInvestigationPhase) SEBELUM broadcast — di jalur
+    // useDawnTransition:true DM ini tidak terkirim di tempat lain.
+    // Pemanggil dari jalur false (sudah terkirim sebagai bagian DM fajar di
+    // langkah 1 runDawnTransitionSequence) memanggil dengan
+    // deliverDirectMessages=false agar tidak terkirim dua kali.
+    if (deliverDirectMessages) {
+      const dmsOk = await sendSequentialDms(dayOut.result?.directMessages, activeWhatsapp, 0, signal);
+      if (!dmsOk || !svc.isSessionGenerationCurrent(groupJid, generation) || signal.aborted) return;
+    }
 
     const aliveCount = getAliveWerewolfPlayers(state).length;
     const discussionMs =
@@ -1602,9 +1614,11 @@ export function createArcadePlugin(
       return;
     }
 
-    // Fallback if engine went straight to day_investigation (useDawnTransition=false)
+    // Fallback if engine went straight to day_investigation (useDawnTransition=false).
+    // DMs already delivered as part of the dawn DMs (step 1 above), so skip
+    // re-sending here (W-H2: deliverDirectMessages=false).
     if (state.status === 'day_investigation') {
-      await runDayInvestigationSequence(groupJid, generation, signal, nightResolvedOut, activeWhatsapp, svc);
+      await runDayInvestigationSequence(groupJid, generation, signal, nightResolvedOut, activeWhatsapp, svc, false);
     }
   };
 

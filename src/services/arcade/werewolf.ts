@@ -2073,6 +2073,13 @@ function resolveNightPhase(
     state.players.some((p) => p.jid === rawAlphaSecondTargetJid && !p.isEliminated)
       ? rawAlphaSecondTargetJid
       : undefined;
+  // W-H1: Alpha yang dipenjara tidak bisa mengeksekusi Bloodlust — aksinya
+  // dibatalkan seperti aktor malam lain yang dipenjara (bandingkan Sheriff
+  // yang mensyaratkan `sheriff.jid !== jailedJid`). Tanpa ini, kedua target
+  // Bloodlust tetap mati dan cooldown ikut termakan.
+  if (alphaWolf && alphaWolf.jid === jailedJid) {
+    alphaSecondTargetJid = undefined;
+  }
 
   const wolfTargetCounts = new Map<string, number>();
   for (const [wolfJid, target] of Object.entries(state.nightActions.werewolfTargets)) {
@@ -2400,16 +2407,9 @@ function resolveNightPhase(
 
   // -------------------------------------------------------------------------
   // STEP 7: WIN CHECK A (epilogue_win OR day_investigation)
-  // -------------------------------------------------------------------------
-  const winOutcome = evaluateStandardWinCondition(state);
-  if (winOutcome) {
-    return enterEpilogueWin(state, winOutcome, dawnLead, dms, now);
-  }
-
-  // -------------------------------------------------------------------------
-  // STEP 8: HUNTER SHOT — Pemburu yang gugur dalam game (kill kawanan/SK/
-  // Lone Wolf, rantai Hunter/Mad Wolf) menembak 1 pemain lewat DM sebelum
-  // fase lanjut. AFK/moderasi/tembakan Sheriff TIDAK memicu tembakan.
+  // W-M1: ditunda bila ada Hunter yang gugur malam ini — Hunter menembak
+  // dulu (STEP 8), seperti sidang (Hunter diantrekan sebelum Win Check B).
+  // finishHunterShotPhase mengulang Win Check A untuk konteks malam.
   // -------------------------------------------------------------------------
   const hunterShotCauses: ReadonlySet<WerewolfEliminationCause> = new Set([
     'werewolf',
@@ -2422,6 +2422,18 @@ function resolveNightPhase(
   const hunterDeaths = nightDeaths.filter(
     (p) => p.role === 'hunter' && hunterShotCauses.has(p.eliminatedBy ?? 'vote'),
   );
+  const winOutcome = hunterDeaths.length === 0 ? evaluateStandardWinCondition(state) : undefined;
+  if (winOutcome) {
+    return enterEpilogueWin(state, winOutcome, dawnLead, dms, now);
+  }
+
+  // -------------------------------------------------------------------------
+  // STEP 8: HUNTER SHOT — Pemburu yang gugur dalam game (kill kawanan/SK/
+  // Lone Wolf, rantai Hunter/Mad Wolf) menembak 1 pemain lewat DM sebelum
+  // fase lanjut. AFK/moderasi/tembakan Sheriff TIDAK memicu tembakan.
+  // hunterDeaths sudah dihitung di STEP 7 (W-M1): Win Check A final baru
+  // berjalan setelah tembakan, di finishHunterShotPhase.
+  // -------------------------------------------------------------------------
   if (hunterDeaths.length > 0) {
     state.pendingHunterJids = hunterDeaths.map((p) => p.jid);
     state.hunterShotContext = 'night';
@@ -2573,6 +2585,15 @@ function resolveDayVotePhase(
   for (const [voterJid, choice] of Object.entries(state.dayVotes)) {
     const voter = state.players.find((p) => p.jid === voterJid && !p.isEliminated);
     if (!voter) continue;
+
+    // W-L14: buang suara untuk target yang sudah gugur (mis. dieliminasi
+    // moderasi di tengah voting) — suara itu tidak boleh menentukan
+    // topCount/skipCount maupun tampil di tally. Entri dayVotes-nya tetap
+    // ada, jadi voter tidak dihitung AFK.
+    if (choice !== 'SKIP') {
+      const target = state.players.find((p) => p.jid === choice);
+      if (!target || target.isEliminated) continue;
+    }
 
     const weight = voter.role === 'mayor' && voter.isRevealedMayor ? (voter.voteWeight ?? 2) : 1;
     incrementRecord(state.telemetry.totalVotesCastByJid, voter.jid, 1);
@@ -2751,8 +2772,13 @@ function resolveDayVotePhase(
       );
     }
     outcomeLines.push(`Peran aslinya: *${formatRevealedDeathRole(executedPlayer)}*`);
+    // W-L3: bila yang dieksekusi adalah putusan Hakim, topCount adalah suara
+    // kandidat teratas tally — yang bisa milik pemain lain (atau 0 bila
+    // target Hakim tak dipilih siapa pun). Tulis putusan Hakim, bukan angka.
     state.chronology.push(
-      `Hari ${state.day}: Sidang mengeksekusi #${executedPlayer.seat} ${executedPlayer.name} (${formatRevealedDeathRole(executedPlayer)}) dengan ${topCount} suara.`,
+      judgeTarget
+        ? `Hari ${state.day}: Sidang mengeksekusi #${executedPlayer.seat} ${executedPlayer.name} (${formatRevealedDeathRole(executedPlayer)}) dengan putusan Hakim.`
+        : `Hari ${state.day}: Sidang mengeksekusi #${executedPlayer.seat} ${executedPlayer.name} (${formatRevealedDeathRole(executedPlayer)}) dengan ${topCount} suara.`,
     );
   } else {
     const noLynchReason = isTie
