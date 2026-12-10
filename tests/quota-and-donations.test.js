@@ -273,7 +273,7 @@ test('!listdonatur shows Hall of Fame in seniority order, custom notes only', as
 
     // Urutan senioritas: A (1 Jun 2026) -> B (15 Sep 2026) -> C (1 Des 2026)
     const posA = text.indexOf('1. @6281111111111')
-    const posB = text.indexOf('2. Kak B')
+    const posB = text.indexOf('2. @6282222222222 (Kak B)')
     const posC = text.indexOf('3. @6283333333333')
     assert.ok(posA > -1 && posB > -1 && posC > -1, text)
     assert.ok(posA < posB && posB < posC, text)

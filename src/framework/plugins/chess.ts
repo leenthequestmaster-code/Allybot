@@ -92,12 +92,14 @@ export function playerTag(jid: string, name?: string): string {
     const lv = Number(jid.split(':')[2]) as BotLevel
     return BOT_PROFILES[lv]?.name ?? 'Stockfish Bot'
   }
-  if (jid.endsWith('@lid') || jid.includes('@lid')) {
-    return name ? `@${name}` : 'Pemain'
-  }
+  // Token mention HARUS `@<digit>` agar jadi tag yang bisa diketuk di
+  // WhatsApp — `@Nama` bukan token valid, dan `sendText` hanya me-rewrite
+  // `@<digit LID>` ke nomor bila token digitnya ada di teks. Nama tampil di
+  // belakang token, bukan menggantikannya.
   const user = jid.split('@')[0]?.split(':')[0]
   if (user && /^\d{6,16}$/.test(user)) {
-    return `@${user}`
+    const cleanName = name?.trim()
+    return cleanName ? `@${user} (${cleanName})` : `@${user}`
   }
   return name ? `@${name}` : 'Pemain'
 }

@@ -26,10 +26,10 @@ test('Chess Message Content: Clean formatting, zero raw JIDs, zero AI slop, and 
     const lidJid = '268848477552831@lid'
 
     // 1. Verify playerTag strips raw domains and formats as valid mention or clean name
-    assert.equal(playerTag(whiteJid, 'Budi'), '@628123456789')
-    assert.equal(playerTag(blackJid, 'Siti'), '@628987654321')
+    assert.equal(playerTag(whiteJid, 'Budi'), '@628123456789 (Budi)')
+    assert.equal(playerTag(blackJid, 'Siti'), '@628987654321 (Siti)')
     assert.equal(playerTag(botJid), 'Bot Lv.2 (Casual)')
-    assert.equal(playerTag(lidJid, 'Cyrus'), '@Cyrus')
+    assert.equal(playerTag(lidJid, 'Cyrus'), '@268848477552831 (Cyrus)')
     assert.ok(!playerTag(whiteJid).includes('@s.whatsapp.net'))
     assert.ok(!playerTag(lidJid).includes('@lid'))
 
@@ -45,8 +45,8 @@ test('Chess Message Content: Clean formatting, zero raw JIDs, zero AI slop, and 
     assert.ok(!('error' in game))
 
     const startCaption = formatMoveCaption(game)
-    assert.ok(startCaption.includes('Game catur dimulai: @628123456789 (Putih) vs @628987654321 (Hitam).'))
-    assert.ok(startCaption.includes('Giliran @628123456789 (Putih).'))
+    assert.ok(startCaption.includes('Game catur dimulai: @628123456789 (Budi) (Putih) vs @628987654321 (Siti) (Hitam).'))
+    assert.ok(startCaption.includes('Giliran @628123456789 (Budi) (Putih).'))
     assert.ok(!startCaption.includes('─꯭──꯭──'))
     assert.ok(!startCaption.includes('━━━━━━━━━━━━━━━━━━━━'))
     assert.ok(startCaption.split('\n').length <= 4)
@@ -55,7 +55,7 @@ test('Chess Message Content: Clean formatting, zero raw JIDs, zero AI slop, and 
     const move1 = chess.executeMove('120363000001@g.us', 'e4')
     assert.ok(!('error' in move1))
     const move1Caption = formatMoveCaption(move1.state, 'e4')
-    assert.ok(move1Caption.includes('Giliran @628987654321 (Hitam). Langkah terakhir: e4.'))
+    assert.ok(move1Caption.includes('Giliran @628987654321 (Siti) (Hitam). Langkah terakhir: e4.'))
     assert.ok(!move1Caption.includes('@s.whatsapp.net'))
     assert.ok(move1Caption.split('\n').length <= 3)
 
@@ -84,7 +84,7 @@ test('Chess Message Content: Clean formatting, zero raw JIDs, zero AI slop, and 
     const resigned = chess.resignGame('120363000001@g.us', 'b')
     assert.ok(resigned)
     const resignCaption = formatMoveCaption(resigned.state, undefined, resigned.eloResult)
-    assert.ok(resignCaption.includes('@628987654321 menyerah. @628123456789 menang.'))
+    assert.ok(resignCaption.includes('@628987654321 (Siti) menyerah. @628123456789 (Budi) menang.'))
     assert.ok(resignCaption.includes('Rating: Putih *432* (+32) | Hitam *368* (-32)'))
     assert.ok(resignCaption.split('\n').length <= 3)
 

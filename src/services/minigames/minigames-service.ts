@@ -129,6 +129,16 @@ export function formatMentionTag(jid: string): string {
   return `@${num}`;
 }
 
+/**
+ * Pesan kedaluwarsa sesi karena AFK. Token mention pemain WAJIB ada di teks
+ * (tanpa token, array `mentions` yang dikirim bersama pesan tidak jadi tag
+ * di WhatsApp) — `mentionTags` sudah difilter dari JID yang sama dengan
+ * array `mentions` (tanpa bot).
+ */
+export function formatIdleExpiryMessage(gameLabel: string, idleMinutes: number, mentionTags: string): string {
+  return `⌛ Permainan *${gameLabel}* berakhir otomatis karena tidak ada aktivitas selama ${idleMinutes} menit (AFK).${mentionTags ? ` Pemain: ${mentionTags}` : ''}`;
+}
+
 export function isSameUser(a?: string | null, b?: string | null): boolean {
   if (!a || !b) return false;
   const cleanA = normalizeUserJid(a);
@@ -258,10 +268,13 @@ export class MinigamesService {
         );
         const gameLabel = getGameDisplayName(session.gameType);
         const idleMinutes = Math.max(1, Math.round(this.sessionTtlMs / 60_000));
+        // Token mention pemain WAJIB ada di teks — tanpa token, array
+        // `mentions` yang dikirim bersama pesan tidak jadi tag di WhatsApp.
+        const mentionTags = mentions.map((j) => formatMentionTag(j)).join(' ');
         try {
           await this.whatsapp.sendText(
             chatJid,
-            `⌛ Permainan *${gameLabel}* berakhir otomatis karena tidak ada aktivitas selama ${idleMinutes} menit (AFK).`,
+            formatIdleExpiryMessage(gameLabel, idleMinutes, mentionTags),
             mentions.length > 0 ? { mentions } : undefined,
           );
         } catch {
