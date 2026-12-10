@@ -352,6 +352,10 @@ export class SleepConsolidationService implements Service {
           this.lastProgressAtMs = Math.max(this.lastProgressAtMs, maxTs)
           groupsProcessed += 1
 
+          // P2-1: lineage = ID baris arsip di chunk ini (kunci unik arsip
+          // `<group_jid>:<message_id>`); dipakai episodik + slot di bawah.
+          const sourceEventIds = rows.map((r) => `${r.groupJid}:${r.messageId}`)
+
           if (out.shouldStore && out.summary.trim() && !isSuspiciousMemoryText(out.summary)) {
             const id = await ltm.saveEpisodicMemory({
               scopeType: 'group',
@@ -359,6 +363,7 @@ export class SleepConsolidationService implements Service {
               summary: out.summary,
               importance: out.importance,
               confidence: 0.85,
+              sourceEventIds,
             })
             if (id) {
               memoriesSaved += 1
@@ -386,7 +391,7 @@ export class SleepConsolidationService implements Service {
             if (!rawSender || !ALLOWED_AGENT_USER_SLOTS.has(slotKey) || isSuspiciousMemoryText(fact.slotValue)) {
               continue
             }
-            const ok = await ltm.setUserSlot(rawSender, slotKey, fact.slotValue, 'consolidation')
+            const ok = await ltm.setUserSlot(rawSender, slotKey, fact.slotValue, 'consolidation', sourceEventIds)
             if (ok) factsSaved += 1
           }
 
@@ -431,6 +436,8 @@ export class SleepConsolidationService implements Service {
             dmsProcessed += 1
 
             if (out.shouldStore && out.summary.trim() && !isSuspiciousMemoryText(out.summary)) {
+              // P2-1: turn DM tidak diarsip ke Postgres, jadi tidak ada
+              // sumber L0 — sourceEventIds NULL (gap, dicatat di laporan PR).
               const id = await ltm.saveEpisodicMemory({
                 scopeType: 'dm',
                 scopeJid: sess.remoteJid,

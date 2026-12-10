@@ -117,6 +117,75 @@ export function hashMemoryKey(value: string): string {
 }
 
 /**
+ * P2-1 — Kolom lineage LTM (fondasi Fase 2, pinjaman desain eling).
+ *
+ * - `source_event_ids`: ID sumber verbatim (L0) yang diringkas jadi item
+ *   ini. Untuk konsolidasi grup: `<group_jid>:<message_id>` per pesan di
+ *   chunk — persis kunci unik tabel arsip tier, jadi satu ID menunjuk ke
+ *   tepat satu baris arsip. `NULL` = sumber tidak diketahui (gap, bukan
+ *   karangan): turn DM tidak diarsip ke Postgres, dan fakta agen
+ *   (`save_user_fact`) berasal dari turn live yang belum terarsip.
+ * - `supersedes_id` / `valid_from` / `valid_to` / `status`: rantai
+ *   supersede + masa berlaku. P2-1 hanya menulis nilai awal
+ *   (`supersedes_id` NULL, `valid_from` = waktu tulis, `valid_to` NULL,
+ *   `status` 'active'); supersede/CRT adalah P2-4, forget adalah P2-5.
+ * - Tabel legacy `episodic_memories` sengaja TIDAK disentuh: beku sejak
+ *   30 Nov 2026, tidak pernah di-route/di tulis — kolom lineage di sana
+ *   hanya jadi skema mati.
+ */
+export const MEMORY_LINEAGE_STATUSES = ['active', 'superseded', 'contested', 'deleted'] as const
+export type MemoryLineageStatus = (typeof MEMORY_LINEAGE_STATUSES)[number]
+
+export const MEMORY_LINEAGE_TABLES = [
+  'allybot_memory.user_memory_slots',
+  'allybot_memory.public_episodic_memories',
+  'allybot_memory.pillar_episodic_memories',
+  'allybot_memory.ops_episodic_memories',
+  'allybot_memory.dm_episodic_memories',
+] as const
+
+const MEMORY_LINEAGE_STATUS_VALUES = `('active', 'superseded', 'contested', 'deleted')`
+
+function lineageStatusConstraintName(table: string): string {
+  return `chk_${table.replace('allybot_memory.', '')}_lineage_status`
+}
+
+/**
+ * SQL migrasi idempotent untuk kolom lineage. Aman dijalankan tiap
+ * startup (semua klausa `IF NOT EXISTS` / pengecekan `pg_constraint`).
+ * Wajib dijaga selaras dengan definisi CREATE TABLE di `ensureSchema()`.
+ */
+export function buildLineageMigrationSql(): string {
+  const alters = MEMORY_LINEAGE_TABLES.map(
+    (table) => `ALTER TABLE ${table}
+  ADD COLUMN IF NOT EXISTS source_event_ids JSONB,
+  ADD COLUMN IF NOT EXISTS supersedes_id UUID,
+  ADD COLUMN IF NOT EXISTS valid_from TIMESTAMPTZ NOT NULL DEFAULT now(),
+  ADD COLUMN IF NOT EXISTS valid_to TIMESTAMPTZ,
+  ADD COLUMN IF NOT EXISTS status TEXT NOT NULL DEFAULT 'active';`,
+  ).join('\n')
+  const checks = MEMORY_LINEAGE_TABLES.map((table) => {
+    const name = lineageStatusConstraintName(table)
+    return `  IF NOT EXISTS (
+    SELECT 1 FROM pg_constraint
+    WHERE conname = '${name}'
+      AND conrelid = '${table}'::regclass
+  ) THEN
+    ALTER TABLE ${table}
+      ADD CONSTRAINT ${name}
+      CHECK (status IN ${MEMORY_LINEAGE_STATUS_VALUES});
+  END IF;`
+  }).join('\n')
+  return `${alters}\nDO $$\nBEGIN\n${checks}\nEND $$;`
+}
+
+function toSourceEventIdsJson(ids: readonly string[] | null | undefined): string | null {
+  if (!ids || ids.length === 0) return null
+  const clean = ids.map((s) => s.trim()).filter(Boolean).slice(0, 300)
+  return clean.length > 0 ? JSON.stringify(clean) : null
+}
+
+/**
  * Stopword Bahasa Indonesia + kata meta untuk normalisasi query arsip.
  * Model lite sering mengirim kalimat natural utuh sebagai `query`
  * ("apa yang dibicarakan kemarin") — kata-kata itu digabung AND oleh
@@ -295,6 +364,12 @@ export class AllybotMemoryService implements Service {
         slot_category TEXT NOT NULL DEFAULT 'ooc',
         source TEXT NOT NULL DEFAULT 'conversation',
         updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+        source_event_ids JSONB,
+        supersedes_id UUID,
+        valid_from TIMESTAMPTZ NOT NULL DEFAULT now(),
+        valid_to TIMESTAMPTZ,
+        status TEXT NOT NULL DEFAULT 'active',
+        CONSTRAINT chk_user_memory_slots_lineage_status CHECK (status IN ('active', 'superseded', 'contested', 'deleted')),
         PRIMARY KEY (sender_key, slot_key)
       );
       ALTER TABLE allybot_memory.user_memory_slots
@@ -310,7 +385,13 @@ export class AllybotMemoryService implements Service {
         confidence DOUBLE PRECISION NOT NULL DEFAULT 0.8,
         fts_vector tsvector GENERATED ALWAYS AS (to_tsvector('simple', coalesce(summary, ''))) STORED,
         created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
-        last_reinforced_at TIMESTAMPTZ NOT NULL DEFAULT now()
+        last_reinforced_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+        source_event_ids JSONB,
+        supersedes_id UUID,
+        valid_from TIMESTAMPTZ NOT NULL DEFAULT now(),
+        valid_to TIMESTAMPTZ,
+        status TEXT NOT NULL DEFAULT 'active',
+        CONSTRAINT chk_public_episodic_memories_lineage_status CHECK (status IN ('active', 'superseded', 'contested', 'deleted'))
       );
       CREATE INDEX IF NOT EXISTS idx_allybot_pub_epi_fts ON allybot_memory.public_episodic_memories USING GIN (fts_vector);
       CREATE INDEX IF NOT EXISTS idx_allybot_pub_epi_scope ON allybot_memory.public_episodic_memories (scope_key, last_reinforced_at DESC);
@@ -325,7 +406,13 @@ export class AllybotMemoryService implements Service {
         confidence DOUBLE PRECISION NOT NULL DEFAULT 0.8,
         fts_vector tsvector GENERATED ALWAYS AS (to_tsvector('simple', coalesce(summary, ''))) STORED,
         created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
-        last_reinforced_at TIMESTAMPTZ NOT NULL DEFAULT now()
+        last_reinforced_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+        source_event_ids JSONB,
+        supersedes_id UUID,
+        valid_from TIMESTAMPTZ NOT NULL DEFAULT now(),
+        valid_to TIMESTAMPTZ,
+        status TEXT NOT NULL DEFAULT 'active',
+        CONSTRAINT chk_pillar_episodic_memories_lineage_status CHECK (status IN ('active', 'superseded', 'contested', 'deleted'))
       );
       CREATE INDEX IF NOT EXISTS idx_allybot_pil_epi_fts ON allybot_memory.pillar_episodic_memories USING GIN (fts_vector);
       CREATE INDEX IF NOT EXISTS idx_allybot_pil_epi_scope ON allybot_memory.pillar_episodic_memories (scope_key, last_reinforced_at DESC);
@@ -340,7 +427,13 @@ export class AllybotMemoryService implements Service {
         confidence DOUBLE PRECISION NOT NULL DEFAULT 0.8,
         fts_vector tsvector GENERATED ALWAYS AS (to_tsvector('simple', coalesce(summary, ''))) STORED,
         created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
-        last_reinforced_at TIMESTAMPTZ NOT NULL DEFAULT now()
+        last_reinforced_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+        source_event_ids JSONB,
+        supersedes_id UUID,
+        valid_from TIMESTAMPTZ NOT NULL DEFAULT now(),
+        valid_to TIMESTAMPTZ,
+        status TEXT NOT NULL DEFAULT 'active',
+        CONSTRAINT chk_ops_episodic_memories_lineage_status CHECK (status IN ('active', 'superseded', 'contested', 'deleted'))
       );
       CREATE INDEX IF NOT EXISTS idx_allybot_ops_epi_fts ON allybot_memory.ops_episodic_memories USING GIN (fts_vector);
       CREATE INDEX IF NOT EXISTS idx_allybot_ops_epi_scope ON allybot_memory.ops_episodic_memories (scope_key, last_reinforced_at DESC);
@@ -355,7 +448,13 @@ export class AllybotMemoryService implements Service {
         confidence DOUBLE PRECISION NOT NULL DEFAULT 0.8,
         fts_vector tsvector GENERATED ALWAYS AS (to_tsvector('simple', coalesce(summary, ''))) STORED,
         created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
-        last_reinforced_at TIMESTAMPTZ NOT NULL DEFAULT now()
+        last_reinforced_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+        source_event_ids JSONB,
+        supersedes_id UUID,
+        valid_from TIMESTAMPTZ NOT NULL DEFAULT now(),
+        valid_to TIMESTAMPTZ,
+        status TEXT NOT NULL DEFAULT 'active',
+        CONSTRAINT chk_dm_episodic_memories_lineage_status CHECK (status IN ('active', 'superseded', 'contested', 'deleted'))
       );
       CREATE INDEX IF NOT EXISTS idx_allybot_dm_epi_fts ON allybot_memory.dm_episodic_memories USING GIN (fts_vector);
       CREATE INDEX IF NOT EXISTS idx_allybot_dm_epi_scope ON allybot_memory.dm_episodic_memories (scope_key, last_reinforced_at DESC);
@@ -506,6 +605,9 @@ export class AllybotMemoryService implements Service {
       CREATE INDEX IF NOT EXISTS idx_allybot_faq_candidates_status
         ON allybot_memory.faq_candidates (status, created_at DESC);
     `)
+    // P2-1: kolom lineage (fondasi Fase 2) — migrasi idempotent untuk DB
+    // yang sudah ada; CREATE TABLE di atas hanya berlaku untuk DB baru.
+    await this.sql.unsafe(buildLineageMigrationSql())
     try {
       await this.sql.unsafe(`
         CREATE EXTENSION IF NOT EXISTS pg_trgm;
@@ -565,7 +667,13 @@ export class AllybotMemoryService implements Service {
     }))
   }
 
-  async setUserSlot(senderJid: string, slotKey: string, slotValue: string, source = 'agent'): Promise<boolean> {
+  async setUserSlot(
+    senderJid: string,
+    slotKey: string,
+    slotValue: string,
+    source = 'agent',
+    sourceEventIds?: readonly string[] | null,
+  ): Promise<boolean> {
     if (!this.sql) return false
     const safeKey = slotKey.trim().toLowerCase().replace(/[^a-z0-9_:-]/g, '_').slice(0, 40)
     const safeVal = slotValue.trim().slice(0, 300)
@@ -578,13 +686,22 @@ export class AllybotMemoryService implements Service {
     }
     const senderKey = hashMemoryKey(senderJid)
     const slotCategory = classifySlotCategory(safeKey)
+    // P2-1: lineage awal (lihat saveEpisodicMemory). Slot hanya satu baris
+    // per kunci, jadi tulis baru menimpa lineage lama di tempat — rantai
+    // supersede antar-nilai slot bukan bagian P2-1 (lihat P2-4).
+    const sourceEventIdsJson = toSourceEventIdsJson(sourceEventIds)
     await this.sql`
-      INSERT INTO allybot_memory.user_memory_slots (sender_key, slot_key, slot_value, slot_category, source, updated_at)
-      VALUES (${senderKey}, ${safeKey}, ${safeVal}, ${slotCategory}, ${source}, now())
+      INSERT INTO allybot_memory.user_memory_slots (sender_key, slot_key, slot_value, slot_category, source, updated_at, source_event_ids, supersedes_id, valid_from, valid_to, status)
+      VALUES (${senderKey}, ${safeKey}, ${safeVal}, ${slotCategory}, ${source}, now(), ${sourceEventIdsJson}::jsonb, NULL, now(), NULL, 'active')
       ON CONFLICT (sender_key, slot_key) DO UPDATE SET
         slot_value = EXCLUDED.slot_value,
         slot_category = EXCLUDED.slot_category,
         source = EXCLUDED.source,
+        source_event_ids = EXCLUDED.source_event_ids,
+        supersedes_id = EXCLUDED.supersedes_id,
+        valid_from = EXCLUDED.valid_from,
+        valid_to = EXCLUDED.valid_to,
+        status = EXCLUDED.status,
         updated_at = now()
     `
     return true
@@ -741,6 +858,13 @@ export class AllybotMemoryService implements Service {
     readonly summary: string
     readonly importance?: number
     readonly confidence?: number
+    /**
+     * P2-1: ID sumber L0 (format `<group_jid>:<message_id>`, kunci unik
+     * tabel arsip). `undefined`/kosong = sumber tidak diketahui → NULL
+     * (gap, bukan karangan). Dipakai konsolidasi grup; DM + fakta agen
+     * tidak punya sumber arsip.
+     */
+    readonly sourceEventIds?: readonly string[] | null
   }): Promise<string | undefined> {
     if (!this.sql) return undefined
     if (entry.scopeType !== 'dm' && entry.scopeType !== 'group') {
@@ -753,9 +877,12 @@ export class AllybotMemoryService implements Service {
     const senderKey = entry.senderJid ? hashMemoryKey(entry.senderJid) : null
     const importance = Math.min(1, Math.max(0.1, entry.importance ?? 0.6))
     const confidence = Math.min(1, Math.max(0.1, entry.confidence ?? 0.8))
+    // P2-1: lineage awal — sumber L0 bila ada, NULL bila tidak diketahui.
+    // supersedes_id/valid_to NULL, valid_from = waktu tulis, status 'active'.
+    const sourceEventIdsJson = toSourceEventIdsJson(entry.sourceEventIds)
     const rows = await this.sql`
-      INSERT INTO ${this.sql(tbl)} (scope_type, scope_key, sender_key, summary, importance, confidence)
-      VALUES (${entry.scopeType}, ${scopeKey}, ${senderKey}, ${cleanSummary}, ${importance}, ${confidence})
+      INSERT INTO ${this.sql(tbl)} (scope_type, scope_key, sender_key, summary, importance, confidence, source_event_ids, supersedes_id, valid_from, valid_to, status)
+      VALUES (${entry.scopeType}, ${scopeKey}, ${senderKey}, ${cleanSummary}, ${importance}, ${confidence}, ${sourceEventIdsJson}::jsonb, NULL, now(), NULL, 'active')
       RETURNING id
     `
     return rows[0]?.id ? String(rows[0].id) : undefined
