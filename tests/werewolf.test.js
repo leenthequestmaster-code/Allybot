@@ -2221,8 +2221,9 @@ test('22. Mad Wolf revenge kills one of its voters; no victim when hanged with 0
   }
 
   // Branch C: Mad Wolf revenge victim is Executioner target -> Executioner turns Jester
+  // (seed 9 is chosen because the seeded revenge draw picks seat 10, the target)
   {
-    const { state: base } = startToNight1(engine, 11, { seed: 683 });
+    const { state: base } = startToNight1(engine, 11, { seed: 9 });
     let state = assignExplicitRoles(base, {
       1: 'alpha_wolf', 2: 'mad_wolf', 3: 'executioner', 4: 'seer', 5: 'guardian',
       6: 'sheriff', 7: 'mayor', 8: 'tracker', 9: 'jester', 10: 'villager', 11: 'villager',
@@ -2241,14 +2242,11 @@ test('22. Mad Wolf revenge kills one of its voters; no victim when hanged with 0
     const res = engine.processAction(state, { type: 'RESOLVE_VOTES', playerJid: state.hostJid });
     const victim = res.state.players.find((p) => p.eliminatedBy === 'mad_wolf');
     assert.ok(victim, 'Expected exactly one Mad Wolf revenge victim');
-    if (victim.jid === v10.jid) {
-      const turned = res.state.players.find((p) => p.jid === exec.jid);
-      assert.equal(turned.role, 'jester');
-      assert.equal(turned.transformedFromExecutioner, true);
-    } else {
-      // Victim was another voter — Executioner must NOT transform
-      assert.equal(res.state.players.find((p) => p.jid === exec.jid).role, 'executioner');
-    }
+    assert.equal(victim.jid, v10.jid, 'Seeded revenge draw must pick the Executioner target');
+    const turned = res.state.players.find((p) => p.jid === exec.jid);
+    assert.equal(turned.role, 'jester');
+    assert.equal(turned.transformedFromExecutioner, true);
+    assert.ok(res.state.telemetry.executionerTurnedJesterJids.includes(exec.jid));
   }
 });
 
