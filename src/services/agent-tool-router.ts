@@ -102,6 +102,16 @@ export interface AgentToolRouterContext {
   readonly isRpGroup: boolean
   readonly hasMedia: boolean
   readonly quotedHasMedia: boolean
+  /**
+   * Gambar (bukan media apa pun — VN audio/video/stiker tidak ikut)
+   * terlampir langsung / di-reply. Kehadirannya sendiri membuka
+   * `flow_studio` (lihat aturan trigger di bawah): membuka tool bukan
+   * memanggilnya, model tetap memutuskan dari teks user. Opsional
+   * supaya pemanggil lama yang hanya tahu `hasMedia` tidak berubah
+   * perilaku — pemanggil produksi mengisinya dari `media.kind`.
+   */
+  readonly hasImageMedia?: boolean
+  readonly quotedHasImageMedia?: boolean
 }
 
 export interface AgentToolRouterInput {
@@ -125,6 +135,8 @@ export const EMPTY_ROUTER_CONTEXT: AgentToolRouterContext = {
   isRpGroup: false,
   hasMedia: false,
   quotedHasMedia: false,
+  hasImageMedia: false,
+  quotedHasImageMedia: false,
 }
 
 // ---------------------------------------------------------------------------
@@ -144,6 +156,80 @@ interface TriggerRule {
 
 function scopedText(scope: TriggerScope, messageText: string, quotedText: string): string {
   return scope === 'both' ? `${messageText}\n${quotedText}` : messageText
+}
+
+// ---------------------------------------------------------------------------
+// Intent buat/edit gambar (`flow_studio`) — satu sumber kebenaran untuk
+// trigger router DAN bypass vision di plugin ai (gambar terlampir/di-reply
+// + permintaan edit harus masuk agent, bukan dijawab model vision teks
+// yang lalu mengaku tidak bisa mewarnai — insiden 2026-12-11 "warnai
+// panel ini": `warnai` dulu hanya ada di cabang bergate media dan
+// `panel` bukan kata benda visual, jadi turn tanpa flag media tidak
+// pernah membuka tool-nya).
+// Bias high-recall (tool aman): membuka tool ≠ memanggilnya. Penjaga
+// false-positive: kata benda visual saja (panel/komik/lineart/warna)
+// TIDAK memicu — harus ada verba buat/edit/warna atau frasa edit.
+// ---------------------------------------------------------------------------
+
+/** Stiker brat/smeme + pencarian gambar bukan tugas flow_studio. */
+function isFlowStudioExcludedText(s: string): boolean {
+  return (
+    /\b(stiker|sticker|brat|smeme|cari(?:kan|in)?\s+(?:gambar|foto))\b/i.test(s) &&
+    !/\b(edit(?:in|kan)?|generate|ai|video|animasi|transparan|cutout|background|warnai|warnain|mewarnai|coloring|colouring|colorize|colourise|panel|lineart|sketsa|arsir|shading|perbaiki|suasana|objek)\b/i.test(s)
+  )
+}
+
+/**
+ * Apakah teks (pesan + quote) adalah permintaan buat/edit gambar?
+ * TIDAK termasuk aturan "gambar terlampir saja membuka tool" — itu
+ * keputusan router di tabel trigger; pemanggil bypass vision memakai
+ * fungsi ini supaya pertanyaan isi gambar ("gambar apa ini?") tetap
+ * dijawab jalur vision.
+ */
+export function matchesFlowStudioIntent(
+  messageText: string,
+  quotedText = '',
+  ctx: Partial<AgentToolRouterContext> = {},
+): boolean {
+  const s = scopedText('both', messageText ?? '', quotedText ?? '')
+  const mediaPresent = Boolean(
+    ctx.hasMedia || ctx.quotedHasMedia || ctx.hasImageMedia || ctx.quotedHasImageMedia,
+  )
+  const positive =
+    // Verba buat/edit + kata benda visual (termasuk panel/komik/manga/
+    // lineart/sketsa — objek coloring yang dulu tidak dikenal).
+    /\b(buat(?:kan|in)?|bikin(?:in)?|generate|edit(?:in|kan)?|ubah|rombak|render|gabung(?:kan|in)?|tambah(?:kan|in)?|hapus|hilangkan|ganti|desain|warnai|warnain|mewarnai|arsir(?:kan|in)?|perbaiki|betulkan|rapikan|jadikan|gambarkan|gambarin|lukiskan|lukisin)\s+(?:[\w-]+\s+){0,3}(gambar|foto|ilustrasi|poster|banner|logo|artwork|wallpaper|background|video|animasi|klip|panel|komik|manga|lineart|line\s*art|sketsa|stiker|sticker)\b/i.test(s) ||
+    /\b(gambar\s+ai|video\s+ai|edit\s+(?:foto|gambar|video)|flow\s*studio|img2img|txt2img|text\s+to\s+(?:image|video))\b/i.test(s) ||
+    // Kapabilitas gambar natural tanpa kata "gambar": stiker/cutout
+    // transparan, hapus/ganti background, gambarkan/lukiskan.
+    /\b((?:stiker|sticker)(?:\s+[\w-]+){0,3}?\s+transparan|background\s+transparan|tanpa\s+background|cutout|(?:hapus|ganti)\s+background|gambarkan|gambarin|lukiskan|lukisin)\b/i.test(s) ||
+    // Coloring ID/EN sebagai verba mandiri — "warnai panel ini",
+    // "tolong mewarnai", "coloring dong", "color this panel". Kata
+    // "warna/color" sebagai kata benda saja tidak cukup ("warna
+    // favoritmu apa?", "what color is this?" tidak memicu).
+    /\b(warnai|warnain|mewarnai|diwarnai|pewarnaan|colorize|colorise|colourize|colourise|coloring|colouring)\b/i.test(s) ||
+    /\bcolou?r\s+(?:in\s+)?(?:this|it|the|my|that)\b/i.test(s) ||
+    /\b(?:beri|kasih|tambah(?:kan|in)?|isi)\s+warna\b/i.test(s) ||
+    /\b(?:jadi(?:kan|in)?|buat(?:kan|in)?|bikin(?:in)?)\s+(?:[\w-]+\s+){0,2}?(?:berwarna|full\s*colou?r)\b/i.test(s) ||
+    // Arsir/shading: butuh objek visual/demonstratif supaya komentar
+    // ("shading di gambar itu bagus", "arsiran pensilnya halus")
+    // tidak ikut memicu.
+    /\barsir(?:kan|in)?\b[^\n]*\b(panel|komik|manga|lineart|line\s*art|sketsa|gambar|foto|ilustrasi|ini|itu)\b/i.test(s) ||
+    /\b(?:tambah(?:kan|in)?|kasih|beri|buat(?:kan|in)?)\s+(?:[\w-]+\s+){0,2}?shading\b/i.test(s) ||
+    /\bshading(?:-?in|kan)?\s+(?:panel|komik|manga|lineart|line\s*art|sketsa|gambar|foto|ini|itu)\b/i.test(s) ||
+    // Frasa edit tanpa kata benda gambar: ubah/ganti warna, ganti
+    // suasana (bukan suasana hati), hapus/tambah objek, EN setara.
+    /\b(?:ubah|ganti(?:kan)?)\s+(?:[\w-]+\s+){0,2}?(?:warna|colou?r)\b/i.test(s) ||
+    /\bganti\s+suasana(?:nya)?\b(?!\s+hati\b)/i.test(s) ||
+    /\b(?:hapus|hilangkan|remove|delete|erase)\s+(?:[\w-]+\s+){0,2}?(?:objek|object|orang|person|watermark)\b/i.test(s) ||
+    /\b(?:tambah(?:kan|in)?|add)\s+(?:[\w-]+\s+){0,2}?(?:objek|object)\b/i.test(s) ||
+    /\b(?:fix|edit|change|remove|add|replace|enhance|restore|redraw)\s+(?:[\w-]+\s+){0,3}?(?:image|photo|picture|panel|comic|manga|lineart|sketch|background|colou?r|object)\b/i.test(s) ||
+    /\bmake\s+(?:it|this)\s+(?:[\w-]+\s+){0,2}?(?:colou?rful|anime|night|day|sunset|vintage|realistic|cartoon)\b/i.test(s) ||
+    // Media terlampir/di-reply + verba edit lemah apa pun.
+    (mediaPresent &&
+      /\b(edit(?:in|kan)?|ubah|bikin\s+jadi|buat\s+jadi|jadikan|rombak|tambah(?:kan|in)?|hapus|hilangkan|ganti|warnai|warnain|mewarnai|arsir(?:kan|in)?|shading|perbaiki|betulkan|rapikan|background|animasi(?:kan|in)|berwarna|full\s*colou?r|gerak(?:kan|in)|crop|potong|add|remove|change|fix|make\s+it)\b/i.test(s))
+  if (!positive) return false
+  return !isFlowStudioExcludedText(s)
 }
 
 const TRIGGER_RULES: readonly TriggerRule[] = [
@@ -208,22 +294,18 @@ const TRIGGER_RULES: readonly TriggerRule[] = [
     tool: 'flow_studio',
     scope: 'both',
     test: (m, q, ctx) => {
-      const s = scopedText('both', m, q)
-      const positive =
-        /\b(buat(?:kan|in)?|bikin(?:in)?|generate|edit(?:in)?|ubah|rombak|render|gabung(?:kan|in)?|tambah(?:kan|in)?|hapus|ganti|desain)\s+(?:[\w-]+\s+){0,3}(gambar|foto|ilustrasi|poster|banner|logo|artwork|wallpaper|background|video|animasi|klip)\b/i.test(s) ||
-        /\b(gambar\s+ai|video\s+ai|edit\s+(?:foto|gambar|video)|flow\s*studio|img2img|txt2img|text\s+to\s+(?:image|video))\b/i.test(s) ||
-        // Kapabilitas gambar natural tanpa kata "gambar": stiker/cutout
-        // transparan, hapus/ganti background, gambarkan/lukiskan.
-        /\b((?:stiker|sticker)(?:\s+[\w-]+){0,3}?\s+transparan|background\s+transparan|tanpa\s+background|cutout|(?:hapus|ganti)\s+background|gambarkan|gambarin|lukiskan|lukisin)\b/i.test(s) ||
-        ((ctx.hasMedia || ctx.quotedHasMedia) &&
-          /\b(edit(?:in)?|ubah|bikin\s+jadi|jadikan|rombak|tambah(?:kan|in)?|hapus|ganti|warnai|background|animasi(?:kan|in))\b/i.test(s))
-      if (!positive) return false
-      // BUKAN (stiker/pencarian gambar && tanpa penanda edit/AI/video/
-      // transparansi — stiker brat/smeme tetap command stiker biasa).
-      const excluded =
-        /\b(stiker|sticker|brat|smeme|cari(?:kan|in)?\s+(?:gambar|foto))\b/i.test(s) &&
-        !/\b(edit(?:in)?|generate|ai|video|animasi|transparan|cutout|background)\b/i.test(s)
-      return !excluded
+      if (matchesFlowStudioIntent(m, q, ctx)) return true
+      // Gambar terlampir/di-reply SENDIRI membuka tool walau kata
+      // kunci lemah/tidak ada ("tolong dong ini", "yang ini ya"):
+      // membuka ≠ memanggil — panduan flow_studio memerintahkan model
+      // hanya memanggil bila diminta buat/edit, dan menjawab teks
+      // untuk pertanyaan biasa. Biaya: deskripsi+panduan tool di turn
+      // bergambar yang memang sudah mahal; VN audio/video/stiker
+      // TIDAK ikut (flag gambar spesifik, bukan hasMedia umum).
+      // Penjaga: permintaan stiker brat/pencarian gambar tetap tidak
+      // membuka tool hanya karena ada gambar.
+      if (!ctx.hasImageMedia && !ctx.quotedHasImageMedia) return false
+      return !isFlowStudioExcludedText(scopedText('both', m, q))
     },
   },
   // search_knowledge_vault SUDAH di inti — triggernya TIDAK dipakai
@@ -392,7 +474,7 @@ const FAST_LANE_EXCLUSIONS: readonly { readonly reason: string; readonly pattern
   {
     reason: 'feature-or-media',
     pattern:
-      /\b(buatkan|bikinkan|buatin|bikinin|generate|editkan|editin|stiker|sticker|gambar|foto|video|lagu|musik|play|putar(?:kan)?|download|unduh|cuaca|sholat|salat|jadwalkan|ingatkan|ingetin|reminder|pengingat|afk|menu|command|fitur|tts|voice\s*note|vn|bacakan|ucapkan|suara(?:kan|mu)?|terjemahkan|translate|ringkas(?:kan)?|summarize|werewolf|ludo|uno|game|permainan|main\s+(?:game|werewolf|ludo|uno|catur))\b/i,
+      /\b(buatkan|bikinkan|buatin|bikinin|generate|editkan|editin|warnai|warnain|mewarnai|pewarnaan|coloring|colouring|colorize|colourise|arsir|shading|lineart|stiker|sticker|gambar|foto|video|lagu|musik|play|putar(?:kan)?|download|unduh|cuaca|sholat|salat|jadwalkan|ingatkan|ingetin|reminder|pengingat|afk|menu|command|fitur|tts|voice\s*note|vn|bacakan|ucapkan|suara(?:kan|mu)?|terjemahkan|translate|ringkas(?:kan)?|summarize|werewolf|ludo|uno|game|permainan|main\s+(?:game|werewolf|ludo|uno|catur))\b/i,
   },
   {
     reason: 'longform-or-analysis',

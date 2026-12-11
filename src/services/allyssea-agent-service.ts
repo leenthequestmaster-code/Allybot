@@ -2344,6 +2344,10 @@ export class AllysseaAgentService implements Service {
       isRpGroup: gatekeeper?.getGroupKind?.(input.message.remoteJid) === 'rp',
       hasMedia: Boolean(input.message.media),
       quotedHasMedia: Boolean(input.message.quotedMedia),
+      // Gambar spesifik (bukan VN/video/stiker): kehadirannya membuka
+      // flow_studio di router walau kata kunci lemah.
+      hasImageMedia: input.message.media?.kind === 'image',
+      quotedHasImageMedia: input.message.quotedMedia?.kind === 'image',
     }
     let routerEnabled = this.toolRouterEnabled
     let routerProfile = 'full'
@@ -2352,7 +2356,13 @@ export class AllysseaAgentService implements Service {
     if (routerEnabled) {
       try {
         const selection = selectToolsForTurn(
-          { messageText: input.message.text ?? input.instruction, quotedText: input.message.quotedText ?? '' },
+          {
+            // Teks pesan kosong (mis. transkrip VN) → instruction yang
+            // otoritatif; `??` saja membiarkan string kosong lolos dan
+            // router buta terhadap permintaan di transkrip.
+            messageText: input.message.text?.trim() ? input.message.text : input.instruction,
+            quotedText: input.message.quotedText ?? '',
+          },
           routerContext,
         )
         routerProfile = selection.profile

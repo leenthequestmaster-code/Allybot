@@ -20,8 +20,13 @@ import {
   type FlowStudioInput,
 } from '../src/services/flow-studio-tool.js'
 import { buildAgentToolRulesBlock } from '../src/services/allyssea-agent-service.js'
-import { selectToolsForTurn, type AgentToolRouterContext } from '../src/services/agent-tool-router.js'
-import { createAiPlugin } from '../src/framework/plugins/ai.js'
+import {
+  classifyFastLaneTurn,
+  matchesFlowStudioIntent,
+  selectToolsForTurn,
+  type AgentToolRouterContext,
+} from '../src/services/agent-tool-router.js'
+import { createAiPlugin, isImageEditRequestText } from '../src/framework/plugins/ai.js'
 import { CommandRegistry } from '../src/framework/command-registry.js'
 import { EventBus } from '../src/framework/event-bus.js'
 import { ServiceRegistry } from '../src/framework/service-registry.js'
@@ -100,6 +105,10 @@ describe('panduan terpasang', () => {
       'isolated on a transparent background, zero white outline, zero glow, zero drop shadow',
       'keep everything else exactly the same',
       'segment and extract only X',
+      'mewarnai panel komik/manga, lineart, dan sketsa hitam-putih adalah edit yang DIDUKUNG',
+      'colorize this exact black-and-white manga/comic panel',
+      'preserve the exact lineart, composition, poses, faces and panel borders',
+      'keep all speech-bubble text and dialogue exactly unchanged and legible',
       'Kuota harian terbatas',
       '±20-30 dtk',
     ]) {
@@ -116,6 +125,11 @@ describe('panduan terpasang', () => {
     assert.match(FLOW_STUDIO_SYSTEM_GUIDANCE, /kuota habis: jujur/)
     assert.match(FLOW_STUDIO_SYSTEM_GUIDANCE, /jangan sebut nama model\/tool\/arsitektur internal/)
     assert.match(FLOW_STUDIO_SYSTEM_GUIDANCE, /sebagai kecenderungan, bukan pola wajib/)
+    assert.match(FLOW_STUDIO_SYSTEM_GUIDANCE, /mewarnai panel\/lineart\/sketsa adalah edit gambar yang DIDUKUNG/)
+    assert.match(FLOW_STUDIO_SYSTEM_GUIDANCE, /JANGAN PERNAH mengaku tidak bisa mengedit\/mewarnai/)
+    assert.match(FLOW_STUDIO_SYSTEM_GUIDANCE, /gambar terlampir\/di-reply\/baru dikirim dan permintaan visual apa pun, panggil tool-nya/)
+    assert.match(FLOW_STUDIO_SYSTEM_GUIDANCE, /pertanyaan kemampuan/)
+    assert.match(FLOW_STUDIO_SYSTEM_GUIDANCE, /jangan generate tanpa diminta/)
     // Token diet: tanpa flow_studio aktif, panduan tidak terkirim.
     const withoutFlow = buildAgentToolRulesBlock(['dispatch_bot_tool', 'search_cross_group_archive'])
     assert.ok(!withoutFlow.includes(FLOW_STUDIO_SYSTEM_GUIDANCE))
@@ -234,6 +248,115 @@ describe('router: permintaan gambar natural memicu flow_studio', () => {
     assert.ok(!hits('cari gambar kucing').includes('flow_studio'))
     assert.ok(!hits('carikan foto pinterest yang aesthetic').includes('flow_studio'))
     assert.ok(!hits('halo, lagi apa?').includes('flow_studio'))
+  })
+
+  test('coloring panel/lineart/sketsa memicu TANPA flag media (insiden warnai panel)', () => {
+    // Persis laporan 2026-12-11: tag + "warnai panel ini", gambar
+    // dikirim terpisah sehingga tidak ada flag media di turn teks.
+    for (const text of [
+      'warnai panel ini',
+      'Chlona, warnai panel ini dong',
+      'tolong mewarnai panel komik ini ya',
+      'warnain lineart ini',
+      'pewarnaan sketsa ini dong',
+      'coloring panel manga ini',
+      'colour this panel please',
+      'colorize this manga panel',
+      'manga coloring dong',
+      'arsir panel ini',
+      'tambah shading ke sketsa ini',
+      'shading panel ini dong',
+      'sketsa ini jadi berwarna ya',
+      'buat panel ini full color',
+      'kasih warna dong',
+      'bisa mewarnai panel?',
+    ]) {
+      assert.ok(hits(text).includes('flow_studio'), text)
+    }
+  })
+
+  test('verba edit natural lain memicu tanpa flag media', () => {
+    for (const text of [
+      'perbaiki gambar ini dong',
+      'ubah warna rambutnya jadi biru',
+      'ganti warna bajunya',
+      'ganti suasana gambar ini jadi malam',
+      'ganti suasananya dong',
+      'hapus objek orang di belakang',
+      'tambah objek bulan di langit',
+      'edit panel ini jadi lebih gelap',
+      'fix this image please',
+      'remove the person from this photo',
+      'change the background to a beach',
+      'make it colorful',
+    ]) {
+      assert.ok(hits(text).includes('flow_studio'), text)
+    }
+  })
+
+  test('obrolan biasa soal warna/panel/komik tidak memicu', () => {
+    for (const text of [
+      'warna favoritmu apa?',
+      'panel surya di atap itu gimana cara kerjanya?',
+      'komik yang kemarin seru banget',
+      'lineart-nya rapi banget ya',
+      'shading di gambar itu bagus',
+      'arsiran pensilnya halus banget',
+      'panel ini berwarna-warni ya',
+      'ganti suasana hati dulu ah, capek',
+      'ubah gaya tulisanmu dong',
+      'perbaiki tulisan ini ya',
+      'what color is this panel?',
+      'the color of her hair is pretty',
+      'tambah orang di grup dong',
+    ]) {
+      assert.ok(!hits(text).includes('flow_studio'), text)
+    }
+  })
+
+  test('gambar terlampir/di-reply sendiri membuka flow_studio walau kata kunci lemah', () => {
+    const DM_IMAGE: AgentToolRouterContext = { ...DM, hasMedia: true, hasImageMedia: true }
+    const DM_QUOTED_IMAGE: AgentToolRouterContext = {
+      ...DM,
+      quotedHasMedia: true,
+      quotedHasImageMedia: true,
+    }
+    assert.ok(hits('tolong dong ini', DM_IMAGE).includes('flow_studio'))
+    assert.ok(hits('yang ini ya', DM_QUOTED_IMAGE).includes('flow_studio'))
+    assert.ok(hits('halo', DM_IMAGE).includes('flow_studio'))
+    // Media non-gambar (VN/video/stiker: hasMedia tanpa flag gambar)
+    // TIDAK membuka tool hanya karena ada media.
+    const DM_AUDIO: AgentToolRouterContext = { ...DM, hasMedia: true }
+    assert.ok(!hits('halo, lagi apa?', DM_AUDIO).includes('flow_studio'))
+    // Penjaga eksklusi tetap berlaku walau ada gambar.
+    assert.ok(!hits('bikin stiker brat dong', DM_IMAGE).includes('flow_studio'))
+    assert.ok(!hits('cari gambar kucing', DM_QUOTED_IMAGE).includes('flow_studio'))
+  })
+
+  test('intent edit vs pertanyaan isi gambar (bypass vision)', () => {
+    // Permintaan edit atas gambar terlampir/di-reply -> agent/flow_studio.
+    assert.equal(isImageEditRequestText('warnai panel ini'), true)
+    assert.equal(isImageEditRequestText('ganti background-nya jadi pantai'), true)
+    assert.equal(isImageEditRequestText('color this panel'), true)
+    assert.equal(isImageEditRequestText('tolong dong ini'), false)
+    // Pertanyaan isi gambar tetap jalur vision.
+    assert.equal(isImageEditRequestText('gambar apa ini?'), false)
+    assert.equal(isImageEditRequestText('ini siapa?'), false)
+    assert.equal(isImageEditRequestText(''), false)
+    // matchesFlowStudioIntent sendiri tidak memuat aturan gambar-saja:
+    // teks lemah + flag gambar bukan intent edit.
+    assert.equal(matchesFlowStudioIntent('tolong dong ini', '', { hasImageMedia: true }), false)
+    assert.equal(matchesFlowStudioIntent('warnai panel ini'), true)
+  })
+
+  test('fast lane: permintaan coloring tidak masuk lane cepat', () => {
+    const triggerHits = hits('warnai panel ini')
+    assert.equal(
+      classifyFastLaneTurn({ messageText: 'warnai panel ini' }, DM, triggerHits).fast,
+      false,
+    )
+    // Bahkan tanpa triggerHits (router mati), kata coloring mengeksklusi.
+    assert.equal(classifyFastLaneTurn({ messageText: 'warnai panel ini' }, DM, []).fast, false)
   })
 })
 

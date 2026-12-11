@@ -37,19 +37,24 @@ export const FLOW_STUDIO_ASPECT_RATIOS = ['1:1', '9:16', '3:4', '4:3', '16:9'] a
 export const FLOW_STUDIO_TOOL_DESCRIPTION =
   'Buat/edit gambar & video (4-10 dtk) di Voice & Bot Room/DM; dilarang grup OOC. ' +
   'Gambar: dari teks; edit gambar terlampir/di-reply (otomatis referensi; hasil edit bisa di-reply lagi untuk edit lanjutan); ' +
+  'mewarnai panel komik/manga, lineart, dan sketsa hitam-putih adalah edit yang DIDUKUNG (coloring/colouring, arsir/shading, ubah/ganti warna, ganti suasana, hapus/tambah objek, perbaiki gambar); ' +
   'gabung maks 4 referensi (terlampir/di-reply/baru dikirim) — sebut tugas tiap gambar (image 1 = pose saja, image 2 = wajah); ' +
   'stiker/cutout transparan (transparent=true, 1:1); poster berteks terbaca; aspectRatio native 1:1/9:16/3:4/4:3/16:9 ' +
   '(wallpaper 9:16, banner 16:9; edit kosong = ikut referensi). ' +
   'Prompt gambar WAJIB Inggris & hiper-spesifik: subjek+material/finish, konteks/tujuan, komposisi+kamera/lensa (85mm, top-down, macro), cahaya, palet hex bila ada; ' +
   "negatif semantik (deskripsikan yang diinginkan, bukan 'no X'); teks dirender dalam tanda kutip persis; " +
   "transparan: 'isolated on a transparent background, zero white outline, zero glow, zero drop shadow'; " +
-  "edit: sebut elemen yang diubah + 'keep everything else exactly the same'; cutout: 'segment and extract only X, centered with even transparent margins'. " +
+  "edit: sebut elemen yang diubah + 'keep everything else exactly the same'; cutout: 'segment and extract only X, centered with even transparent margins'; " +
+  "coloring panel/lineart/sketsa: 'colorize this exact black-and-white manga/comic panel in full vibrant anime/manga color, preserve the exact lineart, composition, poses, faces and panel borders, do not redraw or move anything, clean cel shading with soft gradients, keep all speech-bubble text and dialogue exactly unchanged and legible'. " +
   'Kuota harian terbatas; hasil ±20-30 dtk.'
 
 export const FLOW_STUDIO_SYSTEM_GUIDANCE =
   '- Buat/edit gambar atau video AI di Bot Room / DM: panggil `flow_studio` LANGSUNG untuk permintaan natural via tag/reply ' +
-  '(stiker transparan, hapus/ganti background, gabung gambar, poster berteks, wallpaper/banner) — ' +
-  'JANGAN suruh user mengetik command manual, JANGAN pakai dispatch_bot_tool untuk gambar. Isi aspectRatio/transparent sesuai maksud. ' +
+  '(stiker transparan, hapus/ganti background, gabung gambar, poster berteks, wallpaper/banner, mewarnai panel komik/manga/lineart/sketsa, arsir/shading, ubah/ganti warna, ganti suasana, hapus/tambah objek, perbaiki gambar) — ' +
+  'mewarnai panel/lineart/sketsa adalah edit gambar yang DIDUKUNG: bila ada gambar terlampir/di-reply/baru dikirim dan permintaan visual apa pun, panggil tool-nya; ' +
+  'JANGAN PERNAH mengaku tidak bisa mengedit/mewarnai gambar atau panel komik secara langsung. ' +
+  'Tool ini bisa saja terbuka hanya karena ada gambar terlampir: panggil hanya bila user meminta buat/edit; pertanyaan/obrolan biasa jawab teks, dan pertanyaan kemampuan ("bisa mewarnai?") jawab bisa + tawarkan, jangan generate tanpa diminta. ' +
+  'JANGAN suruh user mengetik command manual, JANGAN pakai dispatch_bot_tool untuk gambar. Isi aspectRatio/transparent sesuai maksud (coloring/edit: aspectRatio kosong = ikut referensi). ' +
   'Grup lain: arahkan ke Voice & Bot Room/DM. Gagal/kuota habis: jujur + alternatif (ubah instruksi/coba lagi besok), jangan klaim berhasil. ' +
   'Ke user bicara sebagai dirimu yang menggambar/mengedit; jangan sebut nama model/tool/arsitektur internal. ' +
   'Setelah gambar terkirim boleh tawarkan edit lanjutan singkat (reply gambarnya) sebagai kecenderungan, bukan pola wajib.'
