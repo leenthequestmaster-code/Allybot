@@ -30,18 +30,24 @@
  *    lokal dipanggil; URL tidak di-set / kill-switch mati → jalur lama;
  *    transkrip Colab mencurigakan → Groq (seperti R2); normalisasi
  *    diterapkan pada hasil Colab.
+ * 9. Groq primary (keputusan Vallen 2026-12-11): key ada → Groq dicoba
+ *    dulu (mendahului Colab/lokal); error/429/timeout → fallback lokal
+ *    base-id tanpa percobaan Groq kedua; STT_GROQ_PRIMARY=0 → rantai
+ *    lama (tes lama di file ini berjalan dengan primary dimatikan via
+ *    beforeEach, kecuali tes primary yang mengaktifkannya eksplisit).
  */
 import assert from 'node:assert/strict'
 import { existsSync, mkdtempSync, rmSync, utimesSync, writeFileSync, readdirSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { EventEmitter } from 'node:events'
-import { describe, test, vi, beforeEach } from 'vitest'
+import { describe, test, vi, beforeEach, afterAll } from 'vitest'
 import {
   checkSttPreconditions,
   colabSttUrl,
   isColabSttEnabled,
   isGroqSttFallbackEnabled,
+  isGroqSttPrimaryEnabled,
   isSttSlotHeld,
   isSuspiciousTranscript,
   meanTokenProbabilityFromWhisperJson,
@@ -88,9 +94,19 @@ function makeFakeChild(): FakeChild {
   return child
 }
 
+const savedGroqPrimaryEnv = process.env.STT_GROQ_PRIMARY
+
 beforeEach(() => {
   spawnMock.mockReset()
+  // Tes lama menguji rantai fallback/Colab: primary dimatikan secara
+  // default di file ini; tes primary mengaktifkannya per pemanggilan.
+  process.env.STT_GROQ_PRIMARY = '0'
   assert.equal(isSttSlotHeld(), false, 'STT slot must be free between tests')
+})
+
+afterAll(() => {
+  if (savedGroqPrimaryEnv === undefined) delete process.env.STT_GROQ_PRIMARY
+  else process.env.STT_GROQ_PRIMARY = savedGroqPrimaryEnv
 })
 
 describe('checkSttPreconditions (cap durasi + gate G1, pra-transkrip)', () => {
@@ -181,6 +197,7 @@ describe('transcribeAudioBuffer (mock spawn)', () => {
     assert.equal(spawnMock.mock.calls.length, 2)
     const whisperArgs = spawnMock.mock.calls[1][1] as string[]
     assert.deepEqual(whisperArgs.slice(0, 5), ['-m', STT_WHISPER_MODEL_PATH, '-t', '2', '-f'])
+    assert.equal(STT_WHISPER_MODEL_PATH, '/opt/tools/whisper.cpp/models/ggml-base-id-q8_0.bin')
     assert.ok(whisperArgs.includes('--no-timestamps'))
     assert.ok(whisperArgs.includes('id'))
     assert.notEqual(inPath, '')
@@ -485,7 +502,7 @@ describe('Groq fallback (transcribeAudioBuffer, fetch di-injeksi — tanpa Groq 
       (err: unknown) => err instanceof Error && /whisper-cli exited with code 1/.test(err.message),
     )
     assert.equal(calls.length, 1)
-    assert.equal(STT_GROQ_TIMEOUT_MS, 60_000)
+    assert.equal(STT_GROQ_TIMEOUT_MS, 15_000)
   })
 
   test('ffmpeg gagal → TIDAK fallback (hanya kegagalan whisper yang memicu Groq)', async () => {
@@ -618,12 +635,14 @@ describe('R2: transkrip mencurigakan → fallback Groq, normalisasi kelona → C
     )
   })
 
-  test('normalizeChlonaName: kelona/clona/kolona → Chlona; batas kata dijaga', () => {
+  test('normalizeChlonaName: kelona/clona/kolona/chelona/celona → Chlona; batas kata dijaga', () => {
     assert.equal(normalizeChlonaName('halo kelona, apa kabar'), 'halo Chlona, apa kabar')
     assert.equal(normalizeChlonaName('KELONA dan Clona dan kolona'), 'Chlona dan Chlona dan Chlona')
+    assert.equal(normalizeChlonaName('halo chelona dan celona'), 'halo Chlona dan Chlona')
     assert.equal(normalizeChlonaName('kelona'), 'Chlona')
     assert.equal(normalizeChlonaName('kelonanya tetap'), 'kelonanya tetap')
     assert.equal(normalizeChlonaName('bukan kelonaan'), 'bukan kelonaan')
+    assert.equal(normalizeChlonaName('chelonanya dan celonanya tetap'), 'chelonanya dan celonanya tetap')
     assert.equal(normalizeChlonaName('halo dunia'), 'halo dunia')
   })
 
@@ -1111,6 +1130,314 @@ describe('Colab STT primary (transcribeAudioBuffer, fetch di-injeksi — tanpa C
     assert.equal(transcript, '')
     assert.equal(calls.length, 1)
     assert.equal(spawnMock.mock.calls.length, 0)
+  })
+})
+
+describe('Groq primary (transcribeAudioBuffer, fetch di-injeksi — tanpa Groq live)', () => {
+  const COLAB_URL = 'https://abc123.ngrok-free.app'
+
+  interface CapturedCall {
+    url: string
+    init: RequestInit
+  }
+
+  function okResponse(text: string): Response {
+    return { ok: true, status: 200, json: async () => ({ text }) } as Response
+  }
+
+  function errorResponse(status: number): Response {
+    return { ok: false, status, json: async () => ({ error: { message: 'boom' } }) } as Response
+  }
+
+  function makeFetchMock(
+    calls: CapturedCall[],
+    behavior: (call: CapturedCall) => Promise<Response>,
+    events?: string[],
+  ): typeof fetch {
+    return (async (url: unknown, init?: RequestInit) => {
+      const call: CapturedCall = { url: String(url), init: init ?? {} }
+      calls.push(call)
+      events?.push(`fetch:${call.url === STT_GROQ_API_URL ? 'groq' : 'colab'}`)
+      return behavior(call)
+    }) as typeof fetch
+  }
+
+  function spawnLocalOk(stdoutText: string, events?: string[]): void {
+    spawnMock.mockImplementation((command: string) => {
+      const child = makeFakeChild()
+      events?.push(`spawn:${command}`)
+      if (command === 'ffmpeg') {
+        setTimeout(() => child.emit('close', 0), 0)
+      } else {
+        setTimeout(() => {
+          child.stdout.emit('data', Buffer.from(stdoutText))
+          child.emit('close', 0)
+        }, 0)
+      }
+      return child as never
+    })
+  }
+
+  function spawnLocalFail(events?: string[]): void {
+    spawnMock.mockImplementation((command: string) => {
+      const child = makeFakeChild()
+      events?.push(`spawn:${command}`)
+      if (command === 'ffmpeg') {
+        setTimeout(() => child.emit('close', 0), 0)
+      } else {
+        setTimeout(() => {
+          child.stderr.emit('data', Buffer.from('whisper: boom'))
+          child.emit('close', 1)
+        }, 0)
+      }
+      return child as never
+    })
+  }
+
+  test('isGroqSttPrimaryEnabled: unset/1/true → true; 0/false/off/no → false', () => {
+    assert.equal(isGroqSttPrimaryEnabled({}), true)
+    assert.equal(isGroqSttPrimaryEnabled({ STT_GROQ_PRIMARY: '1' }), true)
+    assert.equal(isGroqSttPrimaryEnabled({ STT_GROQ_PRIMARY: 'true' }), true)
+    assert.equal(isGroqSttPrimaryEnabled({ STT_GROQ_PRIMARY: '0' }), false)
+    assert.equal(isGroqSttPrimaryEnabled({ STT_GROQ_PRIMARY: 'false' }), false)
+    assert.equal(isGroqSttPrimaryEnabled({ STT_GROQ_PRIMARY: ' OFF ' }), false)
+    assert.equal(isGroqSttPrimaryEnabled({ STT_GROQ_PRIMARY: 'no' }), false)
+  })
+
+  test('key ada → Groq dicoba dulu, lokal TIDAK dipanggil, celona ternormalisasi', async () => {
+    const calls: CapturedCall[] = []
+    const fetchFn = makeFetchMock(calls, async () => okResponse(' halo celona dari groq \n'))
+    const transcript = await transcribeAudioBuffer(Buffer.from('fake-opus-bytes'), {
+      groqApiKey: 'test-key',
+      groqPrimaryEnabled: true,
+      fetchFn,
+    })
+    assert.equal(transcript, 'halo Chlona dari groq')
+    assert.equal(spawnMock.mock.calls.length, 0)
+    assert.equal(calls.length, 1)
+    assert.equal(calls[0].url, STT_GROQ_API_URL)
+    const body = calls[0].init.body as FormData
+    assert.equal(body.get('model'), 'whisper-large-v3-turbo')
+    assert.equal(body.get('language'), 'id')
+  })
+
+  test('env STT_GROQ_PRIMARY unset (default) + key → Groq primary jalan', async () => {
+    delete process.env.STT_GROQ_PRIMARY
+    const calls: CapturedCall[] = []
+    const fetchFn = makeFetchMock(calls, async () => okResponse('hasil primary default'))
+    const transcript = await transcribeAudioBuffer(Buffer.from('fake-opus-bytes'), {
+      groqApiKey: 'test-key',
+      fetchFn,
+    })
+    assert.equal(transcript, 'hasil primary default')
+    assert.equal(calls.length, 1)
+    assert.equal(spawnMock.mock.calls.length, 0)
+  })
+
+  test('Groq hening (teks kosong) → kosong dikembalikan, lokal TIDAK dipanggil', async () => {
+    const calls: CapturedCall[] = []
+    const fetchFn = makeFetchMock(calls, async () => okResponse('   '))
+    const transcript = await transcribeAudioBuffer(Buffer.from('fake-opus-bytes'), {
+      durationSeconds: 30,
+      groqApiKey: 'test-key',
+      groqPrimaryEnabled: true,
+      fetchFn,
+    })
+    assert.equal(transcript, '')
+    assert.equal(calls.length, 1)
+    assert.equal(spawnMock.mock.calls.length, 0)
+  })
+
+  test('Groq 429 kuota → fallback lokal base-id, fetch tepat sekali, urutan Groq→lokal', async () => {
+    const events: string[] = []
+    spawnLocalOk('halo chelona dari lokal base id', events)
+    const calls: CapturedCall[] = []
+    const fetchFn = makeFetchMock(calls, async () => errorResponse(429), events)
+    const transcript = await transcribeAudioBuffer(Buffer.from('fake-opus-bytes'), {
+      groqApiKey: 'test-key',
+      groqPrimaryEnabled: true,
+      fetchFn,
+    })
+    assert.equal(transcript, 'halo Chlona dari lokal base id')
+    assert.equal(calls.length, 1)
+    assert.deepEqual(events, ['fetch:groq', 'spawn:ffmpeg', 'spawn:whisper-cli'])
+    const whisperArgs = spawnMock.mock.calls[1][1] as string[]
+    assert.equal(whisperArgs[1], '/opt/tools/whisper.cpp/models/ggml-base-id-q8_0.bin')
+  })
+
+  test('Groq timeout → fallback lokal, fetch tepat sekali', async () => {
+    spawnLocalOk('hasil lokal setelah groq timeout')
+    const calls: CapturedCall[] = []
+    const fetchFn = makeFetchMock(calls, async (call) => {
+      return new Promise<Response>((_resolve, reject) => {
+        call.init.signal?.addEventListener('abort', () => {
+          reject(new DOMException('The operation was aborted', 'AbortError'))
+        })
+      })
+    })
+    const transcript = await transcribeAudioBuffer(Buffer.from('fake-opus-bytes'), {
+      groqApiKey: 'test-key',
+      groqPrimaryEnabled: true,
+      groqTimeoutMs: 50,
+      fetchFn,
+    })
+    assert.equal(transcript, 'hasil lokal setelah groq timeout')
+    assert.equal(calls.length, 1)
+    assert.equal(STT_GROQ_TIMEOUT_MS, 15_000)
+  })
+
+  test('Groq gagal + transkrip lokal mencurigakan → Groq TIDAK dicoba kedua kali', async () => {
+    spawnLocalOk('satu dua')
+    const calls: CapturedCall[] = []
+    const fetchFn = makeFetchMock(calls, async () => errorResponse(500))
+    const transcript = await transcribeAudioBuffer(Buffer.from('fake-opus-bytes'), {
+      durationSeconds: 30,
+      groqApiKey: 'test-key',
+      groqPrimaryEnabled: true,
+      fetchFn,
+    })
+    assert.equal(transcript, 'satu dua')
+    assert.equal(calls.length, 1)
+  })
+
+  test('Groq gagal + lokal gagal → kegagalan lokal final, fetch tepat sekali', async () => {
+    spawnLocalFail()
+    const calls: CapturedCall[] = []
+    const fetchFn = makeFetchMock(calls, async () => errorResponse(429))
+    await assert.rejects(
+      transcribeAudioBuffer(Buffer.from('fake-opus-bytes'), {
+        groqApiKey: 'test-key',
+        groqPrimaryEnabled: true,
+        fetchFn,
+      }),
+      (err: unknown) => err instanceof Error && /whisper-cli exited with code 1/.test(err.message),
+    )
+    assert.equal(calls.length, 1)
+  })
+
+  test('key tidak ada → primary dilewati, jalur lokal dipakai, fetch 0×', async () => {
+    const saved = process.env.GROQ_API_KEY
+    try {
+      delete process.env.GROQ_API_KEY
+      spawnLocalOk('halo dunia dari lokal')
+      const calls: CapturedCall[] = []
+      const fetchFn = makeFetchMock(calls, async () => okResponse('tidak boleh dipakai'))
+      const transcript = await transcribeAudioBuffer(Buffer.from('fake-opus-bytes'), {
+        groqPrimaryEnabled: true,
+        fetchFn,
+      })
+      assert.equal(transcript, 'halo dunia dari lokal')
+      assert.equal(calls.length, 0)
+      assert.equal(spawnMock.mock.calls.length, 2)
+    } finally {
+      if (saved === undefined) delete process.env.GROQ_API_KEY
+      else process.env.GROQ_API_KEY = saved
+    }
+  })
+
+  test('STT_GROQ_PRIMARY mati (opsi false) → lokal dulu; lokal gagal → Groq fallback lama', async () => {
+    spawnLocalFail()
+    const calls: CapturedCall[] = []
+    const fetchFn = makeFetchMock(calls, async () => okResponse('groq fallback lama'))
+    const transcript = await transcribeAudioBuffer(Buffer.from('fake-opus-bytes'), {
+      groqApiKey: 'test-key',
+      groqPrimaryEnabled: false,
+      fetchFn,
+    })
+    assert.equal(transcript, 'groq fallback lama')
+    assert.equal(spawnMock.mock.calls.length, 2)
+    assert.equal(calls.length, 1)
+  })
+
+  test('kill-switch master mati → Groq primary TIDAK dipanggil, lokal dipakai', async () => {
+    spawnLocalOk('halo dunia dari lokal')
+    const calls: CapturedCall[] = []
+    const fetchFn = makeFetchMock(calls, async () => okResponse('tidak boleh dipakai'))
+    const transcript = await transcribeAudioBuffer(Buffer.from('fake-opus-bytes'), {
+      groqApiKey: 'test-key',
+      groqPrimaryEnabled: true,
+      groqFallbackEnabled: false,
+      fetchFn,
+    })
+    assert.equal(transcript, 'halo dunia dari lokal')
+    assert.equal(calls.length, 0)
+  })
+
+  test('Groq primary mendahului Colab; Groq gagal → lokal, Colab tidak dicoba', async () => {
+    const calls: CapturedCall[] = []
+    const fetchFn = makeFetchMock(calls, async (call) =>
+      call.url === STT_GROQ_API_URL ? okResponse('groq menang') : okResponse('colab tidak boleh'),
+    )
+    const transcript = await transcribeAudioBuffer(Buffer.from('fake-opus-bytes'), {
+      colabUrl: COLAB_URL,
+      groqApiKey: 'test-key',
+      groqPrimaryEnabled: true,
+      fetchFn,
+    })
+    assert.equal(transcript, 'groq menang')
+    assert.deepEqual(calls.map((c) => c.url), [STT_GROQ_API_URL])
+
+    spawnMock.mockReset()
+    spawnLocalOk('lokal sesudah groq gagal')
+    const calls2: CapturedCall[] = []
+    const fetchFn2 = makeFetchMock(calls2, async (call) =>
+      call.url === STT_GROQ_API_URL ? errorResponse(429) : okResponse('colab tidak boleh'),
+    )
+    const transcript2 = await transcribeAudioBuffer(Buffer.from('fake-opus-bytes'), {
+      colabUrl: COLAB_URL,
+      groqApiKey: 'test-key',
+      groqPrimaryEnabled: true,
+      fetchFn: fetchFn2,
+    })
+    assert.equal(transcript2, 'lokal sesudah groq gagal')
+    assert.deepEqual(calls2.map((c) => c.url), [STT_GROQ_API_URL])
+  })
+
+  test('observabilitas primary: sukses satu baris groq reason=primary; gagal groq+lokal', async () => {
+    const infos: string[] = []
+    const warns: string[] = []
+    const infoSpy = vi.spyOn(console, 'info').mockImplementation((...args: unknown[]) => {
+      infos.push(args.map((a) => String(a)).join(' '))
+    })
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation((...args: unknown[]) => {
+      warns.push(args.map((a) => String(a)).join(' '))
+    })
+    try {
+      const calls: CapturedCall[] = []
+      const fetchFn = makeFetchMock(calls, async () => okResponse('transkrip primary rahasia'))
+      await transcribeAudioBuffer(Buffer.from('fake-opus-bytes'), {
+        durationSeconds: 5,
+        groqApiKey: 'test-key',
+        groqPrimaryEnabled: true,
+        fetchFn,
+      })
+      let lines = [...infos, ...warns].filter((l) => l.includes('[stt] attempt'))
+      assert.equal(lines.length, 1)
+      assert.match(lines[0], /engine=groq outcome=success/)
+      assert.match(lines[0], /reason=primary/)
+      assert.equal(lines[0].includes('transkrip primary rahasia'), false)
+
+      infos.length = 0
+      warns.length = 0
+      spawnLocalOk('hasil lokal')
+      const calls2: CapturedCall[] = []
+      const fetchFn2 = makeFetchMock(calls2, async () => errorResponse(429))
+      await transcribeAudioBuffer(Buffer.from('fake-opus-bytes'), {
+        durationSeconds: 5,
+        groqApiKey: 'test-key',
+        groqPrimaryEnabled: true,
+        fetchFn: fetchFn2,
+      })
+      lines = [...infos, ...warns].filter((l) => l.includes('[stt] attempt'))
+      assert.equal(lines.length, 2)
+      assert.match(lines.find((l) => l.includes('engine=groq')) ?? '', /outcome=failed/)
+      assert.match(lines.find((l) => l.includes('engine=groq')) ?? '', /reason=primary/)
+      assert.match(lines.find((l) => l.includes('engine=groq')) ?? '', /HTTP 429/)
+      assert.match(lines.find((l) => l.includes('engine=local')) ?? '', /outcome=success/)
+    } finally {
+      infoSpy.mockRestore()
+      warnSpy.mockRestore()
+    }
   })
 })
 
