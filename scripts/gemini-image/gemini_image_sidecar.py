@@ -62,6 +62,11 @@ SIGNED_OUT_TEXT_RE = re.compile(
     r"signed[-\s]?out|sign[-\s]?in|unauthenticated", re.IGNORECASE
 )
 
+# Budget init sesi jauh lebih pendek dari timeout generation: cookies yang
+# tidak diterima membuat client.init() hang (temuan retest 2026-12-11),
+# dan fallback ke Flow tidak boleh menunggu timeout request penuh.
+INIT_TIMEOUT_SECONDS = 30.0
+
 ERROR_KINDS = ("auth", "limit", "timeout", "refusal", "dependency", "unknown")
 
 
@@ -298,6 +303,55 @@ def looks_like_sign_in_page(client) -> bool:
     return False
 
 
+def init_timeout_budget(remaining_seconds: float) -> float:
+    """Budget init sesi: maks INIT_TIMEOUT_SECONDS, terikat sisa timeout total.
+
+    Sisa waktu sesudah init tetap milik generation, jadi sesi yang tidak
+    diterima gagal cepat ke fallback, bukan memakan seluruh timeout request.
+    """
+    return max(1.0, min(INIT_TIMEOUT_SECONDS, remaining_seconds))
+
+
+async def prepare_client(client, budget_seconds: float):
+    """Init sesi + cek signed-out + pilih model dalam satu budget pendek.
+
+    Mengembalikan (model, None) bila sesi siap, atau (None, fail_dict).
+    Timeout init dipetakan ke auth: cookies yang tidak diterima membuat
+    init() hang, bukan error cepat, dan sesi seperti itu memang tidak bisa
+    dipakai generation. Pesan bersih, snippet/cookies tidak diteruskan.
+    """
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + budget_seconds
+
+    def left() -> float:
+        return max(0.01, deadline - loop.time())
+
+    try:
+        await asyncio.wait_for(
+            client.init(timeout=left(), auto_refresh=True), timeout=left()
+        )
+    except (asyncio.TimeoutError, TimeoutError):
+        return None, fail(
+            "auth", "Gemini session could not be authenticated in time."
+        )
+    except Exception as exc:
+        classified = classify_exception(exc)
+        if classified["errorKind"] == "timeout":
+            return None, fail(
+                "auth", "Gemini session could not be authenticated in time."
+            )
+        return None, classified
+    if looks_like_sign_in_page(client):
+        return None, fail("auth", "Gemini session is signed out.")
+    try:
+        model = await asyncio.wait_for(select_model(client), timeout=left())
+    except (asyncio.TimeoutError, TimeoutError):
+        return None, fail(
+            "auth", "Gemini session could not be authenticated in time."
+        )
+    return model, None
+
+
 def install_cookies(client, cookies: dict) -> None:
     try:
         from curl_cffi import Cookies
@@ -422,13 +476,13 @@ async def run(request: dict) -> dict:
         with SurfacePatch(aspect_option):
             client = GeminiClient(psid, psidts)
             install_cookies(client, cookies)
-            await asyncio.wait_for(
-                client.init(timeout=min(90.0, remaining()), auto_refresh=True),
-                timeout=remaining(),
+            # Init dibatasi budget pendek; sisa timeout total tetap untuk
+            # generation di bawah, tidak ikut terpotong budget init.
+            model, init_error = await prepare_client(
+                client, init_timeout_budget(remaining())
             )
-            if looks_like_sign_in_page(client):
-                return fail("auth", "Gemini session is signed out.")
-            model = await select_model(client)
+            if init_error is not None:
+                return init_error
             generate_kwargs = {"model": model}
             if references:
                 generate_kwargs["files"] = references

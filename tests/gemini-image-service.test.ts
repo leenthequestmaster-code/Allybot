@@ -340,3 +340,54 @@ test('sidecar: snippet signed-out diklasifikasikan auth, bukan refusal', () => {
     'auth',
   ])
 })
+
+test('sidecar: init hang gagal cepat sebagai auth, budget init terikat timeout total', () => {
+  const sidecarPath = fileURLToPath(
+    new URL('../scripts/gemini-image/gemini_image_sidecar.py', import.meta.url),
+  )
+  const script = [
+    'import asyncio, importlib.util, json, sys, time',
+    'spec = importlib.util.spec_from_file_location("sidecar", sys.argv[1])',
+    'mod = importlib.util.module_from_spec(spec)',
+    'spec.loader.exec_module(mod)',
+    'class HangClient:',
+    '    async def init(self, timeout=None, auto_refresh=None):',
+    '        await asyncio.sleep(10)',
+    'class SignedOutClient:',
+    '    async def init(self, timeout=None, auto_refresh=None):',
+    '        raise Exception("UNAUTHENTICATED signed out")',
+    'class SignInPageClient:',
+    '    build_label = "identityfrontend"',
+    '    async def init(self, timeout=None, auto_refresh=None):',
+    '        return None',
+    'class OkClient:',
+    '    async def init(self, timeout=None, auto_refresh=None):',
+    '        return None',
+    '    def list_models(self):',
+    '        return [type("M", (), {"name": "gemini-4-hydrogen"})()]',
+    'async def main():',
+    '    out = {}',
+    '    out["budget"] = [mod.init_timeout_budget(150), mod.init_timeout_budget(10), mod.init_timeout_budget(0)]',
+    '    start = time.monotonic()',
+    '    model, err = await mod.prepare_client(HangClient(), 0.2)',
+    '    out["hang"] = [model, err["errorKind"], time.monotonic() - start < 2]',
+    '    model, err = await mod.prepare_client(SignedOutClient(), 5)',
+    '    out["signedOut"] = [model, err["errorKind"]]',
+    '    model, err = await mod.prepare_client(SignInPageClient(), 5)',
+    '    out["signInPage"] = [model, err["errorKind"]]',
+    '    model, err = await mod.prepare_client(OkClient(), 5)',
+    '    out["ok"] = [mod._model_name(model), err]',
+    '    print(json.dumps(out))',
+    'asyncio.run(main())',
+  ].join('\n')
+  const out = execFileSync('python3', ['-c', script, sidecarPath], {
+    encoding: 'utf8',
+  })
+  assert.deepEqual(JSON.parse(out), {
+    budget: [30, 10, 1],
+    hang: [null, 'auth', true],
+    signedOut: [null, 'auth'],
+    signInPage: [null, 'auth'],
+    ok: ['gemini-4-hydrogen', null],
+  })
+})
