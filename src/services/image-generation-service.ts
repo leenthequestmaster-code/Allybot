@@ -1,10 +1,27 @@
 /**
- * Image generation service — dipindah murni dari src/ai-handler.ts (F1, SRP).
+ * Image generation service — dipindah murni dari src/ai-handler.ts (F1, SRP),
+ * lalu urutan engine diubah 2026-12-11 (keputusan Vallen): jalur web
+ * gemini.google.com/image (Nano Banana 3) jadi primary, otomasi Playwright
+ * Google Flow turun jadi fallback, gateway /images/generations terakhir.
  *
- * Berisi generateImageWithAi + cleanImagePrompt + type terkait, tanpa perubahan
- * perilaku. ai-handler.ts kini hanya chat + vision.
+ * Observabilitas: satu baris log per attempt
+ *   [image] attempt engine=gemini-image|flow|gateway outcome=success|failure|skipped
+ *           reason=primary|fallback|disabled|no-cookies|cap latencyMs=...
+ * Prompt, JID, dan cookies tidak pernah masuk log; userKey hanya di-hash
+ * untuk cap harian.
  */
-import { generateFlowImage } from './flow-image-service.js'
+import crypto from 'node:crypto'
+import fs from 'node:fs'
+import { generateFlowImage, type FlowImageResult } from './flow-image-service.js'
+import {
+  GeminiImageError,
+  generateGeminiImage,
+  isGeminiImagePrimaryEnabled,
+  resolveGeminiImageCookiesPath,
+  type GeminiImageAspectRatio,
+  type GeminiImageResult,
+  type GeminiImageRunner,
+} from './gemini-image-service.js'
 import { AI_BASE_URL, AiHandlerError } from '../ai-handler.js'
 
 export interface GenerateImageOptions {
@@ -15,13 +32,123 @@ export interface GenerateImageOptions {
   readonly imageBuffer?: Buffer
   readonly imageBuffers?: readonly Buffer[]
   readonly negativePrompt?: string
+  readonly flowEnabled?: boolean
+  readonly flowCookiesPath?: string
+  /** Aspect ratio native jalur gemini-image (belum ada pemanggil yang memberi). */
+  readonly aspectRatio?: GeminiImageAspectRatio
+  /** Transparansi alpha jalur gemini-image (belum ada pemanggil yang memberi). */
+  readonly transparent?: boolean
+  /** Identitas pemanggil untuk cap harian; hanya di-hash, tidak di-log. */
+  readonly userKey?: string
+  readonly geminiImageEnabled?: boolean
+  readonly geminiCookiesPath?: string
+  /** Injectable untuk tes hermetik. */
+  readonly geminiImageFn?: (options: Parameters<typeof generateGeminiImage>[0]) => Promise<GeminiImageResult>
+  readonly geminiRunner?: GeminiImageRunner
+  readonly flowImageFn?: (options: Parameters<typeof generateFlowImage>[0]) => Promise<FlowImageResult>
+  readonly env?: NodeJS.ProcessEnv
+  readonly now?: () => Date
 }
 
 export interface GeneratedImageResult {
   readonly buffer: Buffer
   readonly mimeType: string
-  readonly source: 'flow-nano-banana' | '9router-gemini'
+  readonly source: 'gemini-image-nano-banana-3' | 'flow-nano-banana' | '9router-gemini'
   readonly images?: readonly { readonly buffer: Buffer; readonly mimeType: string }[]
+}
+
+// --- Cap harian khusus jalur gemini-image ------------------------------------
+// Kredit akun 600/hari total, ±24 kredit/gambar (retest 2026-12-11), jadi
+// ±25 gambar/hari untuk SEMUA user. Cap per user default 10/hari dan cap
+// global default 20/hari menjaga sisa kredit akun. Nilai env 0 berarti
+// TANPA cap (keputusan eksplisit operator); nilai tidak valid/negatif
+// kembali ke default. Cap mana pun tercapai -> lewati ke Flow, bukan
+// error user.
+export const GEMINI_IMAGE_DEFAULT_DAILY_CAP_PER_USER = 10
+export const GEMINI_IMAGE_DEFAULT_DAILY_CAP_GLOBAL = 20
+
+const geminiImageDailyUsage = new Map<string, number>()
+const geminiImageGlobalDailyUsage = new Map<string, number>()
+
+function resolveDailyCap(raw: string | undefined, fallback: number): number {
+  const trimmed = raw?.trim()
+  if (!trimmed) return fallback
+  const parsed = Number(trimmed)
+  if (!Number.isFinite(parsed) || parsed < 0) return fallback
+  return Math.floor(parsed)
+}
+
+export function resolveGeminiImageDailyCap(env: NodeJS.ProcessEnv = process.env): number {
+  return resolveDailyCap(env.GEMINI_IMAGE_DAILY_CAP_PER_USER, GEMINI_IMAGE_DEFAULT_DAILY_CAP_PER_USER)
+}
+
+export function resolveGeminiImageDailyCapGlobal(env: NodeJS.ProcessEnv = process.env): number {
+  return resolveDailyCap(env.GEMINI_IMAGE_DAILY_CAP_GLOBAL, GEMINI_IMAGE_DEFAULT_DAILY_CAP_GLOBAL)
+}
+
+function jakartaDateKey(now: Date): string {
+  // en-CA menghasilkan YYYY-MM-DD.
+  return new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'Asia/Jakarta',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+  }).format(now)
+}
+
+function geminiImageCapKey(userKey: string | undefined, now: Date): string {
+  const bucket = userKey?.trim() ? userKey.trim() : 'anonymous'
+  const hash = crypto.createHash('sha256').update(bucket).digest('hex')
+  return `${hash}:${jakartaDateKey(now)}`
+}
+
+/** Untuk tes: kosongkan penghitung cap harian. */
+export function resetGeminiImageDailyCapForTests(): void {
+  geminiImageDailyUsage.clear()
+  geminiImageGlobalDailyUsage.clear()
+}
+
+/** Untuk tes/observabilitas: pemakaian hari ini (Asia/Jakarta) untuk userKey. */
+export function peekGeminiImageDailyUsage(userKey?: string, now: Date = new Date()): number {
+  return geminiImageDailyUsage.get(geminiImageCapKey(userKey, now)) ?? 0
+}
+
+/** Untuk tes/observabilitas: pemakaian global hari ini (Asia/Jakarta). */
+export function peekGeminiImageGlobalDailyUsage(now: Date = new Date()): number {
+  return geminiImageGlobalDailyUsage.get(jakartaDateKey(now)) ?? 0
+}
+
+function recordGeminiImageAttempt(userKey: string | undefined, now: Date): void {
+  const key = geminiImageCapKey(userKey, now)
+  const today = jakartaDateKey(now)
+  // Prune bucket hari lama supaya map tidak tumbuh tanpa batas.
+  for (const existing of geminiImageDailyUsage.keys()) {
+    if (!existing.endsWith(`:${today}`)) geminiImageDailyUsage.delete(existing)
+  }
+  for (const existing of geminiImageGlobalDailyUsage.keys()) {
+    if (existing !== today) geminiImageGlobalDailyUsage.delete(existing)
+  }
+  geminiImageDailyUsage.set(key, (geminiImageDailyUsage.get(key) ?? 0) + 1)
+  geminiImageGlobalDailyUsage.set(today, (geminiImageGlobalDailyUsage.get(today) ?? 0) + 1)
+}
+
+type ImageEngine = 'gemini-image' | 'flow' | 'gateway'
+type ImageAttemptOutcome = 'success' | 'failure' | 'skipped'
+type ImageAttemptReason = 'primary' | 'fallback' | 'disabled' | 'no-cookies' | 'cap'
+
+function logImageAttempt(
+  engine: ImageEngine,
+  outcome: ImageAttemptOutcome,
+  reason: ImageAttemptReason,
+  startedAt: number,
+  kind?: string,
+): void {
+  const latencyMs = Math.max(0, Date.now() - startedAt)
+  const line =
+    `[image] attempt engine=${engine} outcome=${outcome} reason=${reason} latencyMs=${latencyMs}` +
+    (kind ? ` kind=${kind}` : '')
+  if (outcome === 'failure') console.warn(line)
+  else console.info(line)
 }
 
 export function cleanImagePrompt(raw: string): string {
@@ -55,19 +182,72 @@ export function cleanImagePrompt(raw: string): string {
 
 export async function generateImageWithAi(
   prompt: string,
-  options: GenerateImageOptions & { readonly flowEnabled?: boolean; readonly flowCookiesPath?: string } = {},
+  options: GenerateImageOptions = {},
 ): Promise<GeneratedImageResult> {
   const rawPrompt = prompt.trim()
   if (!rawPrompt) throw new AiHandlerError('invalid_input', 'Prompt gambar tidak boleh kosong.')
 
+  const env = options.env ?? process.env
   const cleanPrompt = cleanImagePrompt(rawPrompt)
+  // Jalur Flow/gateway tetap memakai gabungan "Avoid:" seperti sebelumnya;
+  // jalur gemini-image menerima negativePrompt terpisah (kalimat semantik).
   const effectivePrompt = options.negativePrompt ? `${cleanPrompt}. Avoid: ${options.negativePrompt}` : cleanPrompt
   const timeoutMs = options.timeoutMs ?? 120_000
 
-  // 1. Primary: Google Flow (Nano Banana 3) — supports T2I, I2I, and multi-image output
+  // 1. Primary: gemini.google.com/image (Nano Banana 3) via sidecar Python.
+  {
+    const startedAt = Date.now()
+    const geminiCookiesPath = resolveGeminiImageCookiesPath({ cookiesPath: options.geminiCookiesPath, env })
+    const cap = resolveGeminiImageDailyCap(env)
+    const capGlobal = resolveGeminiImageDailyCapGlobal(env)
+    const now = options.now ? options.now() : new Date()
+
+    if (options.geminiImageEnabled === false || !isGeminiImagePrimaryEnabled(env)) {
+      logImageAttempt('gemini-image', 'skipped', 'disabled', startedAt)
+    } else if (!fs.existsSync(geminiCookiesPath)) {
+      // Tanpa cookies file: lewati diam-diam ke Flow (perilaku lama utuh).
+      logImageAttempt('gemini-image', 'skipped', 'no-cookies', startedAt)
+    } else if (cap > 0 && peekGeminiImageDailyUsage(options.userKey, now) >= cap) {
+      logImageAttempt('gemini-image', 'skipped', 'cap', startedAt)
+    } else if (capGlobal > 0 && peekGeminiImageGlobalDailyUsage(now) >= capGlobal) {
+      logImageAttempt('gemini-image', 'skipped', 'cap', startedAt)
+    } else {
+      // Hitung hanya percobaan yang benar-benar dikirim ke sidecar.
+      recordGeminiImageAttempt(options.userKey, now)
+      try {
+        const geminiFn = options.geminiImageFn ?? generateGeminiImage
+        const geminiResult = await geminiFn({
+          prompt: cleanPrompt,
+          negativePrompt: options.negativePrompt,
+          aspectRatio: options.aspectRatio,
+          transparent: options.transparent,
+          imageBuffer: options.imageBuffer,
+          imageBuffers: options.imageBuffers,
+          cookiesPath: geminiCookiesPath,
+          timeoutMs: Math.min(timeoutMs, 90_000),
+          runner: options.geminiRunner,
+          env,
+        })
+        logImageAttempt('gemini-image', 'success', 'primary', startedAt)
+        return {
+          buffer: geminiResult.buffer,
+          mimeType: geminiResult.mimeType,
+          source: 'gemini-image-nano-banana-3',
+          images: [{ buffer: geminiResult.buffer, mimeType: geminiResult.mimeType }],
+        }
+      } catch (geminiErr) {
+        const kind = geminiErr instanceof GeminiImageError ? geminiErr.kind : 'unknown'
+        logImageAttempt('gemini-image', 'failure', 'primary', startedAt, kind)
+      }
+    }
+  }
+
+  // 2. Fallback: Google Flow (Nano Banana 3, otomasi Playwright).
   if (options.flowEnabled !== false) {
+    const startedAt = Date.now()
     try {
-      const flowResult = await generateFlowImage({
+      const flowFn = options.flowImageFn ?? generateFlowImage
+      const flowResult = await flowFn({
         prompt: effectivePrompt,
         imageBuffer: options.imageBuffer,
         imageBuffers: options.imageBuffers,
@@ -75,6 +255,7 @@ export async function generateImageWithAi(
         timeoutMs: Math.min(timeoutMs, 90_000),
       })
       if (flowResult.images.length > 0) {
+        logImageAttempt('flow', 'success', 'fallback', startedAt)
         return {
           buffer: flowResult.images[0].buffer,
           mimeType: flowResult.images[0].mimeType,
@@ -82,17 +263,23 @@ export async function generateImageWithAi(
           images: flowResult.images,
         }
       }
+      logImageAttempt('flow', 'failure', 'fallback', startedAt, 'empty')
     } catch (flowErr) {
-      console.warn('[ai-handler] Flow Nano Banana primary failed, falling back to 9Router:', flowErr instanceof Error ? flowErr.message : 'UnknownError')
+      const message = flowErr instanceof Error ? flowErr.message : 'UnknownError'
+      const kind = message.split(':')[0]?.trim().toLowerCase().replace(/[^a-z0-9_-]/g, '') || 'unknown'
+      logImageAttempt('flow', 'failure', 'fallback', startedAt, kind.slice(0, 40))
     }
+  } else {
+    logImageAttempt('flow', 'skipped', 'disabled', Date.now())
   }
 
-  // 2. Fallback: 9Router / OpenAI-compatible /images/generations endpoint
-  const apiKey = (options.apiKey ?? process.env.AI_API_KEY)?.trim()
-  const baseUrl = options.baseUrl ?? process.env.AI_BASE_URL ?? AI_BASE_URL
-  const model = options.model ?? process.env.AI_IMAGE_MODEL ?? 'ag/gemini-3.1-flash-image'
+  // 3. Fallback terakhir: gateway OpenAI-compatible /images/generations.
+  const apiKey = (options.apiKey ?? env.AI_API_KEY)?.trim()
+  const baseUrl = options.baseUrl ?? env.AI_BASE_URL ?? AI_BASE_URL
+  const model = options.model ?? env.AI_IMAGE_MODEL ?? 'ag/gemini-3.1-flash-image'
 
   if (apiKey && baseUrl) {
+    const startedAt = Date.now()
     try {
       const controller = new AbortController()
       const timer = setTimeout(() => controller.abort(), timeoutMs)
@@ -124,6 +311,7 @@ export async function generateImageWithAi(
         const b64 = data.data?.[0]?.b64_json
         if (typeof b64 === 'string' && b64.length > 500) {
           const buf = Buffer.from(b64, 'base64')
+          logImageAttempt('gateway', 'success', 'fallback', startedAt)
           return {
             buffer: buf,
             mimeType: 'image/png',
@@ -136,6 +324,7 @@ export async function generateImageWithAi(
           const dlRes = await fetch(imgUrl, { signal: AbortSignal.timeout(20_000) })
           if (dlRes.ok) {
             const buf = Buffer.from(await dlRes.arrayBuffer())
+            logImageAttempt('gateway', 'success', 'fallback', startedAt)
             return {
               buffer: buf,
               mimeType: 'image/png',
@@ -145,9 +334,13 @@ export async function generateImageWithAi(
           }
         }
       }
+      logImageAttempt('gateway', 'failure', 'fallback', startedAt, `http-${res.status}`)
     } catch (err) {
+      logImageAttempt('gateway', 'failure', 'fallback', startedAt, 'request-failed')
       throw new AiHandlerError('provider_unavailable', `Gagal menghasilkan gambar: ${String(err)}`)
     }
+  } else {
+    logImageAttempt('gateway', 'skipped', 'disabled', Date.now())
   }
 
   throw new AiHandlerError('provider_unavailable', 'Layanan generate gambar sedang sibuk atau timeout. Coba ulangi sebentar lagi ya~')

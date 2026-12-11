@@ -2091,6 +2091,7 @@ export function createAiPlugin(options: AiPluginOptions = {}): Plugin {
                 imageBuffer: imageBuffers[0],
                 imageBuffers,
                 negativePrompt,
+                userKey: commandContext.message.senderJid ?? commandContext.message.remoteJid,
               })
 
               // G1 (P1): catat pemakaian sebagai baris log — provider
@@ -2150,7 +2151,10 @@ export function createAiPlugin(options: AiPluginOptions = {}): Plugin {
           await commandContext.reply('Status: Diproses\nGambar sedang dibuat.')
 
           try {
-            const result = await generateImageWithAi(finalPrompt, { negativePrompt })
+            const result = await generateImageWithAi(finalPrompt, {
+              negativePrompt,
+              userKey: commandContext.message.senderJid ?? commandContext.message.remoteJid,
+            })
             commandContext.logger.info({ source: result.source }, '[img] generated')
             if (commandContext.whatsapp.sendMedia || commandContext.whatsapp.sendMediaAlbum) {
               await deliverGeneratedImages(commandContext, result, 'Status: Berhasil\nGambar selesai dibuat.')
