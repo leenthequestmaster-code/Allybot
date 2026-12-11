@@ -8,8 +8,10 @@ import { afterEach, beforeEach, test } from 'vitest'
 import {
   GeminiImageError,
   buildGeminiImagePrompt,
+  deriveAspectRatioFromReference,
   generateGeminiImage,
   isGeminiImagePrimaryEnabled,
+  sniffImageDimensions,
   sniffImageMimeType,
   type GeminiImageRunner,
   type GeminiImageSidecarPayload,
@@ -486,5 +488,126 @@ test('sidecar: cookie jar per-domain, aspect string, cache warisan dinormalisasi
       ['__Secure-1PSIDTS', '.google.com'],
       ['COMPASS', 'gemini.google.com'],
     ],
+  })
+})
+
+// --- Reply-chaining i2i (2026-12-11): aspect turunan, prompt edit, validasi ---
+
+function pngWithSize(width: number, height: number): Buffer {
+  const buf = Buffer.alloc(32, 0)
+  Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]).copy(buf, 0)
+  buf.writeUInt32BE(width, 16)
+  buf.writeUInt32BE(height, 20)
+  return buf
+}
+
+test('dimensi + aspect turunan dari referensi', () => {
+  assert.deepEqual(sniffImageDimensions(pngWithSize(1344, 756)), { width: 1344, height: 756 })
+  assert.equal(deriveAspectRatioFromReference(pngWithSize(1344, 756)), '16:9')
+  assert.equal(deriveAspectRatioFromReference(pngWithSize(1152, 864)), '4:3')
+  assert.equal(deriveAspectRatioFromReference(pngWithSize(864, 1152)), '3:4')
+  assert.equal(deriveAspectRatioFromReference(pngWithSize(1000, 1000)), '1:1')
+  assert.equal(deriveAspectRatioFromReference(Buffer.from('bukan gambar')), undefined)
+})
+
+test('edit 1 referensi: aspect turunan + prompt edit eksplisit ke sidecar', async () => {
+  const captured: GeminiImageSidecarPayload[] = []
+  await generateGeminiImage({
+    prompt: 'ubah warna teko menjadi biru',
+    imageBuffers: [pngWithSize(1344, 756)],
+    cookiesPath,
+    runner: successRunner(captured),
+    env: {},
+  })
+  assert.equal(captured[0].aspectRatio, '16:9')
+  assert.equal(captured[0].referencePaths.length, 1)
+  assert.match(captured[0].referencePaths[0], /reference-0\.png$/)
+  assert.match(captured[0].prompt, /Using the provided image, apply only the change/)
+  assert.match(captured[0].prompt, /Keep everything else exactly the same/)
+})
+
+test('aspect eksplisit pemanggil menang atas turunan referensi', async () => {
+  const captured: GeminiImageSidecarPayload[] = []
+  await generateGeminiImage({
+    prompt: 'edit',
+    aspectRatio: '1:1',
+    imageBuffers: [pngWithSize(1344, 756)],
+    cookiesPath,
+    runner: successRunner(captured),
+    env: {},
+  })
+  assert.equal(captured[0].aspectRatio, '1:1')
+})
+
+test('referensi bukan gambar -> invalid-reference, sidecar tidak dipanggil', async () => {
+  const captured: GeminiImageSidecarPayload[] = []
+  await assert.rejects(
+    generateGeminiImage({
+      prompt: 'edit',
+      imageBuffers: [Buffer.from('teks polos bukan gambar')],
+      cookiesPath,
+      runner: successRunner(captured),
+      env: {},
+    }),
+    (err: unknown) => err instanceof GeminiImageError && err.kind === 'invalid-reference',
+  )
+  assert.equal(captured.length, 0)
+})
+
+test('log attempt memuat refs=<n> dan kind refusal terbawa ke error akhir', async () => {
+  const lines: string[] = []
+  const origInfo = console.info
+  const origWarn = console.warn
+  console.info = (...args: unknown[]) => lines.push(args.join(' '))
+  console.warn = (...args: unknown[]) => lines.push(args.join(' '))
+  try {
+    await assert.rejects(
+      generateImageWithAi('ubah gambar ini jadi biru', {
+        imageBuffers: [pngWithSize(800, 600)],
+        userKey: 'user-refs',
+        geminiCookiesPath: cookiesPath,
+        geminiRunner: failureRunner('refusal'),
+        flowEnabled: false,
+        env: {},
+      }),
+      (err: unknown) => (err as { imageErrorKind?: string }).imageErrorKind === 'refusal',
+    )
+  } finally {
+    console.info = origInfo
+    console.warn = origWarn
+  }
+  assert.ok(lines.some((l) => /engine=gemini-image outcome=failure .* refs=1 kind=refusal/.test(l)), lines.join('\n'))
+})
+
+test('sidecar: patch hanya StreamGenerate, validasi magic bytes referensi', () => {
+  const sidecarPath = fileURLToPath(
+    new URL('../scripts/gemini-image/gemini_image_sidecar.py', import.meta.url),
+  )
+  const script = [
+    'import importlib.util, json, sys, tempfile',
+    'from pathlib import Path',
+    'spec = importlib.util.spec_from_file_location("sidecar", sys.argv[1])',
+    'mod = importlib.util.module_from_spec(spec)',
+    'spec.loader.exec_module(mod)',
+    'patch = mod.SurfacePatch("4:3")',
+    'url, kw = patch._prepare("https://gemini.google.com/_/BardChatUi/data/batchexecute", {"headers": {"Referer": "https://gemini.google.com/"}, "data": {"f.req": "[[1]]"}})',
+    'batch = [kw["headers"]["Referer"], kw["data"]["f.req"]]',
+    'freq = json.dumps([None, json.dumps([["prompt"]])])',
+    'url, kw = patch._prepare("https://gemini.google.com/_/BardChatUi/data/assistant.lamda.BardFrontendService/StreamGenerate", {"headers": {}, "data": {"f.req": freq}})',
+    'inner = json.loads(json.loads(kw["data"]["f.req"])[1])',
+    'stream = [kw["headers"]["Referer"], inner[49], inner[55]]',
+    'with tempfile.TemporaryDirectory() as d:',
+    '    good = Path(d) / "ref.jpg"',
+    '    good.write_bytes(bytes([0xFF, 0xD8, 0xFF, 0xE0]) + b"0" * 32)',
+    '    bad = Path(d) / "ref.png"',
+    '    bad.write_bytes(b"teks polos")',
+    '    magic = [mod.looks_like_image_file(good), mod.looks_like_image_file(bad)]',
+    'print(json.dumps({"batch": batch, "stream": stream, "magic": magic}))',
+  ].join('\n')
+  const out = execFileSync('python3', ['-c', script, sidecarPath], { encoding: 'utf8' })
+  assert.deepEqual(JSON.parse(out), {
+    batch: ['https://gemini.google.com/', '[[1]]'],
+    stream: ['https://gemini.google.com/image', 14, [[62, 65]]],
+    magic: [true, false],
   })
 })

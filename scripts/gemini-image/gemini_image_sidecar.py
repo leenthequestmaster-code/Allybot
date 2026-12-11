@@ -76,7 +76,7 @@ SIGNED_OUT_TEXT_RE = re.compile(
 # dan fallback ke Flow tidak boleh menunggu timeout request penuh.
 INIT_TIMEOUT_SECONDS = 30.0
 
-ERROR_KINDS = ("auth", "limit", "timeout", "refusal", "dependency", "unknown")
+ERROR_KINDS = ("auth", "limit", "timeout", "refusal", "dependency", "unknown", "invalid-reference")
 
 
 def emit(payload: dict) -> None:
@@ -298,7 +298,12 @@ class SurfacePatch:
     def _prepare(self, url, kwargs: dict):
         url_str = str(url)
         headers = dict(kwargs.get("headers") or {})
-        if "StreamGenerate" in url_str or "BardChatUi" in url_str:
+        # HANYA StreamGenerate yang dibentuk ulang, persis skrip referensi
+        # terverifikasi. RPC BardChatUi lain (batchexecute: sync activity
+        # sebelum upload referensi, kuota, unduhan) harus lewat apa adanya
+        # dengan Referer bawaan library; mem-patch-nya ikut mengubah
+        # konteks sesi di luar request generation.
+        if "StreamGenerate" in url_str:
             headers["Referer"] = IMAGE_SURFACE_URL
             kwargs["headers"] = headers
             if "data" in kwargs:
@@ -373,6 +378,8 @@ async def select_model(client):
     if not candidates:
         return None
     for model in candidates:
+        if getattr(model, "is_available", True) is False:
+            continue
         if "hydrogen" in _model_name(model).lower():
             return model
     return None
@@ -380,6 +387,23 @@ async def select_model(client):
 
 def looks_like_signed_out_text(text: str) -> bool:
     return bool(SIGNED_OUT_TEXT_RE.search(text or ""))
+
+
+def looks_like_image_file(path: Path) -> bool:
+    """Magic bytes PNG/JPEG/WebP/GIF; ekstensi saja tidak cukup karena
+    library menebak mime upload dari nama file — file .bin/.jpg berisi
+    bukan gambar ter-upload sebagai octet-stream dan server membalas
+    error generik ("I encountered an error...") alih-alih mengedit."""
+    try:
+        head = path.read_bytes()[:16]
+    except OSError:
+        return False
+    return (
+        head.startswith(b"\x89PNG\r\n\x1a\n")
+        or head.startswith(b"\xff\xd8\xff")
+        or head.startswith((b"GIF87a", b"GIF89a"))
+        or (head[:4] == b"RIFF" and head[8:12] == b"WEBP")
+    )
 
 
 def classify_no_image_text(text: str) -> dict:
@@ -541,7 +565,12 @@ async def run(request: dict) -> dict:
     references = [str(p) for p in reference_paths[:14]]
     for ref in references:
         if not Path(ref).is_file():
-            return fail("unknown", "Reference image file is missing.")
+            return fail("invalid-reference", "Reference image file is missing.")
+        if not looks_like_image_file(Path(ref)):
+            return fail(
+                "invalid-reference",
+                "Reference file is not a supported image (PNG/JPEG/WebP/GIF).",
+            )
 
     cookies_path = Path(cookies_path_raw)
     if not cookies_path.is_file():
