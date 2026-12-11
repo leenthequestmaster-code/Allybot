@@ -188,5 +188,183 @@ test('AI plugin dispatches !ai and !ally through the ApplicationFramework', asyn
 
 test('describeImageWithAi rejects when missing api key', async () => {
   const { describeImageWithAi } = await import('../dist/ai-handler.js')
-  await assert.rejects(describeImageWithAi('data:image/png;base64,abc', 'tes', { apiKey: '' }), (err) => err.code === 'missing_api_key')
+  await assert.rejects(describeImageWithAi('data:image/png;base64,abc', 'tes', { apiKey: '', geminiApiKey: '' }), (err) => err.code === 'missing_api_key')
+})
+
+// --- Vision Gemini Flash-Lite primary, gateway nemotron fallback ---
+// Semua mock: fetchImpl suntikan untuk Gemini, server HTTP lokal
+// sebagai gateway OpenAI-compatible. Tanpa jaringan/key asli.
+
+import http from 'node:http'
+
+const VISION_DATA_URL = 'data:image/jpeg;base64,/9j/4AAQSkZJRg=='
+
+function geminiOkResponse(text = 'deskripsi dari gemini') {
+  return {
+    ok: true,
+    status: 200,
+    json: async () => ({
+      candidates: [{ content: { parts: [{ text }] } }],
+      usageMetadata: { promptTokenCount: 321, candidatesTokenCount: 45 },
+    }),
+  }
+}
+
+async function startFakeGateway(t, handler) {
+  const requests = []
+  const server = http.createServer((req, res) => {
+    let body = ''
+    req.on('data', (chunk) => { body += chunk })
+    req.on('end', () => {
+      requests.push({ url: req.url, body: JSON.parse(body || '{}') })
+      handler(req, res)
+    })
+  })
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve))
+  t.after(() => server.close())
+  return { requests, baseUrl: `http://127.0.0.1:${server.address().port}/v1` }
+}
+
+function gatewayOk(res, text = 'deskripsi dari gateway') {
+  res.writeHead(200, { 'Content-Type': 'application/json' })
+  res.end(JSON.stringify({
+    choices: [{ message: { content: text } }],
+    usage: { prompt_tokens: 111, completion_tokens: 22 },
+  }))
+}
+
+test('vision: Gemini Flash-Lite primary sukses, gateway tidak dipanggil, onUsage dari usageMetadata', async () => {
+  const { describeImageWithAi, VISION_GEMINI_API_URL } = await import('../dist/ai-handler.js')
+  const calls = []
+  const usage = []
+  const text = await describeImageWithAi(VISION_DATA_URL, 'gambar apa ini?', {
+    apiKey: '',
+    geminiApiKey: 'test-gemini-key',
+    onUsage: (input, output) => usage.push([input, output]),
+    fetchImpl: async (url, init) => {
+      calls.push({ url, init })
+      return geminiOkResponse()
+    },
+  })
+  assert.equal(text, 'deskripsi dari gemini')
+  assert.equal(calls.length, 1)
+  assert.equal(calls[0].url, VISION_GEMINI_API_URL)
+  assert.equal(calls[0].init.headers['x-goog-api-key'], 'test-gemini-key')
+  const body = JSON.parse(calls[0].init.body)
+  assert.equal(body.contents[0].parts[0].text, 'gambar apa ini?')
+  assert.deepEqual(body.contents[0].parts[1].inline_data, { mime_type: 'image/jpeg', data: '/9j/4AAQSkZJRg==' })
+  assert.equal(typeof body.systemInstruction.parts[0].text, 'string')
+  assert.ok(body.systemInstruction.parts[0].text.length > 0)
+  assert.equal(body.generationConfig.maxOutputTokens, 1_200)
+  assert.deepEqual(usage, [[321, 45]])
+})
+
+for (const status of [429, 503]) {
+  test(`vision: Gemini ${status} jatuh ke fallback gateway nemotron`, async (t) => {
+    const { describeImageWithAi } = await import('../dist/ai-handler.js')
+    const gateway = await startFakeGateway(t, (req, res) => gatewayOk(res))
+    const usage = []
+    const text = await describeImageWithAi(VISION_DATA_URL, undefined, {
+      apiKey: 'test-gateway-key',
+      baseUrl: gateway.baseUrl,
+      model: 'oc/nemotron-3.5-super-vl-free',
+      geminiApiKey: 'test-gemini-key',
+      onUsage: (input, output) => usage.push([input, output]),
+      fetchImpl: async () => ({ ok: false, status, json: async () => ({}) }),
+    })
+    assert.equal(text, 'deskripsi dari gateway')
+    assert.equal(gateway.requests.length, 1)
+    assert.equal(gateway.requests[0].body.model, 'oc/nemotron-3.5-super-vl-free')
+    assert.deepEqual(usage, [[111, 22]])
+  })
+}
+
+test('vision: Gemini timeout jatuh ke fallback gateway', async (t) => {
+  const { describeImageWithAi } = await import('../dist/ai-handler.js')
+  const gateway = await startFakeGateway(t, (req, res) => gatewayOk(res))
+  const text = await describeImageWithAi(VISION_DATA_URL, undefined, {
+    apiKey: 'test-gateway-key',
+    baseUrl: gateway.baseUrl,
+    geminiApiKey: 'test-gemini-key',
+    fetchImpl: async () => { throw Object.assign(new Error('timed out'), { name: 'TimeoutError' }) },
+  })
+  assert.equal(text, 'deskripsi dari gateway')
+  assert.equal(gateway.requests.length, 1)
+})
+
+test('vision: Gemini respons tanpa teks jatuh ke fallback gateway', async (t) => {
+  const { describeImageWithAi } = await import('../dist/ai-handler.js')
+  const gateway = await startFakeGateway(t, (req, res) => gatewayOk(res))
+  const text = await describeImageWithAi(VISION_DATA_URL, undefined, {
+    apiKey: 'test-gateway-key',
+    baseUrl: gateway.baseUrl,
+    geminiApiKey: 'test-gemini-key',
+    fetchImpl: async () => ({ ok: true, status: 200, json: async () => ({ candidates: [] }) }),
+  })
+  assert.equal(text, 'deskripsi dari gateway')
+})
+
+test('vision: keduanya gagal → error jujur dari fallback', async (t) => {
+  const { describeImageWithAi } = await import('../dist/ai-handler.js')
+  const gateway = await startFakeGateway(t, (req, res) => {
+    res.writeHead(429, { 'Content-Type': 'application/json' })
+    res.end(JSON.stringify({ error: { message: 'rate limited' } }))
+  })
+  await assert.rejects(describeImageWithAi(VISION_DATA_URL, undefined, {
+    apiKey: 'test-gateway-key',
+    baseUrl: gateway.baseUrl,
+    geminiApiKey: 'test-gemini-key',
+    fetchImpl: async () => ({ ok: false, status: 503, json: async () => ({}) }),
+  }))
+  assert.equal(gateway.requests.length, 1)
+})
+
+test('vision: tanpa GEMINI_API_KEY perilaku lama persis (gateway saja)', async (t) => {
+  const { describeImageWithAi } = await import('../dist/ai-handler.js')
+  const gateway = await startFakeGateway(t, (req, res) => gatewayOk(res))
+  let fetchCalls = 0
+  const text = await describeImageWithAi(VISION_DATA_URL, undefined, {
+    apiKey: 'test-gateway-key',
+    baseUrl: gateway.baseUrl,
+    geminiApiKey: '',
+    fetchImpl: async () => { fetchCalls += 1; return geminiOkResponse() },
+  })
+  assert.equal(text, 'deskripsi dari gateway')
+  assert.equal(fetchCalls, 0)
+  assert.equal(gateway.requests.length, 1)
+})
+
+test('vision: kill switch VISION_GEMINI_PRIMARY=0 melewati Gemini', async (t) => {
+  const { describeImageWithAi } = await import('../dist/ai-handler.js')
+  const gateway = await startFakeGateway(t, (req, res) => gatewayOk(res))
+  const previous = process.env.VISION_GEMINI_PRIMARY
+  process.env.VISION_GEMINI_PRIMARY = '0'
+  t.after(() => {
+    if (previous === undefined) delete process.env.VISION_GEMINI_PRIMARY
+    else process.env.VISION_GEMINI_PRIMARY = previous
+  })
+  let fetchCalls = 0
+  const text = await describeImageWithAi(VISION_DATA_URL, undefined, {
+    apiKey: 'test-gateway-key',
+    baseUrl: gateway.baseUrl,
+    geminiApiKey: 'test-gemini-key',
+    fetchImpl: async () => { fetchCalls += 1; return geminiOkResponse() },
+  })
+  assert.equal(text, 'deskripsi dari gateway')
+  assert.equal(fetchCalls, 0)
+})
+
+test('vision: dataUrl bukan base64 (URL http) dilewati Gemini, gateway menangani', async (t) => {
+  const { describeImageWithAi } = await import('../dist/ai-handler.js')
+  const gateway = await startFakeGateway(t, (req, res) => gatewayOk(res))
+  let fetchCalls = 0
+  const text = await describeImageWithAi('https://example.com/gambar.jpg', undefined, {
+    apiKey: 'test-gateway-key',
+    baseUrl: gateway.baseUrl,
+    geminiApiKey: 'test-gemini-key',
+    fetchImpl: async () => { fetchCalls += 1; return geminiOkResponse() },
+  })
+  assert.equal(text, 'deskripsi dari gateway')
+  assert.equal(fetchCalls, 0)
+  assert.equal(gateway.requests.length, 1)
 })
