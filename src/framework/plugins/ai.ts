@@ -33,6 +33,7 @@ import {
   type AiTransport,
 } from '../../ai-handler.js'
 import { generateImageWithAi } from '../../services/image-generation-service.js'
+import { FLOW_STUDIO_PROMPT_MAX_CHARS } from '../../services/flow-studio-tool.js'
 import { isSameJid } from '../../permissions.js'
 import { classifyAiError, DailyUsageLimitError, DAILY_USAGE_LIMIT_MESSAGE, describeAiError, formatRateLimitWait } from '../../services/rate-limit-gate.js'
 import { isGroupJid } from '../validation.js'
@@ -2097,12 +2098,16 @@ export function createAiPlugin(options: AiPluginOptions = {}): Plugin {
         handler: async (commandContext) => {
           const invoked = (commandContext.commandName || 'img').toLowerCase()
           const raw = commandContext.args.join(' ').trim()
+          // Opsi terstruktur dari tool flow_studio (agent): aspectRatio/
+          // transparent + penanda prompt sudah disusun agent. Dispatch
+          // user biasa tidak membawanya — perilaku lama utuh.
+          const agentImage = commandContext.dispatchOptions?.image
           const actorKey = `${commandContext.message.remoteJid}::${commandContext.message.senderJid ?? commandContext.message.remoteJid}`
           const hasImage = Boolean(extractImageSource(commandContext)) || hasFreshStagedImage(actorKey)
 
           if (hasImage && commandContext.whatsapp.downloadMedia) {
-            if (raw.length > 500) {
-              await commandContext.reply('Status: Gagal\nDeskripsi terlalu panjang. Maksimal 500 karakter.')
+            if (raw.length > FLOW_STUDIO_PROMPT_MAX_CHARS) {
+              await commandContext.reply(`Status: Gagal\nDeskripsi terlalu panjang. Maksimal ${FLOW_STUDIO_PROMPT_MAX_CHARS} karakter.`)
               return
             }
 
@@ -2148,6 +2153,10 @@ export function createAiPlugin(options: AiPluginOptions = {}): Plugin {
                 const w = buildRemixPrompt(raw || 'artistic digital painting')
                 promptText = w.prompt
                 negativePrompt = w.negativePrompt
+              } else if (agentImage) {
+                // Prompt agent sudah memuat elemen yang diubah + sisanya
+                // tetap persis; wrapper generik (identitas/fotorealistik)
+                // justru bertabrakan dengan cutout/stiker/gabung referensi.
               } else {
                 const w = buildI2iPrompt(promptText)
                 promptText = w.prompt
@@ -2158,6 +2167,9 @@ export function createAiPlugin(options: AiPluginOptions = {}): Plugin {
                 imageBuffer: imageBuffers[0],
                 imageBuffers,
                 negativePrompt,
+                aspectRatio: agentImage?.aspectRatio,
+                transparent: agentImage?.transparent,
+                preservePrompt: Boolean(agentImage),
                 userKey: commandContext.message.senderJid ?? commandContext.message.remoteJid,
               })
 
@@ -2196,8 +2208,8 @@ export function createAiPlugin(options: AiPluginOptions = {}): Plugin {
             return
           }
 
-          if (raw.length > 500) {
-            await commandContext.reply('Status: Gagal\nDeskripsi terlalu panjang. Maksimal 500 karakter.')
+          if (raw.length > FLOW_STUDIO_PROMPT_MAX_CHARS) {
+            await commandContext.reply(`Status: Gagal\nDeskripsi terlalu panjang. Maksimal ${FLOW_STUDIO_PROMPT_MAX_CHARS} karakter.`)
             return
           }
 
@@ -2211,7 +2223,9 @@ export function createAiPlugin(options: AiPluginOptions = {}): Plugin {
           let finalPrompt = raw
           let negativePrompt: string | undefined
 
-          if (invoked === 'anime' || invoked === 'animeart') {
+          if (agentImage) {
+            // Prompt agent sudah final (lihat catatan agentImage di atas).
+          } else if (invoked === 'anime' || invoked === 'animeart') {
             const w = buildAnimePrompt(raw)
             finalPrompt = w.prompt
             negativePrompt = w.negativePrompt
@@ -2228,6 +2242,9 @@ export function createAiPlugin(options: AiPluginOptions = {}): Plugin {
           try {
             const result = await generateImageWithAi(finalPrompt, {
               negativePrompt,
+              aspectRatio: agentImage?.aspectRatio,
+              transparent: agentImage?.transparent,
+              preservePrompt: Boolean(agentImage),
               userKey: commandContext.message.senderJid ?? commandContext.message.remoteJid,
             })
             commandContext.logger.info({ source: result.source }, '[img] generated')

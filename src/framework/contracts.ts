@@ -254,8 +254,29 @@ export interface FrameworkConfig {
   readonly officialGroupJids?: readonly string[]
 }
 
+// Rasio aspek native jalur gambar (tombol aspect ratio permukaan image).
+export type ImageAspectRatio = '1:1' | '9:16' | '3:4' | '4:3' | '16:9'
+
+// Opsi gambar terstruktur dari pemanggil agent (tool flow_studio).
+// Kehadirannya menandai prompt sudah disusun agent (Inggris, hiper-
+// spesifik), jadi handler img melewati wrapper/cleaner generik yang
+// merusak hex/tanda kutip/tugas per referensi. aspectRatio kosong saat
+// edit berarti ikut rasio gambar referensi.
+export interface ImageDispatchOptions {
+  readonly aspectRatio?: ImageAspectRatio
+  readonly transparent?: boolean
+}
+
+// Opsi dispatch terstruktur di luar teks pesan: parameter yang tidak
+// boleh disisipkan ke teks sintetis (parsing rapuh, bertabrakan dengan
+// isi prompt). Diisi pemanggil internal; pesan user biasa tidak punya.
+export interface CommandDispatchOptions {
+  readonly image?: ImageDispatchOptions
+}
+
 export interface CommandContext {
   readonly message: CoreMessage
+  readonly dispatchOptions?: CommandDispatchOptions
   readonly args: readonly string[]
   readonly commandName: string
   readonly prefix: string
@@ -324,7 +345,7 @@ export interface CommandDispatchResult {
 export interface CommandRegistryLike {
   register(command: CommandDefinition): () => void
   get(nameOrAlias: string): CommandDefinition | undefined
-  dispatch(message: CoreMessage): Promise<CommandDispatchResult>
+  dispatch(message: CoreMessage, options?: CommandDispatchOptions): Promise<CommandDispatchResult>
   list(): readonly CommandDefinition[]
 }
 

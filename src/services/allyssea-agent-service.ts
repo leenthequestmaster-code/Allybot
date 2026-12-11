@@ -28,6 +28,12 @@ import { DailyUsageLimitError, describeAiError, isRateLimitError, noteRateLimit,
 import { sanitizeAiOutput } from './output-sanitizer.js'
 import { formatZodErrorForLlm, getSlimInputSchema } from './wire-schema-slim.js'
 import {
+  executeFlowStudio,
+  FLOW_STUDIO_SYSTEM_GUIDANCE,
+  FLOW_STUDIO_TOOL_DESCRIPTION,
+  flowStudioInputSchema,
+} from './flow-studio-tool.js'
+import {
   ALL_AGENT_TOOLS,
   buildFullToolSet,
   classifyFastLaneTurn,
@@ -1883,7 +1889,7 @@ export function buildAgentToolRulesBlock(activeTools?: ReadonlySet<string> | rea
   const allLines: readonly string[] = [
     'ATURAN WAJIB PEMANGGILAN TOOL:',
     '- Command bot: Untuk fitur di [DAFTAR COMMAND BOT], WAJIB panggil `dispatch_bot_tool` dengan `commandName` persis nama command dan `argsText` = argumennya. Contoh lintas pola: Pinterest -> `commandName: "pin", argsText: "<kata kunci>"`; putar lagu -> `commandName: "play", argsText: "<judul lagu>"`; voice note -> `commandName: "tts", argsText: "<teks>"`. Daftar itu LENGKAP — kalau yang diminta ada di daftar, tool-nya PASTI ada: JANGAN menolak, JANGAN suruh user mengetik command manual, JANGAN jawab dengan teks biasa. (Pengecualian: di grup OOC mode terbatas, command media/musik/download hanya boleh di Voice & Bot Room / DM — arahkan ke sana.)',
-    '- Buat/edit gambar atau video AI di Bot Room / DM: panggil `flow_studio`.',
+    FLOW_STUDIO_SYSTEM_GUIDANCE,
     '- Arsip lintas grup (grup LAIN, publik): WAJIB panggil `search_cross_group_archive` dengan 1-2 kata kunci saja (BUKAN kalimat) dan `groupName` bila user menyebut grup tertentu. Bila hasil kosong, JANGAN jawab "tidak bisa mengakses arsip" — sebutkan kata kunci yang dipakai dan cakupannya (grup publik saja, sejak awal arsip tiap grup (lihat `archiveStart` di hasil tool)), lalu tawarkan kata kunci lain. Bila hasil menandai grup itu sebagai grup staff (internal) DAN kamu TIDAK sedang berada di grup itu, sampaikan jujur bahwa arsip grup itu bersifat internal dan tidak bisa diakses dari sini — bukan "tidak ditemukan". Bila kamu sedang berada DI DALAM grup itu, arsipnya boleh dibaca untuk member di sana — itu BUKAN bocor. `groupName` hanya dari nama yang user sebut atau daftar `list_directory` kind=groups — JANGAN menebak nama grup (string kosong, bintang, atau all).',
     '- Periksa amplop bukti hasil `search_cross_group_archive` (`dateFilterApplied`, `requestedDate`, `from`/`to`, `totalCount`, `partial`) SEBELUM menjawab. Bila user menyebut tanggal DAN grup lain, WAJIB isi `groupName` DAN `date` (dan `endDate` bila rentang, `sender` bila menyebut seseorang) — JANGAN panggil tanpa `date` lalu merangkum pesan terbaru sebagai tanggal yang diminta. Bila `dateFilterApplied: false` padahal user minta tanggal, katakan kamu tidak bisa memfilter tanggal itu dan tanyakan klarifikasi — JANGAN menyajikan pesan tanggal lain sebagai tanggal yang diminta. Bila `totalCount: 0` pada tanggal diminta, jawab jujur "tidak ada pesan di tanggal itu". Bila `partial: true`, sebutkan total pesan hari itu dan bahwa yang ditampilkan hanya sebagian, lalu tawarkan penyempitan (kata kunci / rentang lebih pendek).',
     '- Bila user bertanya seberapa ramai/aktif/sepi sebuah grup pada tanggal tertentu, atau siapa paling aktif di grup itu: panggil `archive_aggregate` dengan `groupName` + `date` (dan `endDate` bila rentang, maks 7 hari) + `groupBy` (`hour` untuk sepi/ramai per jam, `day` untuk per hari, `sender` untuk siapa paling aktif). Hasilnya hanya hitungan tanpa teks pesan; periksa amplop bukti (`totalCount`, `from`/`to`, `archiveStart`/`archiveEnd`, `truncated`) sebelum menjawab, dan JANGAN menyajikan hitungan seluruh arsip (tanpa `date`) sebagai hitungan tanggal tertentu. Kutip `totalCount` dari amplop sebagai total — JANGAN jumlahkan bucket sendiri.',
@@ -4313,39 +4319,25 @@ export class AllysseaAgentService implements Service {
         },
       }),
 
+      // Pengetahuan gambar (kapabilitas + prompting + skema + eksekusi)
+      // hidup di partisi flow-studio-tool.ts; di sini hanya wiring deps.
       flow_studio: tool({
-        description: 'Buat gambar baru (T2I), EDIT gambar yang sedang di-reply/dilampirkan user (gambar itu otomatis jadi referensi — prompt cukup instruksi perubahannya), maupun video (T2V, durasi 4-10 detik) di Voice & Bot Room atau DM. Dilarang di grup OOC.',
-        inputSchema: z.object({
-          mode: z.enum(['image', 'video']),
-          prompt: z.string().min(3).max(450),
-          durationSeconds: z.number().int().min(4).max(10).optional().default(8),
-        }),
-        execute: async ({ mode, prompt, durationSeconds }) => {
-          toolsCalled.push(`flow_studio:${mode}`)
-          if (!isFullBotRoom) {
-            return { ok: false, error: 'Pembuatan gambar dan video hanya diizinkan di Voice & Bot Room atau DM. Arahkan member ke Voice & Bot Room.' }
-          }
-          if (mediaToolDispatches >= 2) {
-            return { ok: false, error: 'Batas maksimal 2 aksi media per permintaan sudah tercapai.' }
-          }
-          const targetCmdName = mode === 'video' ? 'vid' : 'img'
-          const cmd = input.commands.get(targetCmdName)
-          if (!cmd) {
-            return { ok: false, error: `Command ${targetCmdName} tidak tersedia saat ini.` }
-          }
-          mediaToolDispatches += 1
-          const cleanPrompt = prompt.trim()
-          const syntheticText =
-            mode === 'video'
-              ? `${input.prefix}vid --dur=${durationSeconds} ${cleanPrompt}`
-              : `${input.prefix}img ${cleanPrompt}`
-          const dispatchResult = await input.commands.dispatch({ ...input.message, text: syntheticText })
-          // A-M4: sama seperti dispatch_bot_tool — hasil nyata, bukan sukses palsu.
-          if (dispatchResult.status !== 'ok') {
-            return { ok: false, error: describeDispatchFailure(targetCmdName, dispatchResult) }
-          }
-          return { ok: true, mode, durationSeconds: mode === 'video' ? durationSeconds : undefined, executed: syntheticText }
-        },
+        description: FLOW_STUDIO_TOOL_DESCRIPTION,
+        inputSchema: flowStudioInputSchema,
+        execute: async (toolInput) =>
+          executeFlowStudio(toolInput, {
+            isFullBotRoom,
+            prefix: input.prefix,
+            message: input.message,
+            commands: input.commands,
+            tryReserveMediaDispatch: () => {
+              if (mediaToolDispatches >= 2) return false
+              mediaToolDispatches += 1
+              return true
+            },
+            onToolCall: (mode) => toolsCalled.push(`flow_studio:${mode}`),
+            describeFailure: describeDispatchFailure,
+          }),
       }),
     }
 

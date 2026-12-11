@@ -16,8 +16,11 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
+import type { ImageAspectRatio } from '../framework/contracts.js'
 
-export type GeminiImageAspectRatio = '9:16' | '3:4' | '1:1' | '4:3' | '16:9'
+// Satu sumber kebenaran rasio native di contracts; alias ini dipertahankan
+// untuk pemanggil lama.
+export type GeminiImageAspectRatio = ImageAspectRatio
 
 export type GeminiImageErrorKind =
   | 'auth'

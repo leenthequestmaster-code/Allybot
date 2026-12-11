@@ -98,7 +98,7 @@ export class PluginManager {
     const commands: CommandRegistryLike = {
       register: (command) => this.trackCleanup(record, this.commands.register(command)),
       get: (name) => this.commands.get(name),
-      dispatch: (message) => this.commands.dispatch(message),
+      dispatch: (message, options) => this.commands.dispatch(message, options),
       list: () => this.commands.list(),
     }
     return {
