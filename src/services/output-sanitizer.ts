@@ -94,6 +94,8 @@ const TOOL_NAMES = [
   'createAiHandler',
   'createOpenAiCompatibleTransport',
   'describeImageWithAi',
+  'describeMediaWithAi',
+  'describeMediaWithCookies',
   'generateImageWithAi',
 ]
 

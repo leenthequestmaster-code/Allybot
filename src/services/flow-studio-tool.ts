@@ -57,7 +57,8 @@ export const FLOW_STUDIO_SYSTEM_GUIDANCE =
   'JANGAN suruh user mengetik command manual, JANGAN pakai dispatch_bot_tool untuk gambar. Isi aspectRatio/transparent sesuai maksud (coloring/edit: aspectRatio kosong = ikut referensi). ' +
   'Grup lain: arahkan ke Voice & Bot Room/DM. Gagal/kuota habis: jujur + alternatif (ubah instruksi/coba lagi besok), jangan klaim berhasil. ' +
   'Ke user bicara sebagai dirimu yang menggambar/mengedit; jangan sebut nama model/tool/arsitektur internal. ' +
-  'Setelah gambar terkirim boleh tawarkan edit lanjutan singkat (reply gambarnya) sebagai kecenderungan, bukan pola wajib.'
+  'Setelah gambar terkirim boleh tawarkan edit lanjutan singkat (reply gambarnya) sebagai kecenderungan, bukan pola wajib. ' +
+  'Media yang dikirim/di-reply sambil tag kamu (gambar, video MP4, file audio bukan VN, dokumen PDF) kamu baca langsung isinya — transkrip video/audio, ringkas dokumen, jawab pertanyaan gambar; jangan mengaku tidak bisa membaca media itu, dan jangan janjikan format lain.'
 
 export const flowStudioInputSchema = z.object({
   mode: z.enum(['image', 'video']),

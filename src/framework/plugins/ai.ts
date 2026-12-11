@@ -30,8 +30,15 @@ import {
   MAX_AI_INPUT_LENGTH,
   createAiHandler,
   describeImageWithAi,
+  describeMediaWithAi,
+  MultimodalMediaError,
   type AiTransport,
 } from '../../ai-handler.js'
+import {
+  classifyMediaDescriptor,
+  isVoiceNoteDescriptor,
+  type ClassifiedMedia,
+} from '../../services/multimodal-media-service.js'
 import { generateImageWithAi } from '../../services/image-generation-service.js'
 import { FLOW_STUDIO_PROMPT_MAX_CHARS } from '../../services/flow-studio-tool.js'
 import { matchesFlowStudioIntent } from '../../services/agent-tool-router.js'
@@ -618,6 +625,69 @@ function extractImageSourceFromMessage(message: CoreMessage): { descriptor: any;
   return undefined
 }
 
+export interface MediaSource {
+  readonly descriptor: CoreMessage['media']
+  readonly source: 'direct' | 'quoted'
+  readonly classified: ClassifiedMedia
+}
+
+/**
+ * Media yang bisa dipahami Chlona (gambar/video/file audio/dokumen),
+ * langsung atau di-reply. Voice note TIDAK pernah jadi media source:
+ * VN tetap jalur STT existing persis. Stiker juga bukan (jalur stiker
+ * sendiri). Direct didahulukan dari quoted (caption menempel di direct).
+ */
+export function extractMediaSourceFromMessage(message: CoreMessage): MediaSource | undefined {
+  const direct = classifyMediaDescriptor(message.media)
+  if (direct && message.media) {
+    return { descriptor: message.media, source: 'direct', classified: direct }
+  }
+  const quoted = classifyMediaDescriptor(message.quotedMedia)
+  if (quoted && message.quotedMedia) {
+    return { descriptor: message.quotedMedia, source: 'quoted', classified: quoted }
+  }
+  return undefined
+}
+
+const MEDIA_NOUN_ID: Readonly<Record<ClassifiedMedia['mediaClass'], string>> = {
+  image: 'gambar',
+  video: 'video',
+  audio: 'file audio',
+  document: 'dokumen',
+}
+
+/**
+ * Pesan gagal media yang jujur per kelas kegagalan — tanpa nama
+ * model/tool/internal (bumbu dapur). Format yang dijanjikan hanya yang
+ * terbukti: gambar, video MP4, file audio, PDF.
+ */
+export function mediaFailureUserMessage(error: unknown, mediaClass: ClassifiedMedia['mediaClass']): string {
+  const noun = MEDIA_NOUN_ID[mediaClass]
+  if (error instanceof MultimodalMediaError) {
+    switch (error.kind) {
+      case 'cap':
+      case 'limit':
+        return `Kuota baca ${noun} lagi habis untuk beberapa jam ke depan nih, coba lagi nanti ya~ ⏳`
+      case 'invalid-media':
+        return `Format ${noun} itu belum bisa kubaca nih. Yang bisa: gambar, video MP4, file audio (MP3/M4A/OGG/WAV), dan dokumen PDF ya~ 📄`
+      case 'disabled':
+      case 'no-cookies':
+      case 'auth':
+      case 'dependency':
+        return mediaClass === 'image'
+          ? 'Gambarnya lagi gagal diproses nih, coba kirim ulang ya~ 🔍📷'
+          : `Aku lagi belum bisa membaca ${noun} nih, coba lagi nanti ya~ 🙏`
+      case 'timeout':
+        return `Baca ${noun}nya kelamaan nih, coba lagi sebentar ya~ ⏳`
+      default:
+        break
+    }
+  }
+  return mediaClass === 'image'
+    ? 'Gambarnya kurang jelas atau lagi gagal diproses nih, coba foto yang lebih terang ya~ 🔍📷'
+    : `${noun[0].toUpperCase()}${noun.slice(1)}nya lagi gagal kuproses nih, coba kirim ulang ya~ 🙏`
+}
+
 /**
  * Permintaan buat/edit gambar atas gambar terlampir/di-reply ("warnai
  * panel ini", "ganti background-nya", "color this panel") BUKAN tugas
@@ -1127,12 +1197,12 @@ export function createAiPlugin(options: AiPluginOptions = {}): Plugin {
       ): Promise<void> => {
         const rawPrompt = commandContext.args.join(' ').trim()
         const quotedText = commandContext.message.quotedText?.trim()
-        const imageSource = extractImageSource(commandContext)
+        const mediaSource = extractMediaSourceFromMessage(commandContext.message)
         const senderJid = commandContext.message.senderJid ?? commandContext.message.remoteJid
         const memory = getMemoryService()
 
         // Subcommand: !ai reset / !ai clear
-        if (/^(?:reset|clear|hapus|lupakan)$/i.test(rawPrompt) && !quotedText && !imageSource) {
+        if (/^(?:reset|clear|hapus|lupakan)$/i.test(rawPrompt) && !quotedText && !mediaSource) {
           await memory?.clearHistory(commandContext.message.remoteJid, senderJid)
           await commandContext.reply('🧹 Oke, ingatan obrolan kita udah di-reset ya! Yuk mulai topik baru~')
           return
@@ -1148,7 +1218,7 @@ export function createAiPlugin(options: AiPluginOptions = {}): Plugin {
 
         // Stage 1: Fast-Path Direct Command/Alias Match (e.g. "!ai play Duka Last Child")
         const [firstWord, ...restTokens] = rawPrompt.split(/\s+/)
-        if (firstWord && !quotedText && !imageSource) {
+        if (firstWord && !quotedText && !mediaSource) {
           const directCmd = context.commands.get(firstWord.toLowerCase())
           if (directCmd && isAllowedPublicMenuCommand(directCmd) && directCmd.name !== 'ai') {
             const syntheticText = `${commandContext.prefix}${directCmd.name}${restTokens.length > 0 ? ` ${restTokens.join(' ')}` : ''}`
@@ -1158,7 +1228,7 @@ export function createAiPlugin(options: AiPluginOptions = {}): Plugin {
         }
 
         // Stage 2: Deterministic Natural Language Command Matcher (e.g. "!ai tolong jadikan stiker")
-        if (rawPrompt && !quotedText && !imageSource) {
+        if (rawPrompt && !quotedText && !mediaSource) {
           const matchedNlu = matchNaturalLanguageCommand(rawPrompt, commandContext.message)
           if (matchedNlu && matchedNlu.commandName !== 'ai') {
             const targetCmd = context.commands.get(matchedNlu.commandName)
@@ -1170,13 +1240,19 @@ export function createAiPlugin(options: AiPluginOptions = {}): Plugin {
           }
         }
 
-        // 1A. Multimodal Vision Handling (Direct Image or Quoted Image).
-        // Permintaan edit/warna atas gambar itu BUKAN vision — lewati
-        // ke 1B/agent (flow_studio) bila agent tersedia; tanpa agent
-        // vision tetap jalan sebagai fallback jujur yang lama.
-        if (imageSource && !(isImageEditRequestText(rawPrompt, quotedText) && getAgentService())) {
+        // 1A. Pemahaman media (gambar/video/file audio/dokumen, direct
+        // atau quoted): cookies multimodal utama, Flash-Lite fallback
+        // gambar. Permintaan edit/warna atas GAMBAR itu BUKAN tugas
+        // pemahaman — lewati ke 1B/agent (flow_studio) bila agent
+        // tersedia; tanpa agent jalur pemahaman tetap jalan.
+        const isImageEditBypass =
+          mediaSource?.classified.mediaClass === 'image' &&
+          isImageEditRequestText(rawPrompt, quotedText) &&
+          Boolean(getAgentService())
+        if (mediaSource && !isImageEditBypass) {
+          const mediaClass = mediaSource.classified.mediaClass
           if (!commandContext.whatsapp.downloadMedia) {
-            await commandContext.reply('Waduh, belum bisa ambil gambarnya nih. Coba kirim ulang ya~ 📥')
+            await commandContext.reply(`Waduh, belum bisa ambil ${MEDIA_NOUN_ID[mediaClass]}nya nih. Coba kirim ulang ya~ 📥`)
             return
           }
           // A-H2/G1: vision tidak lewat runMemberAgent — tolak di sini
@@ -1190,16 +1266,24 @@ export function createAiPlugin(options: AiPluginOptions = {}): Plugin {
             // sebelum download + panggilan vision.
             void commandContext.sendPresence?.('composing').catch(() => {})
             reactToMessageFireAndForget(commandContext.whatsapp, commandContext.message, '⏳')
-            const downloaded = await commandContext.whatsapp.downloadMedia(commandContext.message, imageSource.source, {
-              maxBytes: 10 * 1024 * 1024,
+            const downloaded = await commandContext.whatsapp.downloadMedia(commandContext.message, mediaSource.source, {
+              maxBytes: mediaClass === 'image' ? 10 * 1024 * 1024 : 20 * 1024 * 1024,
               timeoutMs: 25_000,
             })
-            const base64 = Buffer.from(downloaded.data).toString('base64')
-            const mime = downloaded.mimeType || 'image/jpeg'
-            const dataUrl = `data:${mime};base64,${base64}`
 
-            const prompt = rawPrompt || (quotedText ? `Perhatikan gambar ini berdasarkan konteks berikut:\n"${quotedText}"` : undefined)
-            const result = await describeImageWithAi(dataUrl, prompt, { onUsage: recordVisionUsage })
+            const prompt =
+              rawPrompt ||
+              (quotedText
+                ? `Perhatikan ${MEDIA_NOUN_ID[mediaClass]} ini berdasarkan konteks berikut:\n"${quotedText}"`
+                : undefined)
+            const result = await describeMediaWithAi(prompt, {
+              buffer: Buffer.from(downloaded.data),
+              mimeType: downloaded.mimeType || mediaSource.classified.mimeType,
+              fileName: mediaSource.descriptor?.fileName,
+              mediaClass,
+              userKey: senderJid,
+              onUsage: recordVisionUsage,
+            })
             const formattedResult = formatToWhatsApp(sanitizeReply(result, commandContext.logger))
             // !vn: balasan vision juga dipaksa jadi voice note; bila
             // sintesis/kirim gagal, jatuh kembali ke balasan teks.
@@ -1223,14 +1307,21 @@ export function createAiPlugin(options: AiPluginOptions = {}): Plugin {
               memory,
               commandContext.message.remoteJid,
               senderJid,
-              prompt ?? '[Kirim Gambar]',
+              prompt ?? `[Kirim ${MEDIA_NOUN_ID[mediaClass]}]`,
               formattedResult,
               commandContext.logger,
             )
             reactToMessageFireAndForget(commandContext.whatsapp, commandContext.message, '✅')
           } catch (error) {
-            commandContext.logger.warn({ errorName: error instanceof Error ? error.name : 'UnknownError' }, 'ai vision failed')
-            await commandContext.reply('Gambarnya kurang jelas atau lagi gagal diproses nih, coba foto yang lebih terang ya~ 🔍📷')
+            commandContext.logger.warn(
+              {
+                errorName: error instanceof Error ? error.name : 'UnknownError',
+                errorKind: error instanceof MultimodalMediaError ? error.kind : undefined,
+                mediaClass,
+              },
+              'ai media understanding failed',
+            )
+            await commandContext.reply(mediaFailureUserMessage(error, mediaClass))
             reactToMessageFireAndForget(commandContext.whatsapp, commandContext.message, '❌')
           }
           return
@@ -1503,6 +1594,9 @@ export function createAiPlugin(options: AiPluginOptions = {}): Plugin {
 
         const prefix = resolvePrefix(message)
         const isAudio = message.media?.kind === 'audio'
+        // VN (ptt) → STT existing persis; file audio (ptt=false) →
+        // pemahaman multimodal di Stage 3, bukan transkrip VN.
+        const isVoiceNote = isVoiceNoteDescriptor(message.media)
         const rawText = (message.text ?? '').trim()
         if (message.media?.kind === 'image' && (!rawText || (!rawText.startsWith(prefix) && !rawText.startsWith(context.config.commandPrefix)))) {
           recordRecentImage(message)
@@ -1612,7 +1706,7 @@ export function createAiPlugin(options: AiPluginOptions = {}): Plugin {
           }
         }
 
-        if (isAudio && whatsapp.downloadMedia) {
+        if (isVoiceNote && whatsapp.downloadMedia) {
           void sendPresence('composing')
           // P0 STT guardrails (audit 2026-12-08): semua pagar dicek SEBELUM
           // download/transkrip, supaya CPU tidak terbakar untuk VN yang
@@ -1683,7 +1777,7 @@ export function createAiPlugin(options: AiPluginOptions = {}): Plugin {
         }
 
         // If user just tagged @Chlona with no text and no media
-        if (!instruction && !extractImageSourceFromMessage(message)) {
+        if (!instruction && !extractMediaSourceFromMessage(message)) {
           await whatsapp.sendText(
             message.remoteJid,
             `Halo${message.pushName ? ` *${message.pushName}*` : ''}! 👋 Ada yang bisa kubantu? Kamu bisa langsung ngobrol sama aku atau minta jalankan fitur (contoh: *Chlona play Duka Last Child* atau kirim foto sambil ketik *Chlona ubah jadi stiker*).`,
@@ -1740,46 +1834,62 @@ export function createAiPlugin(options: AiPluginOptions = {}): Plugin {
         let streamSession: StreamingReplySession | undefined
         let ackSent = false
         try {
-          // Stage 3: Multimodal Image Vision on mention (when not a sticker/hd/nobg command).
-          // Permintaan edit/warna atas gambar terlampir/di-reply bukan
-          // vision — jatuh ke Stage 4/agent (flow_studio) bila agent
-          // tersedia, supaya Chlona tidak mengaku tidak bisa mewarnai.
-          const imageSource = extractImageSourceFromMessage(message)
-          if (
-            imageSource &&
-            whatsapp.downloadMedia &&
-            !(isImageEditRequestText(instruction, message.quotedText) && getAgentService())
-          ) {
-            // A-H2/G1: lihat catatan di 1A (!ai vision) — tolak sebelum
-            // mengunduh/membakar token; pesan §9.2 via sendText (pola
-            // yang sama dengan semua pesan gagal jalur mention).
+          // Stage 3: Pemahaman media pada mention (gambar/video/file
+          // audio/dokumen, direct atau quoted): cookies multimodal
+          // utama, Flash-Lite fallback gambar. Permintaan edit/warna
+          // atas GAMBAR bukan tugas pemahaman — jatuh ke Stage 4/agent
+          // (flow_studio) bila agent tersedia.
+          const mediaSource = extractMediaSourceFromMessage(message)
+          const isImageEditBypass =
+            mediaSource?.classified.mediaClass === 'image' &&
+            isImageEditRequestText(instruction, message.quotedText) &&
+            Boolean(getAgentService())
+          if (mediaSource && whatsapp.downloadMedia && !isImageEditBypass) {
+            const mediaClass = mediaSource.classified.mediaClass
+            // A-H2/G1: lihat catatan di 1A — tolak sebelum mengunduh/
+            // membakar token; pesan §9.2 via sendText.
             if (isDailyCapReached()) {
               await whatsapp.sendText(message.remoteJid, DAILY_USAGE_LIMIT_MESSAGE)
               return
             }
             try {
-              const downloaded = await whatsapp.downloadMedia(message, imageSource.source, {
-                maxBytes: 10 * 1024 * 1024,
+              const downloaded = await whatsapp.downloadMedia(message, mediaSource.source, {
+                maxBytes: mediaClass === 'image' ? 10 * 1024 * 1024 : 20 * 1024 * 1024,
                 timeoutMs: 25_000,
               })
-              const base64 = Buffer.from(downloaded.data).toString('base64')
-              const mime = downloaded.mimeType || 'image/jpeg'
-              const dataUrl = `data:${mime};base64,${base64}`
-              const visionPrompt = instruction || (message.quotedText ? `Perhatikan gambar ini berdasarkan konteks: "${message.quotedText}"` : undefined)
-              const result = await describeImageWithAi(dataUrl, visionPrompt, { onUsage: recordVisionUsage })
+              const mediaPrompt =
+                instruction ||
+                (message.quotedText
+                  ? `Perhatikan ${MEDIA_NOUN_ID[mediaClass]} ini berdasarkan konteks: "${message.quotedText}"`
+                  : undefined)
+              const result = await describeMediaWithAi(mediaPrompt, {
+                buffer: Buffer.from(downloaded.data),
+                mimeType: downloaded.mimeType || mediaSource.classified.mimeType,
+                fileName: mediaSource.descriptor?.fileName,
+                mediaClass,
+                userKey: senderJid,
+                onUsage: recordVisionUsage,
+              })
               const formattedResult = formatToWhatsApp(sanitizeReply(result, context.logger))
               await whatsapp.sendText(message.remoteJid, formattedResult)
               await appendExchangeAfterDelivery(
                 memory,
                 message.remoteJid,
                 senderJid,
-                visionPrompt ?? '[Gambar]',
+                mediaPrompt ?? `[${MEDIA_NOUN_ID[mediaClass]}]`,
                 formattedResult,
                 context.logger,
               )
             } catch (error) {
-              context.logger.warn({ errorName: error instanceof Error ? error.name : 'UnknownError' }, 'mention vision failed')
-              await whatsapp.sendText(message.remoteJid, 'Gambarnya kurang jelas atau gagal diproses nih, coba kirim ulang ya~ 🔍📷')
+              context.logger.warn(
+                {
+                  errorName: error instanceof Error ? error.name : 'UnknownError',
+                  errorKind: error instanceof MultimodalMediaError ? error.kind : undefined,
+                  mediaClass,
+                },
+                'mention media understanding failed',
+              )
+              await whatsapp.sendText(message.remoteJid, mediaFailureUserMessage(error, mediaClass))
             }
             return
           }
@@ -1798,7 +1908,7 @@ export function createAiPlugin(options: AiPluginOptions = {}): Plugin {
           ackSent = true
           const history = (await memory?.getHistory(message.remoteJid, senderJid)) ?? []
           const agentSvc = getAgentService()
-          const wantsVoice = isVoiceResponseRequested(boundedInstruction, isAudio)
+          const wantsVoice = isVoiceResponseRequested(boundedInstruction, isVoiceNote)
           if (agentSvc && !wantsVoice) {
             streamSession = createStreamingReplySession(whatsapp, message.remoteJid, {
               enabled: options.streamingEditEnabled,
@@ -2336,7 +2446,10 @@ export function createAiPlugin(options: AiPluginOptions = {}): Plugin {
             const dataUrl = `data:${mime};base64,${base64}`
 
             const prompt = commandContext.args.join(' ').trim() || undefined
-            const result = await describeImageWithAi(dataUrl, prompt, { onUsage: recordVisionUsage })
+            const result = await describeImageWithAi(dataUrl, prompt, {
+              onUsage: recordVisionUsage,
+              userKey: commandContext.message.senderJid ?? commandContext.message.remoteJid,
+            })
             await commandContext.reply(`🤖 *Analisis Gambar (AI Vision):*\n\n${result}`)
           } catch (error) {
             commandContext.logger.warn({ errorName: error instanceof Error ? error.name : 'UnknownError' }, 'img2text command failed')
@@ -2384,7 +2497,11 @@ export function createAiPlugin(options: AiPluginOptions = {}): Plugin {
             const result = await describeImageWithAi(
               dataUrl,
               'Ekstrak dan salin seluruh teks yang tertulis di dalam gambar ini secara presisi dan lengkap. Tuliskan ulang teksnya saja tanpa basa-basi atau analisis visual.',
-              { maxTokens: 1_200, onUsage: recordVisionUsage },
+              {
+                maxTokens: 1_200,
+                onUsage: recordVisionUsage,
+                userKey: commandContext.message.senderJid ?? commandContext.message.remoteJid,
+              },
             )
             await commandContext.reply(`🔍 *Hasil Ekstraksi Teks (OCR):*\n\n${result}`)
           } catch (error) {

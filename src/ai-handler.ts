@@ -1,6 +1,13 @@
 import OpenAI from 'openai'
 import { buildNowWibHeader, buildPersonaSystemPrompt, CHLONA_CANONICAL_SAFETY_BLOCK, CHLONA_PERSONA_DIET } from './services/ai-persona-engine.js'
 import { classifyAiError, DailyUsageLimitError, formatRateLimitWait, isRateLimitError, noteRateLimit, parseRateLimitResetMs, sleep, waitForRateLimitGate } from './services/rate-limit-gate.js'
+import {
+  buildMultimodalPrompt,
+  describeMediaWithCookies,
+  MultimodalMediaError,
+  type MultimodalMediaClass,
+  type MultimodalRunner,
+} from './services/multimodal-media-service.js'
 
 /**
  * Generic OpenAI-compatible AI provider.
@@ -276,26 +283,65 @@ export function createAiHandler(options: AiHandlerOptions = {}): (message: strin
 /** Default handler instance; configured lazily from env (AI_API_KEY, AI_MODEL, ...). */
 export const chatCompletion = createAiHandler()
 
+export interface DescribeImageOptions {
+  apiKey?: string
+  baseUrl?: string
+  model?: string
+  maxTokens?: number
+  onUsage?: (inputTokens: number, outputTokens: number) => void
+  // Vision Gemini direct (11 Des 2026): key + fetch bisa disuntik
+  // untuk tes; default dari env GEMINI_API_KEY + fetch global.
+  geminiApiKey?: string
+  fetchImpl?: typeof fetch
+  /**
+   * Identitas pemanggil untuk cap multimodal cookies. Jalur cookies
+   * HANYA dicoba bila userKey terisi (semua pemanggil produksi mengisinya):
+   * tanpa userKey perilaku lama persis — tes hermetik tidak pernah
+   * menyentuh sidecar/kredit walau cookies file ada di checkout.
+   */
+  userKey?: string
+  /** Injectable untuk tes hermetik jalur multimodal. */
+  multimodalRunner?: MultimodalRunner
+  multimodalCookiesPath?: string
+  multimodalEnv?: NodeJS.ProcessEnv
+  multimodalNow?: () => Date
+}
+
 export async function describeImageWithAi(
   dataUrl: string,
   prompt?: string,
-  options: {
-    apiKey?: string
-    baseUrl?: string
-    model?: string
-    maxTokens?: number
-    onUsage?: (inputTokens: number, outputTokens: number) => void
-    // Vision Gemini direct (11 Des 2026): key + fetch bisa disuntik
-    // untuk tes; default dari env GEMINI_API_KEY + fetch global.
-    geminiApiKey?: string
-    fetchImpl?: typeof fetch
-  } = {},
+  options: DescribeImageOptions = {},
 ): Promise<string> {
   const userPrompt = prompt?.trim() || 'Deskripsikan isi gambar ini secara singkat, padat, dan akurat dalam bahasa Indonesia yang santai dan natural.'
   const maxTokens = options.maxTokens ?? 1_200
 
-  // Jalur utama: Gemini 3.5 Flash-Lite direct. Benchmark 11 Des 2026:
-  // nemotron gateway 429 di semua gambar uji, Flash-Lite direct
+  // Jalur UTAMA (keputusan Vallen 11 Des 2026 malam): multimodal via
+  // cookies. Gagal apa pun (disabled/no-cookies/cap/auth/limit/timeout/
+  // refusal) jatuh ke Flash-Lite di bawah, sekali saja. Kill switch
+  // MULTIMODAL_COOKIES_PRIMARY=0 atau tanpa cookies file = perilaku lama.
+  if (options.userKey) {
+    const parsed = parseImageDataUrl(dataUrl)
+    if (parsed) {
+      try {
+        const result = await describeMediaWithCookies({
+          prompt: buildMultimodalPrompt('image', prompt),
+          files: [{ buffer: Buffer.from(parsed.base64, 'base64'), mimeType: parsed.mimeType }],
+          mediaClass: 'image',
+          userKey: options.userKey,
+          runner: options.multimodalRunner,
+          cookiesPath: options.multimodalCookiesPath,
+          env: options.multimodalEnv,
+          now: options.multimodalNow,
+        })
+        return boundedOutput(result.text)
+      } catch {
+        // Observabilitas attempt sudah dicatat service; lanjut fallback.
+      }
+    }
+  }
+
+  // Fallback pertama: Gemini 3.5 Flash-Lite direct. Benchmark 11 Des
+  // 2026: nemotron gateway 429 di semua gambar uji, Flash-Lite direct
   // 1,6-2,1 dtk akurat (OCR persis), free tier 500/hari.
   const geminiKey = (options.geminiApiKey ?? process.env.GEMINI_API_KEY)?.trim()
   if (geminiKey && isVisionGeminiPrimaryEnabled()) {
@@ -310,7 +356,7 @@ export async function describeImageWithAi(
       logVisionAttempt({
         engine: 'gemini-flash-lite',
         outcome: 'success',
-        reason: 'primary',
+        reason: 'fallback',
         latencyMs: Date.now() - startedAt,
         chars: text.length,
       })
@@ -321,7 +367,7 @@ export async function describeImageWithAi(
       logVisionAttempt({
         engine: 'gemini-flash-lite',
         outcome: 'failed',
-        reason: 'primary',
+        reason: 'fallback',
         latencyMs: Date.now() - startedAt,
         error: visionErrorLabel(error),
       })
@@ -335,7 +381,7 @@ export async function describeImageWithAi(
     })
   }
 
-  // Fallback: jalur lama persis (gateway OpenAI-compatible,
+  // Terakhir: jalur lama persis (gateway OpenAI-compatible,
   // AI_VISION_MODEL — produksi oc/nemotron-3.5-super-vl-free).
   const configuredKey = options.apiKey ?? process.env.AI_API_KEY
   const apiKey = configuredKey?.trim()
@@ -381,7 +427,7 @@ export async function describeImageWithAi(
     logVisionAttempt({
       engine: 'vision-gateway',
       outcome: 'success',
-      reason: 'fallback',
+      reason: 'last-resort',
       latencyMs: Date.now() - fallbackStartedAt,
       chars: text.length,
     })
@@ -390,7 +436,7 @@ export async function describeImageWithAi(
     logVisionAttempt({
       engine: 'vision-gateway',
       outcome: 'failed',
-      reason: 'fallback',
+      reason: 'last-resort',
       latencyMs: Date.now() - fallbackStartedAt,
       error: visionErrorLabel(error),
     })
@@ -412,7 +458,7 @@ function isVisionGeminiPrimaryEnabled(): boolean {
 interface VisionAttemptLog {
   readonly engine: 'gemini-flash-lite' | 'vision-gateway'
   readonly outcome: 'success' | 'failed' | 'skipped'
-  readonly reason: 'primary' | 'fallback' | 'disabled' | 'no-key'
+  readonly reason: 'fallback' | 'last-resort' | 'disabled' | 'no-key'
   readonly latencyMs: number
   readonly chars?: number
   readonly error?: string
@@ -513,3 +559,43 @@ async function describeImageViaGemini(
 
   return text
 }
+
+export interface DescribeMediaOptions extends DescribeImageOptions {
+  readonly buffer: Buffer
+  readonly mimeType?: string
+  readonly fileName?: string
+  readonly mediaClass: MultimodalMediaClass
+}
+
+/**
+ * Pemahaman media utilitas (keputusan Vallen 11 Des 2026): urutan
+ * cookies multimodal (utama) → Flash-Lite (fallback, gambar saja) →
+ * gateway nemotron (terakhir, gambar saja). Video/file audio/dokumen
+ * tidak punya jalur fallback lama — kegagalan cookies dilempar sebagai
+ * MultimodalMediaError terstruktur supaya pemanggil menjawab jujur
+ * per kind (cap/disabled/no-cookies/invalid-media/limit/...).
+ * Voice note tidak pernah masuk sini (routing plugin menjaga STT).
+ */
+export async function describeMediaWithAi(
+  prompt: string | undefined,
+  options: DescribeMediaOptions,
+): Promise<string> {
+  if (options.mediaClass === 'image') {
+    const mime = options.mimeType?.split(';')[0]?.trim().toLowerCase() || 'image/jpeg'
+    const dataUrl = `data:${mime};base64,${options.buffer.toString('base64')}`
+    return describeImageWithAi(dataUrl, prompt, options)
+  }
+  const result = await describeMediaWithCookies({
+    prompt: buildMultimodalPrompt(options.mediaClass, prompt),
+    files: [{ buffer: options.buffer, mimeType: options.mimeType, fileName: options.fileName }],
+    mediaClass: options.mediaClass,
+    userKey: options.userKey,
+    runner: options.multimodalRunner,
+    cookiesPath: options.multimodalCookiesPath,
+    env: options.multimodalEnv,
+    now: options.multimodalNow,
+  })
+  return boundedOutput(result.text)
+}
+
+export { MultimodalMediaError }

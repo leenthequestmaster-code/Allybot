@@ -19,6 +19,14 @@ export interface CoreMediaDescriptor {
   readonly height?: number
   readonly durationSeconds?: number
   readonly quoted?: boolean
+  /**
+   * Khusus audio: true = voice note (push-to-talk, jalur STT),
+   * false = file audio (jalur multimodal). Undefined = tidak diketahui
+   * (descriptor lama/mock) — perlakukan sebagai voice note.
+   */
+  readonly ptt?: boolean
+  /** Nama file asli (dokumen/audio), untuk ekstensi/format saja. */
+  readonly fileName?: string
 }
 export interface CoreMessageKey {
   readonly id: string
