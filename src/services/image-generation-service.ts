@@ -64,7 +64,7 @@ export async function generateImageWithAi(
   const effectivePrompt = options.negativePrompt ? `${cleanPrompt}. Avoid: ${options.negativePrompt}` : cleanPrompt
   const timeoutMs = options.timeoutMs ?? 120_000
 
-  // 1. Primary: Google Flow (Nano Banana 2.1) — supports T2I, I2I, and multi-image output
+  // 1. Primary: Google Flow (Nano Banana 3) — supports T2I, I2I, and multi-image output
   if (options.flowEnabled !== false) {
     try {
       const flowResult = await generateFlowImage({

@@ -5,6 +5,32 @@ import crypto from 'node:crypto'
 import { chromium, type Browser, type BrowserContext, type Cookie } from 'playwright'
 import sharp from 'sharp'
 
+// Model gambar Google Flow yang diminta lewat directive teks di akhir prompt.
+// Otomasi ini tidak mengklik seleksi model di UI Flow; directive inilah
+// satu-satunya penentu model, jadi ganti model berikutnya cukup ubah
+// konstanta ini (atau override per-deploy lewat env FLOW_IMAGE_MODEL).
+export const FLOW_IMAGE_MODEL_NAME = 'Nano Banana 3'
+
+export function flowImageModelName(env: NodeJS.ProcessEnv = process.env): string {
+  const override = env.FLOW_IMAGE_MODEL?.trim()
+  return override ? override : FLOW_IMAGE_MODEL_NAME
+}
+
+export function buildFlowImageDirective(
+  prompt: string,
+  referenceCount: number,
+  modelName: string = flowImageModelName(),
+): string {
+  const trimmed = prompt.trim()
+  if (referenceCount > 1) {
+    return `Using all ${referenceCount} uploaded reference images, ${trimmed} (generate image with ${modelName})`
+  }
+  if (referenceCount === 1) {
+    return `Using the uploaded reference image, ${trimmed} (generate image with ${modelName})`
+  }
+  return `${trimmed} (generate image with ${modelName})`
+}
+
 export interface FlowImageOptions {
   readonly prompt: string
   readonly imageBuffer?: Buffer
@@ -150,11 +176,7 @@ export async function generateFlowImage(options: FlowImageOptions): Promise<Flow
     const editor = page.locator('div.ProseMirror[role="textbox"], div.ProseMirror').first()
     await editor.waitFor({ state: 'visible', timeout: 10_000 })
     await editor.click()
-    const directive = refBuffers.length > 1
-      ? `Using all ${refBuffers.length} uploaded reference images, ${options.prompt.trim()} (generate image with Nano Banana 2.1)`
-      : refBuffers.length === 1
-        ? `Using the uploaded reference image, ${options.prompt.trim()} (generate image with Nano Banana 2.1)`
-        : `${options.prompt.trim()} (generate image with Nano Banana 2.1)`
+    const directive = buildFlowImageDirective(options.prompt, refBuffers.length)
     await editor.fill(directive)
     await page.waitForTimeout(600)
 
@@ -203,7 +225,7 @@ export async function generateFlowImage(options: FlowImageOptions): Promise<Flow
     }
 
     if (readyUrls.length === 0) {
-      throw new Error('FLOW_IMAGE_TIMEOUT: Hasil gambar Nano Banana 2.1 belum selesai tepat waktu.')
+      throw new Error(`FLOW_IMAGE_TIMEOUT: Hasil gambar ${flowImageModelName()} belum selesai tepat waktu.`)
     }
 
     const images: FlowGeneratedImage[] = []
