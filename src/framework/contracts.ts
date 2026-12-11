@@ -77,9 +77,25 @@ export interface CoreGroupParticipantUpdate {
   readonly at: number
 }
 
+export type WhatsAppSendPriority = 'high' | 'normal' | 'low'
+
 export interface WhatsAppSendOptions {
   readonly mentions?: readonly string[]
   readonly mentionAll?: boolean
+  /**
+   * Lane antrean SendGate. Total rate tidak berubah (burst 10, refill
+   * 1/120ms); prioritas hanya menentukan urutan saat token habis.
+   * Default 'normal'. 'high' untuk balasan interaktif yang ditunggu user,
+   * 'low' untuk broadcast/DM massal/edit streaming.
+   */
+  readonly priority?: WhatsAppSendPriority
+}
+
+/** Key pesan yang baru terkirim; cukup untuk edit/reaction berikutnya. */
+export interface WhatsAppSentMessageKey {
+  readonly id: string
+  readonly remoteJid: string
+  readonly fromMe: boolean
 }
 export type WhatsAppMediaSource = 'direct' | 'quoted'
 export interface WhatsAppMediaLimits {
@@ -144,7 +160,13 @@ export interface WhatsAppPort {
   onMessage(listener: (message: CoreMessage) => Promise<void> | void): () => void
   onGroupParticipantUpdate(listener: (event: CoreGroupParticipantUpdate) => Promise<void> | void): () => void
   onConnectionState(listener: (event: CoreConnectionState) => Promise<void> | void): () => void
-  sendText(remoteJid: string, text: string, options?: WhatsAppSendOptions): Promise<void>
+  sendText(remoteJid: string, text: string, options?: WhatsAppSendOptions): Promise<WhatsAppSentMessageKey | undefined>
+  /**
+   * Edit pesan yang sudah terkirim (mis. streaming jawaban AI). Melewati
+   * SendGate dengan lane default 'low'. Throw saat gagal supaya caller
+   * bisa fallback (mis. kirim pesan baru).
+   */
+  editText?(remoteJid: string, key: WhatsAppSentMessageKey, text: string, options?: WhatsAppSendOptions): Promise<void>
   sendSoundSticker?(remoteJid: string, payload: {
     readonly sticker: Uint8Array
     readonly audio: Uint8Array
@@ -197,7 +219,7 @@ export interface WhatsAppPort {
   getProfilePictureUrl?(jid: string, type?: 'preview' | 'image', timeoutMs?: number): Promise<string | undefined>
   sendImage?(remoteJid: string, imageUrl: string, caption?: string): Promise<void>
   downloadMedia?(message: CoreMessage, source: WhatsAppMediaSource, limits: WhatsAppMediaLimits): Promise<WhatsAppMediaPayload>
-  sendMedia?(remoteJid: string, payload: WhatsAppMediaPayload): Promise<void>
+  sendMedia?(remoteJid: string, payload: WhatsAppMediaPayload, options?: WhatsAppSendOptions): Promise<void>
   sendMediaAlbum?(
     remoteJid: string,
     items: readonly WhatsAppMediaPayload[],
