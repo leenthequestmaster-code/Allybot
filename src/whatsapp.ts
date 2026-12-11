@@ -43,6 +43,8 @@ import type {
   WhatsAppMediaLimits,
   WhatsAppMediaPayload,
   WhatsAppSendOptions,
+  WhatsAppSendPriority,
+  WhatsAppSentMessageKey,
 } from './framework/contracts.js'
 import { AllybotError, statusCodeFromError } from './errors.js'
 import type { AppLogger } from './logger.js'
@@ -319,6 +321,42 @@ async function withTimeout<T>(promise: Promise<T>, timeoutMs: number, operation:
   }
 }
 
+export type SendPriority = WhatsAppSendPriority
+
+/**
+ * Dispatch satu batch pesan: chat berbeda jalan paralel, urutan dalam
+ * chat yang sama (remoteJid sama) dipertahankan serial. Sebelumnya
+ * emitMessages memproses batch serial global, jadi satu turn AI lambat
+ * menahan pesan chat lain dalam batch yang sama. `dispatch` diharapkan
+ * menangani error listener-nya sendiri (emitMessages memakai
+ * Promise.allSettled + log per listener); bila dispatch tetap throw,
+ * pesan berikutnya di chat yang sama tetap jalan dan error pertama
+ * dilempar ulang setelah semua chat selesai.
+ */
+export async function dispatchByChat<T extends { readonly remoteJid: string }>(
+  messages: readonly T[],
+  dispatch: (message: T) => Promise<void>,
+): Promise<void> {
+  const chains = new Map<string, Promise<void>>()
+  let firstError: unknown
+  let hasError = false
+  for (const message of messages) {
+    const previous = chains.get(message.remoteJid) ?? Promise.resolve()
+    const next = previous
+      .catch(() => undefined)
+      .then(() => dispatch(message))
+      .catch((error: unknown) => {
+        if (!hasError) {
+          hasError = true
+          firstError = error
+        }
+      })
+    chains.set(message.remoteJid, next)
+  }
+  await Promise.all(chains.values())
+  if (hasError) throw firstError
+}
+
 export class SendGate {
   private tokens: number
   private readonly maxTokens: number
@@ -333,6 +371,15 @@ export class SendGate {
     reject: (err: Error) => void
     timer: NodeJS.Timeout
   }[] = []
+  // Lane prioritas antrean permit kirim. Token bucket tidak berubah
+  // (burst + refill sama); lane hanya menentukan urutan saat token
+  // habis: high -> normal -> low, FIFO di dalam lane yang sama.
+  private readonly sendWaiters: Record<SendPriority, { resolve: () => void }[]> = {
+    high: [],
+    normal: [],
+    low: [],
+  }
+  private sendPumpTimer: NodeJS.Timeout | undefined
 
   constructor(options: {
     maxBurst?: number
@@ -360,6 +407,10 @@ export class SendGate {
     return this.mediaWaiters.length
   }
 
+  getSendWaiterCount(): number {
+    return this.sendWaiters.high.length + this.sendWaiters.normal.length + this.sendWaiters.low.length
+  }
+
   getRejectionCount(): number {
     return this.totalRejections
   }
@@ -374,15 +425,35 @@ export class SendGate {
     }
   }
 
-  async acquireSendPermit(): Promise<void> {
-    while (true) {
-      this.refillTokens()
-      if (this.tokens > 0) {
-        this.tokens -= 1
-        return
-      }
-      const waitMs = Math.max(50, this.refillIntervalMs - (Date.now() - this.lastRefill))
-      await new Promise((resolve) => setTimeout(resolve, waitMs))
+  async acquireSendPermit(priority: SendPriority = 'normal'): Promise<void> {
+    this.refillTokens()
+    // Fast path hanya bila tidak ada yang antre, supaya pendatang baru
+    // tidak menyerobot waiter lama (termasuk lane rendah yang sudah
+    // menunggu lama) selama token masih tersedia untuk mereka.
+    if (this.tokens > 0 && this.getSendWaiterCount() === 0) {
+      this.tokens -= 1
+      return
+    }
+    await new Promise<void>((resolve) => {
+      this.sendWaiters[priority].push({ resolve })
+      this.pumpSendWaiters()
+    })
+  }
+
+  private pumpSendWaiters(): void {
+    this.refillTokens()
+    while (this.tokens > 0) {
+      const next = this.sendWaiters.high.shift() ?? this.sendWaiters.normal.shift() ?? this.sendWaiters.low.shift()
+      if (!next) break
+      this.tokens -= 1
+      next.resolve()
+    }
+    if (this.getSendWaiterCount() > 0 && !this.sendPumpTimer) {
+      const waitMs = Math.max(1, this.refillIntervalMs - (Date.now() - this.lastRefill))
+      this.sendPumpTimer = setTimeout(() => {
+        this.sendPumpTimer = undefined
+        this.pumpSendWaiters()
+      }, waitMs)
     }
   }
 
@@ -553,9 +624,9 @@ export class WhatsAppConnection implements WhatsAppPort, NativeQuickReplyTranspo
     return () => this.connectionListeners.delete(listener)
   }
 
-  async sendText(remoteJid: string, text: string, options?: WhatsAppSendOptions): Promise<void> {
+  async sendText(remoteJid: string, text: string, options?: WhatsAppSendOptions): Promise<WhatsAppSentMessageKey | undefined> {
     const socket = this.requireSocket()
-    await this.sendGate.acquireSendPermit()
+    await this.sendGate.acquireSendPermit(options?.priority ?? 'normal')
     const getPNForLID = (socket as unknown as {
       signalRepository?: { lidMapping?: { getPNForLID?: (lid: string) => Promise<string | null> } }
     }).signalRepository?.lidMapping?.getPNForLID
@@ -613,7 +684,33 @@ export class WhatsAppConnection implements WhatsAppPort, NativeQuickReplyTranspo
           linkPreview: null,
         }
       : { text: normalizedText, linkPreview: null }
-    await withTimeout(socket.sendMessage(remoteJid, content), 20_000, 'framework text response')
+    const sent = await withTimeout(socket.sendMessage(remoteJid, content), 20_000, 'framework text response')
+    const key = sent?.key
+    if (!key?.id) return undefined
+    return { id: key.id, remoteJid: key.remoteJid ?? remoteJid, fromMe: Boolean(key.fromMe) }
+  }
+
+  /**
+   * Edit pesan terkirim (streaming jawaban). Ikut budget SendGate yang
+   * sama dengan lane default 'low' supaya edit berkala tidak mengalahkan
+   * balasan interaktif. Throw saat gagal; caller yang memutuskan fallback.
+   */
+  async editText(
+    remoteJid: string,
+    key: WhatsAppSentMessageKey,
+    text: string,
+    options?: WhatsAppSendOptions,
+  ): Promise<void> {
+    const socket = this.requireSocket()
+    await this.sendGate.acquireSendPermit(options?.priority ?? 'low')
+    await withTimeout(
+      socket.sendMessage(remoteJid, {
+        text,
+        edit: { id: key.id, remoteJid: key.remoteJid, fromMe: key.fromMe },
+      }),
+      20_000,
+      'framework text edit',
+    )
   }
 
   async groupLeave(groupJid: string): Promise<void> {
@@ -794,11 +891,11 @@ export class WhatsAppConnection implements WhatsAppPort, NativeQuickReplyTranspo
     }
   }
 
-  async sendMedia(remoteJid: string, payload: WhatsAppMediaPayload): Promise<void> {
+  async sendMedia(remoteJid: string, payload: WhatsAppMediaPayload, options?: WhatsAppSendOptions): Promise<void> {
     const socket = this.requireSocket()
     const releaseMediaSlot = await this.sendGate.acquireMediaSlot()
     try {
-      await this.sendGate.acquireSendPermit()
+      await this.sendGate.acquireSendPermit(options?.priority ?? 'normal')
       const data = Buffer.from(payload.data)
       if (!remoteJid || data.length === 0 || data.length > MEDIA_SEND_MAX_BYTES) throw new Error('Media payload is out of bounds')
       const mimeType = payload.mimeType.trim().toLowerCase()
@@ -963,7 +1060,7 @@ export class WhatsAppConnection implements WhatsAppPort, NativeQuickReplyTranspo
     if (typeof socket.updateMemberLabel !== 'function') {
       throw new Error('updateMemberLabel tidak tersedia di transport Baileys ini')
     }
-    await this.sendGate.acquireSendPermit()
+    await this.sendGate.acquireSendPermit('low')
     await withTimeout(socket.updateMemberLabel(groupJid, label.slice(0, 30)), 25_000, 'update member label')
   }
 
@@ -989,11 +1086,14 @@ export class WhatsAppConnection implements WhatsAppPort, NativeQuickReplyTranspo
   private async _sendMediaAlbumInternal(
     remoteJid: string,
     items: readonly WhatsAppMediaPayload[],
-    _options?: WhatsAppSendOptions,
+    options?: WhatsAppSendOptions,
   ): Promise<void> {
+    // Album = kiriman massal multi-pesan; default lane rendah kecuali
+    // caller menyatakan ini balasan interaktif lewat options.priority.
+    const priority = options?.priority ?? 'low'
     if (items.length === 0) return
     if (items.length === 1) {
-      await this.sendMedia(remoteJid, items[0])
+      await this.sendMedia(remoteJid, items[0], { priority })
       return
     }
 
@@ -1025,7 +1125,7 @@ export class WhatsAppConnection implements WhatsAppPort, NativeQuickReplyTranspo
 
     let parentResult: Awaited<ReturnType<WASocket['sendMessage']>> | undefined
     try {
-      await this.sendGate.acquireSendPermit()
+      await this.sendGate.acquireSendPermit(priority)
       parentResult = await withTimeout(
         socket.sendMessage(remoteJid, {
           album: {
@@ -1042,7 +1142,7 @@ export class WhatsAppConnection implements WhatsAppPort, NativeQuickReplyTranspo
         'Album parent send failed; falling back to sequential sendMedia',
       )
       for (const item of items) {
-        await this.sendMedia(remoteJid, item)
+        await this.sendMedia(remoteJid, item, { priority })
       }
       return
     }
@@ -1050,7 +1150,7 @@ export class WhatsAppConnection implements WhatsAppPort, NativeQuickReplyTranspo
     if (!parentResult?.key) {
       this.logger.warn({ remoteJid, itemCount: items.length }, 'Album parent returned no message key; falling back to sequential sendMedia')
       for (const item of items) {
-        await this.sendMedia(remoteJid, item)
+        await this.sendMedia(remoteJid, item, { priority })
       }
       return
     }
@@ -1058,7 +1158,7 @@ export class WhatsAppConnection implements WhatsAppPort, NativeQuickReplyTranspo
     for (const { payload, data, mimeType } of validatedItems) {
       const releaseMediaSlot = await this.sendGate.acquireMediaSlot()
       try {
-        await this.sendGate.acquireSendPermit()
+        await this.sendGate.acquireSendPermit(priority)
         const content = payload.kind === 'video'
           ? {
               video: data,
@@ -1697,14 +1797,14 @@ export class WhatsAppConnection implements WhatsAppPort, NativeQuickReplyTranspo
       } satisfies CoreMessage
     }))).filter((message): message is CoreMessage => Boolean(message))
 
-    for (const message of normalized) {
+    await dispatchByChat(normalized, async (message) => {
       const results = await Promise.allSettled([...this.messageListeners].map((listener) => listener(message)))
       for (const result of results) {
         if (result.status === 'rejected') {
           this.logger.error({ err: result.reason, messageId: message.id }, 'core message listener failed')
         }
       }
-    }
+    })
   }
 
   private async emitGroupParticipantUpdate(

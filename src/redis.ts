@@ -88,6 +88,13 @@ return length
 // Observability for fail-soft catches: log only the error class name and the
 // failing operation. Redis/ioredis error messages can embed the connection
 // URL (which may carry credentials), so the raw message must never be logged.
+export class RedisOperationTimeoutError extends Error {
+  constructor(operation: string, timeoutMs: number) {
+    super(`Redis operation ${operation} timed out after ${timeoutMs}ms`)
+    this.name = 'RedisOperationTimeoutError'
+  }
+}
+
 function safeErrorName(error: unknown): string {
   return error instanceof Error && error.name ? error.name : 'UnknownError'
 }
@@ -157,7 +164,7 @@ export class RedisService implements Service {
   async shutdown(): Promise<void> {
     if (this.client) {
       if (typeof this.client.quit === 'function') {
-        await this.client.quit().catch((error: unknown) => {
+        await this.withOperationTimeout('quit', this.client.quit()).catch((error: unknown) => {
           this.logger?.warn({ errorName: safeErrorName(error), operation: 'quit' }, 'Redis quit failed during shutdown')
         })
       } else if (typeof this.client.disconnect === 'function') {
@@ -186,6 +193,37 @@ export class RedisService implements Service {
     return `${prefix}:${key}`
   }
 
+  /**
+   * Batas waktu per operasi Redis (REDIS_OPERATION_TIMEOUT_MS, default
+   * 1.000ms). Sebelumnya operationTimeoutMs diparsing tapi tidak pernah
+   * dipakai, jadi Redis yang hang menahan ingress tanpa batas (dedup
+   * rememberOnce ada di jalur tiap pesan). Semua method publik di kelas
+   * ini sudah fail-soft (catch -> fallback), jadi timeout di sini cukup
+   * diubah menjadi throw yang ditangkap catch yang sama: caller menerima
+   * fallback yang sudah ada (mis. rememberOnce -> undefined, yang oleh
+   * isDuplicate di whatsapp.ts diperlakukan sebagai "Redis tidak bisa
+   * memutuskan" lalu dedup lokal yang mengambil alih). Operasi yang
+   * timeout mungkin tetap mendarat di server sesudahnya; untuk
+   * rememberOnce itu aman karena kunci NX yang terlanjur tertulis hanya
+   * membuat duplikat berikutnya terdeteksi, dan pesan pertama sudah
+   * dicatat di dedup lokal.
+   */
+  private async withOperationTimeout<T>(operation: string, promise: Promise<T>): Promise<T> {
+    const timeoutMs = this.config?.operationTimeoutMs ?? 1_000
+    if (!Number.isFinite(timeoutMs) || timeoutMs <= 0) return promise
+    let timer: NodeJS.Timeout | undefined
+    try {
+      return await Promise.race([
+        promise,
+        new Promise<T>((_, reject) => {
+          timer = setTimeout(() => reject(new RedisOperationTimeoutError(operation, timeoutMs)), timeoutMs)
+        }),
+      ])
+    } finally {
+      if (timer) clearTimeout(timer)
+    }
+  }
+
   async healthCheck(): Promise<RedisHealth> {
     if (!this.config || !this.client) {
       this.lastHealth = {
@@ -197,7 +235,7 @@ export class RedisService implements Service {
     }
 
     try {
-      const pong = await this.client.ping()
+      const pong = await this.withOperationTimeout('ping', this.client.ping())
       if (pong.toUpperCase() === 'PONG') {
         this.lastHealth = {
           status: 'healthy',
@@ -218,7 +256,7 @@ export class RedisService implements Service {
         status: 'unhealthy',
         checkedAt: new Date(this.clock()).toISOString(),
         attempts: 1,
-        error: 'unavailable',
+        error: error instanceof RedisOperationTimeoutError ? 'timeout' : 'unavailable',
       }
     }
     return this.lastHealth
@@ -227,7 +265,7 @@ export class RedisService implements Service {
   async get<T>(key: string): Promise<T | null> {
     if (!this.client) return null
     try {
-      const val = await this.client.get(this.prefixedKey(key))
+      const val = await this.withOperationTimeout('get', this.client.get(this.prefixedKey(key)))
       if (val === null) return null
       return JSON.parse(val) as T
     } catch (error) {
@@ -241,9 +279,9 @@ export class RedisService implements Service {
     try {
       const payload = JSON.stringify(value)
       if (ttlSeconds && ttlSeconds > 0) {
-        await this.client.set(this.prefixedKey(key), payload, 'EX', ttlSeconds)
+        await this.withOperationTimeout('set', this.client.set(this.prefixedKey(key), payload, 'EX', ttlSeconds))
       } else {
-        await this.client.set(this.prefixedKey(key), payload)
+        await this.withOperationTimeout('set', this.client.set(this.prefixedKey(key), payload))
       }
       return true
     } catch (error) {
@@ -255,7 +293,7 @@ export class RedisService implements Service {
   async del(key: string): Promise<boolean> {
     if (!this.client) return false
     try {
-      const count = await this.client.del(this.prefixedKey(key))
+      const count = await this.withOperationTimeout('del', this.client.del(this.prefixedKey(key)))
       return count > 0
     } catch (error) {
       this.logger?.warn({ errorName: safeErrorName(error), operation: 'del', key }, 'Redis del failed')
@@ -269,12 +307,12 @@ export class RedisService implements Service {
     if (!this.client) return undefined
 
     try {
-      const result = (await this.client.eval(
+      const result = (await this.withOperationTimeout('consumeFixedWindow', this.client.eval(
         RATE_WINDOW_SCRIPT,
         1,
         this.prefixedKey(`${namespace}:${key}`),
         windowMs.toString(),
-      )) as [number, number]
+      ))) as [number, number]
 
       const count = Number(result[0]) || 1
       const pttl = Number(result[1]) || windowMs
@@ -296,7 +334,7 @@ export class RedisService implements Service {
     try {
       // NX is what makes this a mutex: without it the SET overwrites any held
       // lock and every caller "acquires" the same lock simultaneously.
-      const ok = await this.client.set(this.prefixedKey(key), token, 'EX', ttlSeconds, 'NX')
+      const ok = await this.withOperationTimeout('acquireLock', this.client.set(this.prefixedKey(key), token, 'EX', ttlSeconds, 'NX'))
       return {
         available: true,
         acquired: ok === 'OK',
@@ -311,7 +349,7 @@ export class RedisService implements Service {
   async releaseLock(key: string, token: string): Promise<boolean> {
     if (!this.client) return false
     try {
-      const result = await this.client.eval(RELEASE_LOCK_SCRIPT, 1, this.prefixedKey(key), token)
+      const result = await this.withOperationTimeout('releaseLock', this.client.eval(RELEASE_LOCK_SCRIPT, 1, this.prefixedKey(key), token))
       return Number(result) === 1
     } catch (error) {
       this.logger?.warn({ errorName: safeErrorName(error), operation: 'releaseLock', key }, 'Redis lock release failed')
@@ -322,7 +360,7 @@ export class RedisService implements Service {
   async increment(key: string, ttlSeconds: number): Promise<number> {
     if (!this.client) return 0
     try {
-      const result = await this.client.eval(COUNTER_SCRIPT, 1, this.prefixedKey(key), ttlSeconds.toString())
+      const result = await this.withOperationTimeout('increment', this.client.eval(COUNTER_SCRIPT, 1, this.prefixedKey(key), ttlSeconds.toString()))
       return Number(result) || 0
     } catch (error) {
       this.logger?.warn({ errorName: safeErrorName(error), operation: 'increment', key }, 'Redis increment failed')
@@ -334,12 +372,12 @@ export class RedisService implements Service {
     if (!this.client) return []
     try {
       const start = typeof limit === 'number' && limit > 0 ? (-limit).toString() : '0'
-      const raw = (await this.client.eval(
+      const raw = (await this.withOperationTimeout('getBoundedList', this.client.eval(
         `return redis.call('LRANGE', KEYS[1], ARGV[1], -1)`,
         1,
         this.prefixedKey(key),
         start,
-      )) as string[]
+      ))) as string[]
       if (!Array.isArray(raw)) return []
       return raw.map((item) => JSON.parse(item) as T)
     } catch (error) {
@@ -352,14 +390,14 @@ export class RedisService implements Service {
     if (!this.client) return { available: false, accepted: false, droppedOldest: false }
     try {
       const payload = JSON.stringify(item)
-      const length = (await this.client.eval(
+      const length = (await this.withOperationTimeout('enqueueBounded', this.client.eval(
         ENQUEUE_SCRIPT,
         1,
         this.prefixedKey(key),
         payload,
         maxItems.toString(),
         ttlSeconds.toString(),
-      )) as number
+      ))) as number
       return {
         available: true,
         accepted: true,
@@ -374,7 +412,7 @@ export class RedisService implements Service {
   async cacheGet<T>(namespace: string, key: string): Promise<T | undefined> {
     if (!this.client) return undefined
     try {
-      const raw = await this.client.get(this.prefixedKey(`${namespace}:${key}`))
+      const raw = await this.withOperationTimeout('cacheGet', this.client.get(this.prefixedKey(`${namespace}:${key}`)))
       if (!raw) return undefined
       return JSON.parse(raw) as T
     } catch (error) {
@@ -387,7 +425,7 @@ export class RedisService implements Service {
     if (!this.client) return false
     try {
       const serialized = JSON.stringify(value)
-      await this.client.set(this.prefixedKey(`${namespace}:${key}`), serialized, 'EX', ttlSeconds)
+      await this.withOperationTimeout('cacheSet', this.client.set(this.prefixedKey(`${namespace}:${key}`), serialized, 'EX', ttlSeconds))
       return true
     } catch (error) {
       this.logger?.warn({ errorName: safeErrorName(error), operation: 'cacheSet', namespace, key }, 'Redis cache set failed')
@@ -398,7 +436,7 @@ export class RedisService implements Service {
   async cacheDelete(namespace: string, key: string): Promise<boolean> {
     if (!this.client) return false
     try {
-      const count = await this.client.del(this.prefixedKey(`${namespace}:${key}`))
+      const count = await this.withOperationTimeout('cacheDelete', this.client.del(this.prefixedKey(`${namespace}:${key}`)))
       return count > 0
     } catch (error) {
       this.logger?.warn({ errorName: safeErrorName(error), operation: 'cacheDelete', namespace, key }, 'Redis cache delete failed')
@@ -409,7 +447,7 @@ export class RedisService implements Service {
   async rememberOnce(namespace: string, key: string, ttlSeconds: number): Promise<boolean | undefined> {
     if (!this.client) return undefined
     try {
-      const res = await this.client.set(this.prefixedKey(`${namespace}:${key}`), '1', 'EX', ttlSeconds, 'NX')
+      const res = await this.withOperationTimeout('rememberOnce', this.client.set(this.prefixedKey(`${namespace}:${key}`), '1', 'EX', ttlSeconds, 'NX'))
       return res === 'OK'
     } catch (error) {
       this.logger?.warn({ errorName: safeErrorName(error), operation: 'rememberOnce', namespace, key }, 'Redis remember-once failed')

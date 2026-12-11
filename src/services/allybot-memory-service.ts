@@ -49,6 +49,27 @@ export interface AllybotMemoryServiceOptions {
   readonly postgresUrl?: string
   readonly knowledgeDir?: string
   readonly logger?: Logger
+  /** Batas waktu per operasi query; default MEMORY_QUERY_TIMEOUT_MS. */
+  readonly queryTimeoutMs?: number
+}
+
+/**
+ * Timeout per query memori: 2,5 detik. Query normal selesai dalam
+ * hitungan ms (indeks lokal, PG satu host), jadi 2,5 detik hanya
+ * memotong ekor stall (pool antre / PG hang) tanpa mengorbankan query
+ * sah yang lambat sesaat. Saat timeout, method mengembalikan fallback
+ * kosong/null/false + log warn, bukan throw yang membunuh turn AI;
+ * error non-timeout tetap dilempar seperti perilaku sebelumnya.
+ * Catatan: race timeout tidak membatalkan query di server; query yang
+ * terlanjur jalan bisa tetap mendarat (untuk tulis upsert itu idempoten).
+ */
+export const MEMORY_QUERY_TIMEOUT_MS = 2_500
+
+class MemoryQueryTimeoutError extends Error {
+  constructor(operation: string, timeoutMs: number) {
+    super(`Memory query ${operation} timed out after ${timeoutMs}ms`)
+    this.name = 'MemoryQueryTimeoutError'
+  }
 }
 
 function canonicalJid(jid: string): string {
@@ -301,6 +322,7 @@ export class AllybotMemoryService implements Service {
   private logger?: Logger
   private readonly postgresUrl?: string
   private readonly knowledgeDir: string
+  private readonly queryTimeoutMs: number
   private schemaReady = false
   // Pembatas warn kegagalan arsip: 1x/menit (lihat recordGroupArchiveMessage).
   private lastArchiveFailureWarnMs = 0
@@ -308,11 +330,34 @@ export class AllybotMemoryService implements Service {
   constructor(options: AllybotMemoryServiceOptions = {}) {
     this.postgresUrl = options.postgresUrl
     this.knowledgeDir = options.knowledgeDir ?? join(process.cwd(), 'knowledge')
+    this.queryTimeoutMs = options.queryTimeoutMs ?? MEMORY_QUERY_TIMEOUT_MS
     this.logger = options.logger
   }
 
   get isEnabled(): boolean {
     return Boolean(this.postgresUrl)
+  }
+
+  private async withQueryTimeout<T>(operation: string, run: () => Promise<T>, fallback: T): Promise<T> {
+    const timeoutMs = this.queryTimeoutMs
+    if (!Number.isFinite(timeoutMs) || timeoutMs <= 0) return run()
+    let timer: NodeJS.Timeout | undefined
+    try {
+      return await Promise.race([
+        run(),
+        new Promise<T>((_, reject) => {
+          timer = setTimeout(() => reject(new MemoryQueryTimeoutError(operation, timeoutMs)), timeoutMs)
+        }),
+      ])
+    } catch (error) {
+      if (error instanceof MemoryQueryTimeoutError) {
+        this.logger?.warn({ operation, timeoutMs }, 'Memory query timed out; returning empty fallback')
+        return fallback
+      }
+      throw error
+    } finally {
+      if (timer) clearTimeout(timer)
+    }
   }
 
   async initialize(context?: ServiceContext): Promise<void> {
@@ -322,7 +367,12 @@ export class AllybotMemoryService implements Service {
       return
     }
     this.sql = postgres(this.postgresUrl, {
-      max: 5,
+      // 16: menampung 8 turn AI bersamaan yang masing-masing menjalankan
+      // beberapa query memori paralel (sebelumnya max 5 < 8 turn, jadi
+      // turn ikut antre pool saat ramai). Pool lain di proses yang sama
+      // hanya allyssea-rp-bridge (max 3); total 19 koneksi jauh di bawah
+      // max_connections default PostgreSQL (100).
+      max: 16,
       idle_timeout: 20,
       connect_timeout: 5,
       onnotice: () => {},
@@ -648,6 +698,10 @@ export class AllybotMemoryService implements Service {
   }
 
   async getUserSlots(senderJid: string): Promise<readonly UserMemorySlot[]> {
+    return this.withQueryTimeout('getUserSlots', () => this.getUserSlotsImpl(senderJid), [])
+  }
+
+  private async getUserSlotsImpl(senderJid: string): Promise<readonly UserMemorySlot[]> {
     if (!this.sql) return []
     const senderKey = hashMemoryKey(senderJid)
     const rows = await this.sql`
@@ -668,6 +722,16 @@ export class AllybotMemoryService implements Service {
   }
 
   async setUserSlot(
+    senderJid: string,
+    slotKey: string,
+    slotValue: string,
+    source = 'agent',
+    sourceEventIds?: readonly string[] | null,
+  ): Promise<boolean> {
+    return this.withQueryTimeout('setUserSlot', () => this.setUserSlotImpl(senderJid, slotKey, slotValue, source, sourceEventIds), false)
+  }
+
+  private async setUserSlotImpl(
     senderJid: string,
     slotKey: string,
     slotValue: string,
@@ -708,6 +772,10 @@ export class AllybotMemoryService implements Service {
   }
 
   async searchKnowledgeVault(query: string, limit = 3): Promise<readonly VaultEntry[]> {
+    return this.withQueryTimeout('searchKnowledgeVault', () => this.searchKnowledgeVaultImpl(query, limit), [])
+  }
+
+  private async searchKnowledgeVaultImpl(query: string, limit = 3): Promise<readonly VaultEntry[]> {
     const cleanQuery = query.trim()
     if (!this.sql) {
       // Fallback read directly from disk if PG is unavailable (e.g. unit test / offline)
@@ -794,6 +862,16 @@ export class AllybotMemoryService implements Service {
     limit = 5,
     senderJid?: string,
   ): Promise<readonly EpisodicMemoryItem[]> {
+    return this.withQueryTimeout('searchEpisodic', () => this.searchEpisodicImpl(scopeType, scopeJid, query, limit, senderJid), [])
+  }
+
+  private async searchEpisodicImpl(
+    scopeType: 'dm' | 'group',
+    scopeJid: string,
+    query: string,
+    limit = 5,
+    senderJid?: string,
+  ): Promise<readonly EpisodicMemoryItem[]> {
     if (!this.sql) return []
     const tbl = this.episodicTableFor(scopeType, scopeJid)
     const scopeKey = hashMemoryKey(scopeJid)
@@ -858,6 +936,18 @@ export class AllybotMemoryService implements Service {
     readonly summary: string
     readonly importance?: number
     readonly confidence?: number
+    readonly sourceEventIds?: readonly string[] | null
+  }): Promise<string | undefined> {
+    return this.withQueryTimeout('saveEpisodicMemory', () => this.saveEpisodicMemoryImpl(entry), undefined)
+  }
+
+  private async saveEpisodicMemoryImpl(entry: {
+    readonly scopeType: 'dm' | 'group'
+    readonly scopeJid: string
+    readonly senderJid?: string
+    readonly summary: string
+    readonly importance?: number
+    readonly confidence?: number
     /**
      * P2-1: ID sumber L0 (format `<group_jid>:<message_id>`, kunci unik
      * tabel arsip). `undefined`/kosong = sumber tidak diketahui → NULL
@@ -889,6 +979,10 @@ export class AllybotMemoryService implements Service {
   }
 
   async reinforceEpisodicMemory(id: string): Promise<void> {
+    return this.withQueryTimeout('reinforceEpisodicMemory', () => this.reinforceEpisodicMemoryImpl(id), undefined)
+  }
+
+  private async reinforceEpisodicMemoryImpl(id: string): Promise<void> {
     if (!this.sql || !id) return
     for (const tbl of [
       'allybot_memory.public_episodic_memories',
@@ -912,6 +1006,10 @@ export class AllybotMemoryService implements Service {
   }
 
   async saveFaqCandidate(scopeJid: string, question: string, answerHint: string): Promise<boolean> {
+    return this.withQueryTimeout('saveFaqCandidate', () => this.saveFaqCandidateImpl(scopeJid, question, answerHint), false)
+  }
+
+  private async saveFaqCandidateImpl(scopeJid: string, question: string, answerHint: string): Promise<boolean> {
     if (!this.sql) return false
     const q = question.trim().slice(0, 300)
     const a = answerHint.trim().slice(0, 500)
@@ -925,6 +1023,10 @@ export class AllybotMemoryService implements Service {
   }
 
   async getConsolidationWatermark(scopeKey: string): Promise<number> {
+    return this.withQueryTimeout('getConsolidationWatermark', () => this.getConsolidationWatermarkImpl(scopeKey), 0)
+  }
+
+  private async getConsolidationWatermarkImpl(scopeKey: string): Promise<number> {
     if (!this.sql) return 0
     const rows = await this.sql`
       SELECT last_consolidated_ms
@@ -936,6 +1038,10 @@ export class AllybotMemoryService implements Service {
   }
 
   async setConsolidationWatermark(scopeKey: string, scopeType: 'dm' | 'group', lastConsolidatedMs: number): Promise<void> {
+    return this.withQueryTimeout('setConsolidationWatermark', () => this.setConsolidationWatermarkImpl(scopeKey, scopeType, lastConsolidatedMs), undefined)
+  }
+
+  private async setConsolidationWatermarkImpl(scopeKey: string, scopeType: 'dm' | 'group', lastConsolidatedMs: number): Promise<void> {
     if (!this.sql) return
     await this.sql`
       INSERT INTO allybot_memory.consolidation_state (scope_key, scope_type, last_consolidated_ms, updated_at)
@@ -947,6 +1053,10 @@ export class AllybotMemoryService implements Service {
   }
 
   async listArchiveGroups(limit = 20): Promise<readonly string[]> {
+    return this.withQueryTimeout('listArchiveGroups', () => this.listArchiveGroupsImpl(limit), [])
+  }
+
+  private async listArchiveGroupsImpl(limit = 20): Promise<readonly string[]> {
     if (!this.sql) return []
     const capped = Math.min(Math.max(limit, 1), 50)
     const rows = await this.sql`
@@ -964,6 +1074,10 @@ export class AllybotMemoryService implements Service {
   }
 
   async getArchiveMessagesSince(groupJid: string, afterTimestampMs: number, limit = 150): Promise<readonly ArchiveChatRow[]> {
+    return this.withQueryTimeout('getArchiveMessagesSince', () => this.getArchiveMessagesSinceImpl(groupJid, afterTimestampMs, limit), [])
+  }
+
+  private async getArchiveMessagesSinceImpl(groupJid: string, afterTimestampMs: number, limit = 150): Promise<readonly ArchiveChatRow[]> {
     if (!this.sql) return []
     const tbl = this.archiveTableFor(groupJid)
     const capped = Math.min(Math.max(limit, 1), 300)
@@ -986,6 +1100,10 @@ export class AllybotMemoryService implements Service {
   }
 
   async recordGroupArchiveMessage(entry: ArchiveChatRow): Promise<void> {
+    return this.withQueryTimeout('recordGroupArchiveMessage', () => this.recordGroupArchiveMessageImpl(entry), undefined)
+  }
+
+  private async recordGroupArchiveMessageImpl(entry: ArchiveChatRow): Promise<void> {
     if (!this.sql) return
     const tbl = this.archiveTableFor(entry.groupJid)
     try {
@@ -1035,6 +1153,15 @@ export class AllybotMemoryService implements Service {
     pushName: string,
     timestampMs: number,
   ): Promise<void> {
+    return this.withQueryTimeout('upsertGroupMember', () => this.upsertGroupMemberImpl(groupJid, senderJid, pushName, timestampMs), undefined)
+  }
+
+  private async upsertGroupMemberImpl(
+    groupJid: string,
+    senderJid: string,
+    pushName: string,
+    timestampMs: number,
+  ): Promise<void> {
     if (!this.sql) return
     const cleanName = pushName.trim().slice(0, 50)
     if (!cleanName) return
@@ -1054,6 +1181,10 @@ export class AllybotMemoryService implements Service {
   }
 
   async markGroupMemberLeft(groupJid: string, senderJid: string): Promise<void> {
+    return this.withQueryTimeout('markGroupMemberLeft', () => this.markGroupMemberLeftImpl(groupJid, senderJid), undefined)
+  }
+
+  private async markGroupMemberLeftImpl(groupJid: string, senderJid: string): Promise<void> {
     if (!this.sql) return
     try {
       await this.sql`
@@ -1106,6 +1237,10 @@ export class AllybotMemoryService implements Service {
    * Tidak pernah membaca direktori grup lain — tier tetap terpisah.
    */
   async getGroupMemberNames(groupJid: string): Promise<readonly GroupMemberName[]> {
+    return this.withQueryTimeout('getGroupMemberNames', () => this.getGroupMemberNamesImpl(groupJid), [])
+  }
+
+  private async getGroupMemberNamesImpl(groupJid: string): Promise<readonly GroupMemberName[]> {
     if (!this.sql) return []
     const rows = await this.sql`
       SELECT sender_jid, push_name, last_seen_ms
@@ -1146,6 +1281,16 @@ export class AllybotMemoryService implements Service {
    * dengan arsip yang hanya berisi pengirim). Read-only.
    */
   async listDirectoryMembers(
+    groupJid: string,
+    limit = 50,
+  ): Promise<{
+    total: number
+    members: readonly { displayName: string; lastSeen: string | null }[]
+  }> {
+    return this.withQueryTimeout('listDirectoryMembers', () => this.listDirectoryMembersImpl(groupJid, limit), { total: 0, members: [] })
+  }
+
+  private async listDirectoryMembersImpl(
     groupJid: string,
     limit = 50,
   ): Promise<{
@@ -1194,6 +1339,16 @@ export class AllybotMemoryService implements Service {
     total: number
     members: readonly { senderJid: string; pushName: string; lastSeen: string | null }[]
   }> {
+    return this.withQueryTimeout('listDirectoryMembersWithJids', () => this.listDirectoryMembersWithJidsImpl(groupJid, limit), { total: 0, members: [] })
+  }
+
+  private async listDirectoryMembersWithJidsImpl(
+    groupJid: string,
+    limit = 50,
+  ): Promise<{
+    total: number
+    members: readonly { senderJid: string; pushName: string; lastSeen: string | null }[]
+  }> {
     if (!this.sql) return { total: 0, members: [] }
     const capped = Math.min(Math.max(limit, 1), 200)
     const countRows = await this.sql`
@@ -1223,6 +1378,15 @@ export class AllybotMemoryService implements Service {
   }
 
   async searchGroupArchive(
+    query: string,
+    _allowedGroupJids?: readonly string[],
+    limit = 25,
+    groupJid?: string,
+  ): Promise<readonly ArchiveChatRow[]> {
+    return this.withQueryTimeout('searchGroupArchive', () => this.searchGroupArchiveImpl(query, _allowedGroupJids, limit, groupJid), [])
+  }
+
+  private async searchGroupArchiveImpl(
     query: string,
     _allowedGroupJids?: readonly string[],
     limit = 25,
@@ -1278,6 +1442,15 @@ export class AllybotMemoryService implements Service {
     limit = 8,
     groupJid?: string,
   ): Promise<readonly EpisodicMemoryItem[]> {
+    return this.withQueryTimeout('searchPublicCrossGroupEpisodic', () => this.searchPublicCrossGroupEpisodicImpl(_allowedGroupJids, query, limit, groupJid), [])
+  }
+
+  private async searchPublicCrossGroupEpisodicImpl(
+    _allowedGroupJids: readonly string[] | undefined,
+    query: string,
+    limit = 8,
+    groupJid?: string,
+  ): Promise<readonly EpisodicMemoryItem[]> {
     if (!this.sql) return []
     const q = query.trim().slice(0, 120)
     const capped = Math.min(Math.max(limit, 1), 20)
@@ -1322,6 +1495,10 @@ export class AllybotMemoryService implements Service {
   }
 
   async getArchiveMessages(groupJid: string, limit = 200, beforeTimestampMs?: number): Promise<readonly ArchiveChatRow[]> {
+    return this.withQueryTimeout('getArchiveMessages', () => this.getArchiveMessagesImpl(groupJid, limit, beforeTimestampMs), [])
+  }
+
+  private async getArchiveMessagesImpl(groupJid: string, limit = 200, beforeTimestampMs?: number): Promise<readonly ArchiveChatRow[]> {
     if (!this.sql) return []
     const tbl = this.archiveTableFor(groupJid)
     const capped = Math.min(Math.max(limit, 1), 1500)
@@ -1401,6 +1578,24 @@ export class AllybotMemoryService implements Service {
    * (T5-01): slot memori hanya dibaca untuk diri sendiri.
    */
   async queryDatabase(
+    spec: QueryDatabaseSpec,
+    groupJid?: string | null,
+    ownerJid?: string | null,
+  ): Promise<QueryDatabaseResult> {
+    return this.withQueryTimeout('queryDatabase', () => this.queryDatabaseImpl(spec, groupJid, ownerJid), {
+      ok: false,
+      table: spec.table,
+      filtersApplied: { table: spec.table },
+      fromWib: null,
+      toWib: null,
+      totalCount: 0,
+      returnedCount: 0,
+      partial: false,
+      error: 'database query timed out',
+    })
+  }
+
+  private async queryDatabaseImpl(
     spec: QueryDatabaseSpec,
     groupJid?: string | null,
     ownerJid?: string | null,
@@ -1721,6 +1916,18 @@ export class AllybotMemoryService implements Service {
     senderJid?: string,
     sort: 'chronological' | 'relevance' = 'chronological',
   ): Promise<{ total: number; rows: readonly ArchiveChatRow[] }> {
+    return this.withQueryTimeout('getArchiveMessagesInRange', () => this.getArchiveMessagesInRangeImpl(groupJid, startMs, endMs, limit, keywordTokens, senderJid, sort), { total: 0, rows: [] })
+  }
+
+  private async getArchiveMessagesInRangeImpl(
+    groupJid: string,
+    startMs: number,
+    endMs: number,
+    limit = 50,
+    keywordTokens?: readonly string[],
+    senderJid?: string,
+    sort: 'chronological' | 'relevance' = 'chronological',
+  ): Promise<{ total: number; rows: readonly ArchiveChatRow[] }> {
     if (!this.sql) return { total: 0, rows: [] }
     const tbl = this.archiveTableFor(groupJid)
     const capped = Math.min(Math.max(limit, 1), 150)
@@ -1788,6 +1995,25 @@ export class AllybotMemoryService implements Service {
    * di-parameterize.
    */
   async getArchiveAggregate(
+    groupJid: string,
+    opts: {
+      readonly startMs?: number | null
+      readonly endMs?: number | null
+      readonly keywordTokens?: readonly string[]
+      readonly groupBy: 'sender' | 'hour' | 'day'
+      readonly topN?: number
+    },
+  ): Promise<{
+    total: number
+    fromMs: number | null
+    toMs: number | null
+    buckets: readonly { key: string; count: number }[]
+    truncated: boolean
+  }> {
+    return this.withQueryTimeout('getArchiveAggregate', () => this.getArchiveAggregateImpl(groupJid, opts), { total: 0, fromMs: null, toMs: null, buckets: [], truncated: false })
+  }
+
+  private async getArchiveAggregateImpl(
     groupJid: string,
     opts: {
       readonly startMs?: number | null
@@ -1873,6 +2099,10 @@ export class AllybotMemoryService implements Service {
   }
 
   async logWakeCorpus(groupJid: string, senderJid: string, messageText: string, decision: string, reason: string): Promise<void> {
+    return this.withQueryTimeout('logWakeCorpus', () => this.logWakeCorpusImpl(groupJid, senderJid, messageText, decision, reason), undefined)
+  }
+
+  private async logWakeCorpusImpl(groupJid: string, senderJid: string, messageText: string, decision: string, reason: string): Promise<void> {
     if (!this.sql) return
     try {
       await this.sql`
@@ -1885,6 +2115,16 @@ export class AllybotMemoryService implements Service {
   }
 
   async saveAutoReopenLock(lock: {
+    readonly groupJid: string
+    readonly reopenAtMs: number
+    readonly lockedAtMs: number
+    readonly sopId: string
+    readonly reason: string
+  }): Promise<void> {
+    return this.withQueryTimeout('saveAutoReopenLock', () => this.saveAutoReopenLockImpl(lock), undefined)
+  }
+
+  private async saveAutoReopenLockImpl(lock: {
     readonly groupJid: string
     readonly reopenAtMs: number
     readonly lockedAtMs: number
@@ -1910,6 +2150,10 @@ export class AllybotMemoryService implements Service {
   }
 
   async deleteAutoReopenLock(groupJid: string): Promise<void> {
+    return this.withQueryTimeout('deleteAutoReopenLock', () => this.deleteAutoReopenLockImpl(groupJid), undefined)
+  }
+
+  private async deleteAutoReopenLockImpl(groupJid: string): Promise<void> {
     if (!this.sql) return
     await this.sql`
       DELETE FROM allybot_memory.moderation_auto_reopen
@@ -1918,6 +2162,16 @@ export class AllybotMemoryService implements Service {
   }
 
   async listAutoReopenLocks(): Promise<readonly {
+    readonly groupJid: string
+    readonly reopenAtMs: number
+    readonly lockedAtMs: number
+    readonly sopId: string
+    readonly reason: string
+  }[]> {
+    return this.withQueryTimeout('listAutoReopenLocks', () => this.listAutoReopenLocksImpl(), [])
+  }
+
+  private async listAutoReopenLocksImpl(): Promise<readonly {
     readonly groupJid: string
     readonly reopenAtMs: number
     readonly lockedAtMs: number
@@ -1940,6 +2194,10 @@ export class AllybotMemoryService implements Service {
   }
 
   async getLastLockCooldownMs(groupJid: string): Promise<number | undefined> {
+    return this.withQueryTimeout('getLastLockCooldownMs', () => this.getLastLockCooldownMsImpl(groupJid), undefined)
+  }
+
+  private async getLastLockCooldownMsImpl(groupJid: string): Promise<number | undefined> {
     if (!this.sql) return undefined
     const rows = await this.sql`
       SELECT last_locked_at_ms

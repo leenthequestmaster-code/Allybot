@@ -28,6 +28,14 @@ import {
   validationMiddleware,
 } from './middleware.js'
 
+/**
+ * Ambang typing indicator command. 200ms: command lokal instan (<200ms)
+ * tetap tanpa typing berkedip, sedangkan handler yang menyentuh
+ * jaringan/DB/AI hampir selalu melewati ambang ini sehingga user cepat
+ * melihat tanda bot bekerja (sebelumnya 800ms diam).
+ */
+export const COMMAND_TYPING_DELAY_MS = 200
+
 function normalizeName(value: string): string {
   return value.trim().toLowerCase()
 }
@@ -289,7 +297,7 @@ export class CommandRegistry implements CommandRegistryLike {
       }
     }
 
-    // Deferred Auto-Typing: only emit composing if handler takes >800ms
+    // Deferred Auto-Typing: only emit composing if handler takes >200ms
     if (this.whatsapp.sendPresenceUpdate && process.env.NODE_ENV !== 'test') {
       typingStartTimer = setTimeout(() => {
         typingStartTimer = null
@@ -300,7 +308,7 @@ export class CommandRegistry implements CommandRegistryLike {
           void this.whatsapp.sendPresenceUpdate?.(message.remoteJid, 'composing')
         }, 8_000)
         heartbeatTimer.unref?.()
-      }, 800)
+      }, COMMAND_TYPING_DELAY_MS)
       typingStartTimer.unref?.()
     }
 

@@ -180,6 +180,7 @@ describe('MsgBuilder Native Flow & Interactive Protocols', () => {
       async sendText(jid: string, text: string) {
         sentJid = jid
         sentText = text
+        return undefined
       },
       async getGroupMetadata(groupJid: string) {
         return {
