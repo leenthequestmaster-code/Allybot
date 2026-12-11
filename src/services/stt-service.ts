@@ -56,6 +56,19 @@ import { randomUUID } from 'node:crypto'
  * dari Groq yang hanya dipanggil saat gagal/mencurigakan. Tanpa auth
  * header — URL ngrok yang tak bisa ditebak adalah satu-satunya
  * perlindungan endpoint; URL TIDAK PERNAH di-log.
+ *
+ * Groq primary + fallback lokal base-id (keputusan Vallen 2026-12-11
+ * 16:02 WIB, sesudah benchmark sampel ID 12,36 dtk: Groq turbo 0,70 dtk,
+ * lokal base 11,6 dtk, lokal base-id-q8_0 4,5 dtk): bila GROQ_API_KEY
+ * ter-set dan STT_GROQ_PRIMARY tidak dimatikan, Groq dicoba DULU untuk
+ * tiap VN (audio member keluar VPS ke Groq — persetujuan eksplisit),
+ * mendahului Colab maupun lokal. Error/timeout/429 Groq → fallback
+ * whisper lokal model base-id; Groq TIDAK dicoba kedua kali dalam
+ * request yang sama. STT_GROQ_PRIMARY=0 mengembalikan rantai lama
+ * (Colab bila URL di-set → lokal → Groq hanya saat lokal
+ * gagal/mencurigakan). Tanpa key, perilaku lokal seperti sebelumnya.
+ * GROQ_STT_FALLBACK_ENABLED=false tetap kill-switch master lama:
+ * Groq tidak pernah dipanggil, primary maupun fallback.
  */
 
 // (1) Cap durasi 60 detik — VN tipikal < 30 dtk; 60 dtk ≈ 17–33 dtk transkrip
@@ -73,20 +86,26 @@ export const STT_WHISPER_TIMEOUT_MS = 120_000
 // (7) Penyapu /tmp: file `stt-*` lebih tua dari 1 jam.
 export const STT_TEMP_FILE_MAX_AGE_MS = 3_600_000
 
-export const STT_WHISPER_MODEL_PATH = '/opt/tools/whisper.cpp/models/ggml-base.bin'
+// Model lokal fallback: base-id q8_0 (benchmark 2026-12-11: 4,5 dtk untuk
+// sampel 12,36 dtk vs 11,6 dtk model base; output lowercase tanpa tanda
+// baca). Bila file model hilang, whisper-cli gagal dan error-nya
+// diteruskan apa adanya — TIDAK ada fallback diam-diam ke model base.
+export const STT_WHISPER_MODEL_PATH = '/opt/tools/whisper.cpp/models/ggml-base-id-q8_0.bin'
 
-// Fallback Groq — HANYA bila whisper lokal gagal (spawn error, timeout
-// 120 dtk, exit non-zero). Model `whisper-large-v3-turbo`, $0,04/jam audio
+// Groq — engine utama bila key ada (lihat header modul); pada rantai lama
+// (STT_GROQ_PRIMARY=0) ia kembali jadi fallback saat whisper lokal gagal
+// atau transkripnya mencurigakan. Model `whisper-large-v3-turbo`, $0,04/jam audio
 // (docs Groq, diverifikasi 2026-12-08; tagihan minimum 10 dtk/request, jadi
 // satu VN pendek ≈ $0,00011). Endpoint kompatibel OpenAI; tanpa dependency
 // baru (fetch + FormData global Node 22).
 export const STT_GROQ_MODEL = 'whisper-large-v3-turbo'
 export const STT_GROQ_API_URL = 'https://api.groq.com/openai/v1/audio/transcriptions'
-// Timeout panggilan Groq 60 dtk: Groq ~216× realtime (docs) → VN 60 dtk
-// ≈ < 1 dtk; 60 dtk longgar, dan tetap muat di sisa deadline turn G8
-// (300 dtk) meski lokal sudah menghabiskan timeout whisper 120 dtk.
+// Timeout panggilan Groq 15 dtk: benchmark 2026-12-11 mentranskrip sampel
+// 12,36 dtk dalam 0,70 dtk total; 15 dtk sangat longgar untuk VN maks
+// 60 dtk, tapi cukup cepat menyerah ke fallback lokal base-id bila Groq
+// menggantung/kuota habis, alih-alih menahan turn sampai 60 dtk.
 // Respons yang datang setelah timeout dibatalkan/diabaikan (AbortSignal).
-export const STT_GROQ_TIMEOUT_MS = 60_000
+export const STT_GROQ_TIMEOUT_MS = 15_000
 
 // STT via Google Colab — engine utama (lihat komentar modul di atas).
 // Timeout panggilan Colab 60 dtk: model `small` di GPU Colab men-transkrip
@@ -147,11 +166,13 @@ export const STT_SUSPICIOUS_MIN_MEAN_TOKEN_PROBABILITY = 0.7
 /**
  * Varian salah-dengar nama "Chlona" yang terbukti dari diagnosis/lab
  * 2026-12-08 (WER lab + 3 VN live Vallen): "kelona" selalu, "clona"
- * (mode auto-detect), "kolona" (varian fonetis). Daftar kecil dan sengaja
+ * (mode auto-detect), "kolona" (varian fonetis); benchmark 2026-12-11
+ * menambah "chelona" (lokal base-id) dan "celona" (Groq turbo). Daftar
+ * kecil dan sengaja
  * TIDAK diperluas ke kata lain — hanya nama ini yang dinormalisasi, supaya
  * tidak ada kata user lain yang ikut berubah.
  */
-export const CHLONA_MISHEARD_VARIANTS = ['kelona', 'clona', 'kolona'] as const
+export const CHLONA_MISHEARD_VARIANTS = ['kelona', 'clona', 'kolona', 'chelona', 'celona'] as const
 
 /**
  * Normalisasi pasca-transkrip: varian salah-dengar di atas → "Chlona"
@@ -160,7 +181,7 @@ export const CHLONA_MISHEARD_VARIANTS = ['kelona', 'clona', 'kolona'] as const
  * sebelum diteruskan ke AI.
  */
 export function normalizeChlonaName(text: string): string {
-  return text.replace(/\b(kelona|clona|kolona)\b/gi, 'Chlona')
+  return text.replace(/\b(kelona|clona|kolona|chelona|celona)\b/gi, 'Chlona')
 }
 
 /**
@@ -227,13 +248,26 @@ export function meanTokenProbabilityFromWhisperJson(data: unknown): number | nul
 }
 
 /**
- * Kill-switch fallback Groq (`GROQ_STT_FALLBACK_ENABLED`, default true).
- * `false` = jangan pernah panggil Groq; kegagalan lokal dikembalikan apa
- * adanya. Nilai lain selain string 'false' (termasuk unset) = aktif.
+ * Kill-switch master Groq (`GROQ_STT_FALLBACK_ENABLED`, default true;
+ * nama env dipertahankan dari era fallback). `false` = jangan pernah
+ * panggil Groq, primary maupun fallback; kegagalan lokal dikembalikan
+ * apa adanya. Nilai lain selain string 'false' (termasuk unset) = aktif.
  * Kunci API dibaca dari env SAJA (`GROQ_API_KEY`) — tidak pernah hardcode.
  */
 export function isGroqSttFallbackEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
   return env.GROQ_STT_FALLBACK_ENABLED !== 'false'
+}
+
+/**
+ * Groq sebagai engine utama (`STT_GROQ_PRIMARY`, default aktif).
+ * `0`/`false`/`off`/`no` = lokal dulu (rantai lama: Colab bila URL
+ * di-set → lokal → Groq hanya saat lokal gagal/mencurigakan). Primary
+ * hanya benar-benar jalan bila kill-switch master di atas aktif DAN
+ * `GROQ_API_KEY` ter-set; tanpa key perilaku lokal seperti sebelumnya.
+ */
+export function isGroqSttPrimaryEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
+  const value = env.STT_GROQ_PRIMARY?.trim().toLowerCase()
+  return value !== '0' && value !== 'false' && value !== 'off' && value !== 'no'
 }
 
 /**
@@ -471,8 +505,10 @@ export interface TranscribeOptions {
   readonly durationSeconds?: number
   /** Override kunci Groq untuk tes; produksi memakai `process.env.GROQ_API_KEY`. */
   readonly groqApiKey?: string
-  /** Override kill-switch untuk tes; produksi memakai `GROQ_STT_FALLBACK_ENABLED`. */
+  /** Override kill-switch master untuk tes; produksi memakai `GROQ_STT_FALLBACK_ENABLED`. */
   readonly groqFallbackEnabled?: boolean
+  /** Override Groq-primary untuk tes; produksi memakai `STT_GROQ_PRIMARY`. */
+  readonly groqPrimaryEnabled?: boolean
   readonly groqTimeoutMs?: number
   /** Override URL Colab untuk tes; produksi memakai `process.env.COLAB_STT_URL`. */
   readonly colabUrl?: string
@@ -489,17 +525,18 @@ export interface TranscribeOptions {
  * Mengembalikan:
  * - `string` — transkrip Groq (sudah di-trim; bisa kosong bila Groq
  *   mengembalikan teks kosong, itu tetap hasil valid, bukan pemicu ulang).
- * - `null` — fallback dilewati: kill-switch mati, atau `GROQ_API_KEY` tidak
- *   ada (satu baris log; pemanggil mengembalikan kegagalan lokal apa adanya).
- * - throw — Groq dicoba tapi gagal (timeout, HTTP non-2xx, JSON tak valid,
- *   tanpa field `text`); pemanggil mencatat satu baris lalu mengembalikan
- *   kegagalan LOKAL (bukan error Groq), supaya pesan gagal ke user tak berubah.
+ * - `null` — Groq dilewati: kill-switch master mati, atau `GROQ_API_KEY`
+ *   tidak ada (pemanggil mencatatnya lewat log observabilitas).
+ * - throw — Groq dicoba tapi gagal (timeout, HTTP non-2xx termasuk 429
+ *   kuota, JSON tak valid, tanpa field `text`); pemanggil yang memutuskan
+ *   langkah berikutnya (primary → fallback lokal; fallback lama →
+ *   kegagalan lokal dikembalikan apa adanya).
  *
  * Dikirim: buffer audio OGG/Opus asli (Groq menerima OGG; tidak perlu
- * re-encode — file WAV hanya untuk whisper.cpp lokal). Privasi: audio
- * member keluar VPS HANYA di jalur ini, dan jalur ini hanya dicapai bila
- * whisper lokal sudah gagal (keputusan Vallen 2026-12-08 ~13:10 WIB) atau
- * transkrip lokalnya mencurigakan (revisi R2, disetujui ~13:49 WIB).
+ * re-encode — file WAV hanya untuk whisper.cpp lokal). Privasi: sejak
+ * keputusan Vallen 2026-12-11, jalur ini adalah engine utama bila key
+ * ada, jadi setiap audio VN member keluar VPS ke Groq; pada rantai lama
+ * (STT_GROQ_PRIMARY=0) ia hanya dicapai bila lokal gagal/mencurigakan.
  * Transcript TIDAK PERNAH di-log; hanya status + HTTP status.
  */
 async function tryTranscribeViaGroq(
@@ -614,7 +651,7 @@ async function tryTranscribeViaColab(
 async function attemptGroqWithLog(
   audio: Buffer,
   options: TranscribeOptions,
-  reason: 'local-failure' | 'suspicious-local' | 'suspicious-colab',
+  reason: 'primary' | 'local-failure' | 'suspicious-local' | 'suspicious-colab',
 ): Promise<string | null> {
   const startMs = Date.now()
   let result: string | null
@@ -669,6 +706,30 @@ export async function transcribeAudioBuffer(buffer: Buffer, options: TranscribeO
     // best-effort
   }
 
+  // Groq primary (keputusan Vallen 2026-12-11): bila key ada dan kedua
+  // kill-switch mengizinkan, Groq dicoba DULU — mendahului Colab/lokal,
+  // sebelum ffmpeg/whisper disentuh (hemat CPU + latensi terendah).
+  // Sukses (termasuk hening valid) → selesai. Gagal → fallback lokal
+  // base-id di bawah, TANPA melewati Colab dan TANPA percobaan Groq
+  // kedua dalam request yang sama (kuota tidak dibakar dua kali).
+  // Tanpa key / primary dimatikan → rantai lama persis seperti sebelumnya.
+  const groqPrimaryEnabled = options.groqPrimaryEnabled ?? isGroqSttPrimaryEnabled()
+  const groqEnabled = options.groqFallbackEnabled ?? isGroqSttFallbackEnabled()
+  const groqApiKey = options.groqApiKey ?? process.env.GROQ_API_KEY
+  let groqPrimaryAttempted = false
+  if (groqPrimaryEnabled && groqEnabled && groqApiKey) {
+    groqPrimaryAttempted = true
+    try {
+      const groqText = await attemptGroqWithLog(buffer, options, 'primary')
+      if (groqText !== null) {
+        return normalizeChlonaName(groqText)
+      }
+    } catch {
+      // Sudah tercatat di log observabilitas (engine=groq outcome=failed
+      // reason=primary) — jatuh ke fallback lokal di bawah.
+    }
+  }
+
   // Colab primary (keputusan Vallen 2026-12-08 ~14:10 WIB): bila
   // COLAB_STT_URL di-set dan kill-switch tidak dimatikan, Colab dicoba
   // DULU untuk tiap request — sebelum ffmpeg/whisper lokal disentuh
@@ -681,7 +742,7 @@ export async function transcribeAudioBuffer(buffer: Buffer, options: TranscribeO
   // percobaan Colab juga (semua terjadi di dalam fungsi ini).
   const colabUrl = options.colabUrl ?? colabSttUrl()
   const colabEnabled = options.colabEnabled ?? isColabSttEnabled()
-  if (colabEnabled && colabUrl) {
+  if (!groqPrimaryAttempted && colabEnabled && colabUrl) {
     const colabStartMs = Date.now()
     try {
       const colabText = await tryTranscribeViaColab(buffer, colabUrl, options)
@@ -735,7 +796,7 @@ export async function transcribeAudioBuffer(buffer: Buffer, options: TranscribeO
       })
       // Jatuh ke jalur lokal di bawah.
     }
-  } else {
+  } else if (!groqPrimaryAttempted) {
     logSttAttempt({
       engine: 'colab',
       outcome: 'skipped',
@@ -811,7 +872,7 @@ export async function transcribeAudioBuffer(buffer: Buffer, options: TranscribeO
           meanTokenProbability = null
         }
         localSuspicious = isSuspiciousTranscript(transcript, options.durationSeconds, meanTokenProbability)
-        if (localSuspicious) {
+        if (localSuspicious && !groqPrimaryAttempted) {
           let groqTranscript: string | null = null
           try {
             groqTranscript = await attemptGroqWithLog(buffer, options, 'suspicious-local')
@@ -847,6 +908,11 @@ export async function transcribeAudioBuffer(buffer: Buffer, options: TranscribeO
         durationSec: options.durationSeconds,
         error: localErr instanceof Error ? localErr.message : 'UnknownError',
       })
+      if (groqPrimaryAttempted) {
+        // Groq sudah gagal sebagai primary; lokal adalah fallback
+        // terakhir — kegagalannya final, Groq tidak dicoba lagi.
+        throw localErr
+      }
       let groqTranscript: string | null
       try {
         groqTranscript = await attemptGroqWithLog(buffer, options, 'local-failure')
