@@ -337,6 +337,108 @@ export function buildFullToolSet(): readonly string[] {
   return [...ALL_AGENT_TOOLS]
 }
 
+// ---------------------------------------------------------------------------
+// Fast lane chat sederhana (audit latensi Fase 3)
+// ---------------------------------------------------------------------------
+
+/** Batas panjang pesan fast lane — di atas ini selalu lane penuh. */
+export const FAST_LANE_MAX_CHARS = 280
+/** Batas kata pesan fast lane — di atas ini selalu lane penuh. */
+export const FAST_LANE_MAX_WORDS = 45
+
+/**
+ * Tool yang boleh diminta model dari fast lane lewat `enable_extra_tools`:
+ * inti + ekstra (26), TANPA 3 high-impact. Panggilan apa pun dari fast
+ * lane mengeskalasi turn ke lane penuh di langkah berikutnya.
+ */
+export const FAST_LANE_ESCALATION_TOOLS: readonly string[] = [
+  ...CHAT_CORE_TOOLS,
+  ...EXTRA_TOOLS_ENUM,
+]
+
+export interface FastLaneClassification {
+  readonly fast: boolean
+  /** Alasan deterministik (untuk log/telemetri/test), bukan teks user. */
+  readonly reason: string
+}
+
+// Pola yang MEMBATALKAN fast lane: kebutuhan tool/arsip/kanon/fitur
+// command/media/longform/data terkini/orang-grup tertentu. Biasnya
+// konservatif — ragu = lane penuh; fast lane hanya untuk obrolan biasa
+// dan pertanyaan umum pendek yang bisa dijawab langsung.
+const FAST_LANE_EXCLUSIONS: readonly { readonly reason: string; readonly pattern: RegExp }[] = [
+  { reason: 'url-or-code', pattern: /https?:\/\/|```/i },
+  { reason: 'mention-or-command', pattern: /@\w|^\s*[!.#]\w|\[RUN_CMD:/i },
+  {
+    reason: 'archive-or-history',
+    pattern:
+      /\b(arsip|riwayat|sejarah\s+chat|chat\s+(?:kemarin|tadi|dulu)|pesan\s+(?:kemarin|tadi|dulu|terakhir)|semua\s+pesan|dari\s+awal|baca(?:in|kan)?\s+(?:semua\s+)?pesan|keramaian|kemarin\s+(?:kita|aku|kamu|di\s+grup)|tadi\s+(?:kamu|aku|ada\s+yang|siapa)|rapat|rekap|transkrip|log\s+chat)\b/i,
+  },
+  {
+    reason: 'canon-or-rp',
+    pattern:
+      /\b(allyssea|sona|astre\w*|kanon|lore|guidebook|fraksi|archon|karakter\s+(?:rp|ku|mu|saya|aku)|profil\s+rp|sheet|tier\s+karakter|world\s*pulse)\b/i,
+  },
+  {
+    reason: 'people-or-group-data',
+    pattern:
+      /\b(siapa\s+(?:yang|itu|aja|saja)|namanya\s+siapa|ini\s+siapa|nge-?tag|mention|tag\s+\S+|member\s+(?:grup|ini)|anggota\s+grup|staff|cst|guider|admin\s+grup|owner\s+grup|grup\s+ini|di\s+grup\s+(?:ini|sebelah|lain)|jabatan|direktori|daftar\s+(?:member|anggota|grup))\b/i,
+  },
+  {
+    reason: 'feature-or-media',
+    pattern:
+      /\b(buatkan|bikinkan|buatin|bikinin|generate|editkan|editin|stiker|sticker|gambar|foto|video|lagu|musik|play|putar(?:kan)?|download|unduh|cuaca|sholat|salat|jadwalkan|ingatkan|ingetin|reminder|pengingat|afk|menu|command|fitur|tts|voice\s*note|vn|bacakan|ucapkan|suara(?:kan|mu)?|terjemahkan|translate|ringkas(?:kan)?|summarize|werewolf|ludo|uno|game|permainan|main\s+(?:game|werewolf|ludo|uno|catur))\b/i,
+  },
+  {
+    reason: 'longform-or-analysis',
+    pattern:
+      /\b(detail|lengkap|mendalam|panjang\s+lebar|esai|artikel|cerpen|dongeng|cerita(?:kan)?\s+(?:panjang|tentang\s+.+\s+secara)|puisi|naskah|analisis|analisa|bandingkan|perbandingan|pro\s*(?:dan|\/)\s*kontra|langkah-langkah|tutorial|panduan\s+lengkap|jelaskan\s+secara|uraikan|bahas\s+(?:secara|mendalam)|tuliskan|tulis\s+(?:esai|artikel|cerita|puisi|naskah|tulisan))\b/i,
+  },
+  {
+    reason: 'current-or-external-data',
+    pattern:
+      /\b(berita|terkini|terbaru|harga|kurs|skor|pertandingan|jadwal\s+(?:bola|pertandingan|film|event)|cari\s+di\s+(?:internet|web)|googling|wikipedia|wiki)\b/i,
+  },
+  {
+    reason: 'memory-or-moderation',
+    pattern:
+      /\b(ingat(?:kan)?\s+(?:ya|bahwa|kalau|kalo)|namaku|nama\s+aku|tentang\s+(?:aku|diriku)|profilku|laporkan|moderasi|mute|kick|ban\s+(?:dia|member)|warn\s+(?:dia|member)|spam|toxic)\b/i,
+  },
+  {
+    reason: 'specific-date',
+    pattern:
+      /\b\d{1,2}\s+(?:jan(?:uari)?|feb(?:ruari)?|mar(?:et)?|apr(?:il)?|mei|jun(?:i)?|jul(?:i)?|agu(?:stus)?|sep(?:tember)?|okt(?:ober)?|nov(?:ember)?|des(?:ember)?)\b|\b(?:tanggal|tgl)\s+\d/i,
+  },
+]
+
+/**
+ * Klasifikasi fast lane (Fase 3): murni deterministik, tanpa LLM.
+ * Fast HANYA bila pesan pendek, tanpa media/quote, tanpa trigger tool
+ * router, bukan grup RP, dan tidak menyentuh pola eksklusi di atas.
+ * Semua keraguan jatuh ke lane penuh (`fast: false`).
+ */
+export function classifyFastLaneTurn(
+  input: AgentToolRouterInput,
+  ctx: AgentToolRouterContext = EMPTY_ROUTER_CONTEXT,
+  triggerHits: readonly string[] = [],
+): FastLaneClassification {
+  const text = (input.messageText ?? '').trim()
+  if (!text) return { fast: false, reason: 'empty' }
+  if (ctx.hasMedia || ctx.quotedHasMedia) return { fast: false, reason: 'media' }
+  if ((input.quotedText ?? '').trim()) return { fast: false, reason: 'quoted' }
+  if (ctx.isRpGroup) return { fast: false, reason: 'rp-group' }
+  if (triggerHits.length > 0) return { fast: false, reason: 'tool-trigger' }
+  if (text.length > FAST_LANE_MAX_CHARS) return { fast: false, reason: 'too-long' }
+  const words = text.split(/\s+/).filter(Boolean)
+  if (words.length > FAST_LANE_MAX_WORDS) return { fast: false, reason: 'too-many-words' }
+  const questions = text.split('?').length - 1
+  if (questions > 2) return { fast: false, reason: 'many-questions' }
+  for (const exclusion of FAST_LANE_EXCLUSIONS) {
+    if (exclusion.pattern.test(text)) return { fast: false, reason: exclusion.reason }
+  }
+  return { fast: true, reason: 'simple-chat' }
+}
+
 /** Apakah nama tool boleh dibuka lewat eskalasi (§5)? High-impact: tidak. */
 export function isEscalatableToolName(name: string): boolean {
   return (EXTRA_TOOLS_ENUM as readonly string[]).includes(name)
@@ -367,6 +469,43 @@ export function collectEnabledExtraTools(
     }
   }
   return enabled
+}
+
+/**
+ * Nama tool yang diminta lewat `enable_extra_tools` dari fast lane:
+ * inti + ekstra boleh (eskalasi ke lane penuh), high-impact tetap tidak.
+ * Urutan pemanggilan, tanpa duplikat.
+ */
+export function collectFastLaneEscalationTools(
+  steps: readonly {
+    readonly toolCalls?: readonly { readonly toolName?: string; readonly input?: unknown }[]
+  }[],
+): readonly string[] {
+  const requested: string[] = []
+  for (const step of steps) {
+    for (const call of step.toolCalls ?? []) {
+      if (call.toolName !== ENABLE_EXTRA_TOOLS_NAME) continue
+      const input = call.input as { tools?: unknown } | null | undefined
+      const names = Array.isArray(input?.tools) ? input.tools : []
+      for (const name of names) {
+        if (typeof name !== 'string') continue
+        if (!(FAST_LANE_ESCALATION_TOOLS as readonly string[]).includes(name)) continue
+        if (!requested.includes(name)) requested.push(name)
+      }
+    }
+  }
+  return requested
+}
+
+/** Apakah langkah-langkah sejauh ini memuat panggilan `enable_extra_tools`? */
+export function hasEnableExtraToolsCall(
+  steps: readonly {
+    readonly toolCalls?: readonly { readonly toolName?: string; readonly input?: unknown }[]
+  }[],
+): boolean {
+  return steps.some((step) =>
+    (step.toolCalls ?? []).some((call) => call.toolName === ENABLE_EXTRA_TOOLS_NAME),
+  )
 }
 
 /**
@@ -408,18 +547,26 @@ const ENABLE_EXTRA_TOOLS_DESCRIPTION =
  */
 export function createEnableExtraToolsTool(
   onEnabled?: (names: readonly string[]) => void,
+  options: {
+    /** Enum nama yang boleh diminta (default: 17 tool ekstra §5). */
+    readonly allowedTools?: readonly string[]
+    readonly description?: string
+  } = {},
 ) {
+  const allowedTools = options.allowedTools ?? EXTRA_TOOLS_ENUM
   return tool({
-    description: ENABLE_EXTRA_TOOLS_DESCRIPTION,
+    description: options.description ?? ENABLE_EXTRA_TOOLS_DESCRIPTION,
     inputSchema: z.object({
       tools: z
-        .array(z.enum(EXTRA_TOOLS_ENUM as [string, ...string[]]))
+        .array(z.enum(allowedTools as [string, ...string[]]))
         .min(1)
-        .max(EXTRA_TOOLS_ENUM.length)
+        .max(allowedTools.length)
         .describe('Nama tool di luar set aktif yang dibutuhkan turn ini.'),
     }),
     execute: async ({ tools }: { tools: readonly string[] }) => {
-      const enabled = (Array.isArray(tools) ? tools : []).filter((name) => isEscalatableToolName(name))
+      const enabled = (Array.isArray(tools) ? tools : []).filter((name) =>
+        (allowedTools as readonly string[]).includes(name),
+      )
       try {
         onEnabled?.(enabled)
       } catch {
