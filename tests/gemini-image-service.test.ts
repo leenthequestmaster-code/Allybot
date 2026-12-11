@@ -17,8 +17,10 @@ import {
 import {
   generateImageWithAi,
   peekGeminiImageDailyUsage,
+  peekGeminiImageGlobalDailyUsage,
   resetGeminiImageDailyCapForTests,
   resolveGeminiImageDailyCap,
+  resolveGeminiImageDailyCapGlobal,
 } from '../src/services/image-generation-service.js'
 
 // Tes hermetik jalur gemini-image: child process, jaringan, dan cookies
@@ -389,5 +391,100 @@ test('sidecar: init hang gagal cepat sebagai auth, budget init terikat timeout t
     signedOut: [null, 'auth'],
     signInPage: [null, 'auth'],
     ok: ['gemini-4-hydrogen', null],
+  })
+})
+
+test('cap global tercapai -> user lain pun lewati ke Flow (bukan error)', async () => {
+  const captured: GeminiImageSidecarPayload[] = []
+  const flowCalls = { count: 0 }
+  const base = {
+    geminiCookiesPath: cookiesPath,
+    geminiRunner: successRunner(captured),
+    flowImageFn: flowMock(flowCalls),
+    // Cap per user longgar; yang mengikat hanya cap global.
+    env: { GEMINI_IMAGE_DAILY_CAP_PER_USER: '10', GEMINI_IMAGE_DAILY_CAP_GLOBAL: '2' },
+  }
+  assert.equal(
+    (await generateImageWithAi('kucing', { ...base, userKey: 'user-a' })).source,
+    'gemini-image-nano-banana-3',
+  )
+  assert.equal(
+    (await generateImageWithAi('kucing', { ...base, userKey: 'user-b' })).source,
+    'gemini-image-nano-banana-3',
+  )
+  assert.equal(peekGeminiImageGlobalDailyUsage(), 2)
+  // User ketiga (belum pernah pakai) tetap kena cap global.
+  assert.equal((await generateImageWithAi('kucing', { ...base, userKey: 'user-c' })).source, 'flow-nano-banana')
+  assert.equal(captured.length, 2)
+  assert.equal(flowCalls.count, 1)
+  assert.equal(peekGeminiImageDailyUsage('user-c'), 0)
+
+  // Cap global 0 = tanpa cap; default 20; nilai invalid kembali ke default.
+  resetGeminiImageDailyCapForTests()
+  const uncapped = { ...base, env: { GEMINI_IMAGE_DAILY_CAP_GLOBAL: '0' } }
+  for (const userKey of ['user-a', 'user-b', 'user-c']) {
+    assert.equal(
+      (await generateImageWithAi('kucing', { ...uncapped, userKey })).source,
+      'gemini-image-nano-banana-3',
+    )
+  }
+  assert.equal(resolveGeminiImageDailyCapGlobal({}), 20)
+  assert.equal(resolveGeminiImageDailyCapGlobal({ GEMINI_IMAGE_DAILY_CAP_GLOBAL: '0' }), 0)
+  assert.equal(resolveGeminiImageDailyCapGlobal({ GEMINI_IMAGE_DAILY_CAP_GLOBAL: 'bukan-angka' }), 20)
+  assert.equal(resolveGeminiImageDailyCapGlobal({ GEMINI_IMAGE_DAILY_CAP_GLOBAL: '-3' }), 20)
+})
+
+test('sidecar: cookie jar per-domain, aspect string, cache warisan dinormalisasi', () => {
+  const sidecarPath = fileURLToPath(
+    new URL('../scripts/gemini-image/gemini_image_sidecar.py', import.meta.url),
+  )
+  const script = [
+    'import importlib.util, json, sys, tempfile',
+    'from pathlib import Path',
+    'spec = importlib.util.spec_from_file_location("sidecar", sys.argv[1])',
+    'mod = importlib.util.module_from_spec(spec)',
+    'spec.loader.exec_module(mod)',
+    'out = {}',
+    'inner = mod.patch_inner_payload([["prompt"]], "16:9")',
+    'out["withAspect"] = [inner[49], inner[55], inner[0][9][6]]',
+    'inner = mod.patch_inner_payload([["prompt"]], None)',
+    'out["noAspect"] = [inner[49], inner[55], inner[0][9][6]]',
+    'with tempfile.TemporaryDirectory() as d:',
+    '    cf = Path(d) / "cookies.json"',
+    '    cf.write_text(json.dumps([',
+    '        {"name": "__Secure-1PSID", "value": "dummy1", "domain": ".google.com", "path": "/"},',
+    '        {"name": "COMPASS", "value": "dummy2", "domain": ".gemini.google.com", "path": "/"},',
+    '        {"name": "COMPASS", "value": "dummy3", "domain": "gemini.google.com", "path": "/", "hostOnly": True},',
+    '        {"name": "OSID", "value": "dummy4", "domain": "gemini.google.com", "path": "/", "hostOnly": True},',
+    '    ]))',
+    '    entries = mod.load_cookie_entries(cf)',
+    '    out["entries"] = [[e["name"], e["domain"]] for e in entries]',
+    '    out["psidFound"] = mod.cookie_value(entries, "__Secure-1PSID") == "dummy1"',
+    '    cache = Path(d) / "cache"',
+    '    cache.mkdir()',
+    '    f = cache / ".cached_cookies_dummy.json"',
+    '    f.write_text(json.dumps([',
+    '        {"name": "__Secure-1PSIDTS", "value": "rotated", "domain": "google.com", "path": "/"},',
+    '        {"name": "COMPASS", "value": "x", "domain": "gemini.google.com", "path": "/"},',
+    '    ]))',
+    '    mod.normalize_cookie_cache(cache)',
+    '    out["cache"] = [[e["name"], e["domain"]] for e in json.loads(f.read_text())]',
+    'print(json.dumps(out))',
+  ].join('\n')
+  const out = execFileSync('python3', ['-c', script, sidecarPath], { encoding: 'utf8' })
+  assert.deepEqual(JSON.parse(out), {
+    withAspect: [14, [[63, 65]], [null, [null, '16:9', 2, 1]]],
+    noAspect: [14, [[65]], [null, [null, null, 2, 1]]],
+    entries: [
+      ['__Secure-1PSID', '.google.com'],
+      ['COMPASS', '.gemini.google.com'],
+      ['COMPASS', 'gemini.google.com'],
+      ['OSID', 'gemini.google.com'],
+    ],
+    psidFound: true,
+    cache: [
+      ['__Secure-1PSIDTS', '.google.com'],
+      ['COMPASS', 'gemini.google.com'],
+    ],
   })
 })

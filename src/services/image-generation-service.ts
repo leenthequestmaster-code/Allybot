@@ -57,21 +57,33 @@ export interface GeneratedImageResult {
   readonly images?: readonly { readonly buffer: Buffer; readonly mimeType: string }[]
 }
 
-// --- Cap harian per user khusus jalur gemini-image ---------------------------
-// Kredit plan Pro ±2400/hari, ±25 kredit/gambar. Default 10/user/hari
-// (±250 kredit) konservatif. GEMINI_IMAGE_DAILY_CAP_PER_USER=0 berarti
+// --- Cap harian khusus jalur gemini-image ------------------------------------
+// Kredit akun 600/hari total, ±24 kredit/gambar (retest 2026-12-11), jadi
+// ±25 gambar/hari untuk SEMUA user. Cap per user default 10/hari dan cap
+// global default 20/hari menjaga sisa kredit akun. Nilai env 0 berarti
 // TANPA cap (keputusan eksplisit operator); nilai tidak valid/negatif
-// kembali ke default 10. Cap tercapai -> lewati ke Flow, bukan error user.
+// kembali ke default. Cap mana pun tercapai -> lewati ke Flow, bukan
+// error user.
 export const GEMINI_IMAGE_DEFAULT_DAILY_CAP_PER_USER = 10
+export const GEMINI_IMAGE_DEFAULT_DAILY_CAP_GLOBAL = 20
 
 const geminiImageDailyUsage = new Map<string, number>()
+const geminiImageGlobalDailyUsage = new Map<string, number>()
+
+function resolveDailyCap(raw: string | undefined, fallback: number): number {
+  const trimmed = raw?.trim()
+  if (!trimmed) return fallback
+  const parsed = Number(trimmed)
+  if (!Number.isFinite(parsed) || parsed < 0) return fallback
+  return Math.floor(parsed)
+}
 
 export function resolveGeminiImageDailyCap(env: NodeJS.ProcessEnv = process.env): number {
-  const raw = env.GEMINI_IMAGE_DAILY_CAP_PER_USER?.trim()
-  if (!raw) return GEMINI_IMAGE_DEFAULT_DAILY_CAP_PER_USER
-  const parsed = Number(raw)
-  if (!Number.isFinite(parsed) || parsed < 0) return GEMINI_IMAGE_DEFAULT_DAILY_CAP_PER_USER
-  return Math.floor(parsed)
+  return resolveDailyCap(env.GEMINI_IMAGE_DAILY_CAP_PER_USER, GEMINI_IMAGE_DEFAULT_DAILY_CAP_PER_USER)
+}
+
+export function resolveGeminiImageDailyCapGlobal(env: NodeJS.ProcessEnv = process.env): number {
+  return resolveDailyCap(env.GEMINI_IMAGE_DAILY_CAP_GLOBAL, GEMINI_IMAGE_DEFAULT_DAILY_CAP_GLOBAL)
 }
 
 function jakartaDateKey(now: Date): string {
@@ -93,11 +105,17 @@ function geminiImageCapKey(userKey: string | undefined, now: Date): string {
 /** Untuk tes: kosongkan penghitung cap harian. */
 export function resetGeminiImageDailyCapForTests(): void {
   geminiImageDailyUsage.clear()
+  geminiImageGlobalDailyUsage.clear()
 }
 
 /** Untuk tes/observabilitas: pemakaian hari ini (Asia/Jakarta) untuk userKey. */
 export function peekGeminiImageDailyUsage(userKey?: string, now: Date = new Date()): number {
   return geminiImageDailyUsage.get(geminiImageCapKey(userKey, now)) ?? 0
+}
+
+/** Untuk tes/observabilitas: pemakaian global hari ini (Asia/Jakarta). */
+export function peekGeminiImageGlobalDailyUsage(now: Date = new Date()): number {
+  return geminiImageGlobalDailyUsage.get(jakartaDateKey(now)) ?? 0
 }
 
 function recordGeminiImageAttempt(userKey: string | undefined, now: Date): void {
@@ -107,7 +125,11 @@ function recordGeminiImageAttempt(userKey: string | undefined, now: Date): void 
   for (const existing of geminiImageDailyUsage.keys()) {
     if (!existing.endsWith(`:${today}`)) geminiImageDailyUsage.delete(existing)
   }
+  for (const existing of geminiImageGlobalDailyUsage.keys()) {
+    if (existing !== today) geminiImageGlobalDailyUsage.delete(existing)
+  }
   geminiImageDailyUsage.set(key, (geminiImageDailyUsage.get(key) ?? 0) + 1)
+  geminiImageGlobalDailyUsage.set(today, (geminiImageGlobalDailyUsage.get(today) ?? 0) + 1)
 }
 
 type ImageEngine = 'gemini-image' | 'flow' | 'gateway'
@@ -177,6 +199,7 @@ export async function generateImageWithAi(
     const startedAt = Date.now()
     const geminiCookiesPath = resolveGeminiImageCookiesPath({ cookiesPath: options.geminiCookiesPath, env })
     const cap = resolveGeminiImageDailyCap(env)
+    const capGlobal = resolveGeminiImageDailyCapGlobal(env)
     const now = options.now ? options.now() : new Date()
 
     if (options.geminiImageEnabled === false || !isGeminiImagePrimaryEnabled(env)) {
@@ -185,6 +208,8 @@ export async function generateImageWithAi(
       // Tanpa cookies file: lewati diam-diam ke Flow (perilaku lama utuh).
       logImageAttempt('gemini-image', 'skipped', 'no-cookies', startedAt)
     } else if (cap > 0 && peekGeminiImageDailyUsage(options.userKey, now) >= cap) {
+      logImageAttempt('gemini-image', 'skipped', 'cap', startedAt)
+    } else if (capGlobal > 0 && peekGeminiImageGlobalDailyUsage(now) >= capGlobal) {
       logImageAttempt('gemini-image', 'skipped', 'cap', startedAt)
     } else {
       // Hitung hanya percobaan yang benar-benar dikirim ke sidecar.

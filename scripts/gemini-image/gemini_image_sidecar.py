@@ -12,9 +12,18 @@ skill pihak ketiga (build web 2026-12-08, terverifikasi live pembuat skill
   https://gemini.google.com/image, dan sesi dibuka dari /image.
 - Aspect option id: 9:16=59, 3:4=60, 1:1=61, 4:3=62, 16:9=63.
   Format image=65 / enum 2 (GIF=64/1 tidak dipakai).
-- Nilai ``aspect`` pada inner[0][9][6][1] diasumsikan sama dengan aspect
-  option id; asumsi ini WAJIB diverifikasi saat verifikasi live pertama
-  (lihat deskripsi PR).
+- Nilai ``aspect`` pada inner[0][9][6][1] adalah STRING rasio
+  (mis. "16:9"), bukan aspect option id numerik; option id hanya di
+  inner[55]. Tanpa aspect pun format image tetap ditulis
+  (inner[55]=[[65]], inner[0][9][6][1]=[null, null, 2, 1]).
+- Cookie jar menghormati domain tiap entri file Cookie-Editor
+  (.google.com vs host-only gemini.google.com, termasuk nama duplikat
+  antar-domain seperti COMPASS) dengan secure=True, meniru cara skrip
+  referensi terverifikasi memasang cookies. Meratakan semua cookie ke
+  domain "google.com" terbukti membuat unduhan gambar hasil 403
+  (retest 2026-12-11) walau generation sukses.
+- Unduhan gambar lewat AsyncSession live yang sama dengan generation
+  (client.client diteruskan eksplisit ke image.save), bukan sesi baru.
 
 Kontrak proses:
 - stdin: satu JSON {prompt, aspectRatio?, transparent?, referencePaths[],
@@ -81,30 +90,112 @@ def fail(kind: str, message: str) -> dict:
     return {"ok": False, "errorKind": kind, "message": message[:300]}
 
 
-def load_cookies(cookies_path: Path) -> dict:
-    """Muat cookies dari file tanpa mencetak nilai apa pun.
+def load_cookie_entries(cookies_path: Path) -> list[dict]:
+    """Muat entri cookies tanpa mencetak nilai apa pun.
+
+    Domain dan path tiap entri dipertahankan apa adanya: file gabungan
+    google.com + gemini.google.com memuat cookie host-only
+    (gemini.google.com) di samping domain cookie (.google.com), dan nama
+    yang sama bisa muncul di dua domain dengan nilai berbeda. Meratakan
+    ke dict nama->nilai membuang duplikat itu dan memasang semua cookie
+    di satu domain, yang terbukti memicu 403 saat unduhan gambar.
 
     Format yang diterima:
     - Cookie-Editor JSON list: [{"name": ..., "value": ..., "domain": ...}]
     - dict nama -> nilai, mis. {"__Secure-1PSID": ..., "__Secure-1PSIDTS": ...}
+      (tanpa domain: dipasang di .google.com seperti default library)
     - dict {"cookies": [...list Cookie-Editor...]}
     """
     raw = json.loads(cookies_path.read_text(encoding="utf-8"))
-    cookies: dict = {}
-    entries = raw.get("cookies") if isinstance(raw, dict) else raw
-    if isinstance(entries, list):
-        for entry in entries:
+    entries: list[dict] = []
+    raw_entries = raw.get("cookies") if isinstance(raw, dict) else raw
+    if isinstance(raw_entries, list):
+        for entry in raw_entries:
             if not isinstance(entry, dict):
                 continue
             name = entry.get("name")
             value = entry.get("value")
-            if isinstance(name, str) and isinstance(value, str) and value:
-                cookies[name] = value
+            if not (isinstance(name, str) and isinstance(value, str) and value):
+                continue
+            domain = entry.get("domain")
+            path = entry.get("path")
+            entries.append(
+                {
+                    "name": name,
+                    "value": value,
+                    "domain": domain if isinstance(domain, str) and domain else ".google.com",
+                    "path": path if isinstance(path, str) and path else "/",
+                }
+            )
     elif isinstance(raw, dict):
         for name, value in raw.items():
             if isinstance(name, str) and isinstance(value, str) and value:
-                cookies[name] = value
-    return cookies
+                entries.append(
+                    {"name": name, "value": value, "domain": ".google.com", "path": "/"}
+                )
+    return entries
+
+
+def load_cookies(cookies_path: Path) -> dict:
+    """Dict nama -> nilai (entri terakhir menang); hanya untuk lookup PSID."""
+    return {e["name"]: e["value"] for e in load_cookie_entries(cookies_path)}
+
+
+def cookie_value(entries: list[dict], name: str) -> str | None:
+    for entry in entries:
+        if entry["name"] == name:
+            return entry["value"]
+    return None
+
+
+def normalize_cookie_cache(cache_dir: Path) -> None:
+    """Perbaiki cache refresh cookie warisan jar lama, tanpa mencetak nilai.
+
+    Sidecar lama memasang semua cookie di domain "google.com", dan
+    library menyimpan domain itu apa adanya ke cache. Cache dicoba
+    library SEBELUM cookies file dan dilapis di atas jar dasar, jadi
+    entri "google.com" warisan akan jadi duplikat nama yang sama di
+    domain berbeda (mis. dua __Secure-1PSIDTS) di sesi live. Samakan
+    domain warisan itu ke ".google.com" supaya entri cache (yang bisa
+    memuat PSIDTS hasil rotasi terbaru) menimpa entri file secara
+    bersih, lalu dedupe per (nama, domain, path), entri terakhir menang.
+    """
+    try:
+        cache_files = list(cache_dir.glob(".cached_cookies_*.json"))
+    except OSError:
+        return
+    for cache_file in cache_files:
+        try:
+            data = json.loads(cache_file.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        if not isinstance(data, list):
+            continue
+        deduped: dict[tuple, dict] = {}
+        for entry in data:
+            if not isinstance(entry, dict):
+                continue
+            name = entry.get("name")
+            value = entry.get("value")
+            if not (isinstance(name, str) and isinstance(value, str) and value):
+                continue
+            domain = entry.get("domain")
+            if domain == "google.com":
+                domain = ".google.com"
+            if not (isinstance(domain, str) and domain):
+                domain = ".google.com"
+            path = entry.get("path")
+            if not (isinstance(path, str) and path):
+                path = "/"
+            normalized = dict(entry)
+            normalized["domain"] = domain
+            normalized["path"] = path
+            deduped[(name, domain, path)] = normalized
+        try:
+            cache_file.write_text(json.dumps(list(deduped.values())), encoding="utf-8")
+            os.chmod(cache_file, 0o600)
+        except OSError:
+            continue
 
 
 def _ensure_list_slot(container: list, index: int) -> list:
@@ -116,30 +207,36 @@ def _ensure_list_slot(container: list, index: int) -> list:
     return container[index]
 
 
-def patch_inner_payload(inner: list, aspect_option: int | None) -> list:
-    """Bentuk inner payload StreamGenerate menjadi request mode /image."""
+def patch_inner_payload(inner: list, aspect_ratio: str | None) -> list:
+    """Bentuk inner payload StreamGenerate menjadi request mode /image.
+
+    inner[55] memuat composer option id ([[aspect_option, 65]], atau
+    [[65]] tanpa aspect); inner[0][9][6][1] memuat
+    [null, aspect_string_atau_null, format_enum, count].
+    """
     while len(inner) <= 55:
         inner.append(None)
     inner[49] = FEATURE_MODE_IMAGE_GENERATION
-    if aspect_option is not None:
-        inner[55] = [[aspect_option, IMAGE_FORMAT_OPTION]]
-        head = _ensure_list_slot(inner, 0)
-        slot9 = _ensure_list_slot(head, 9)
-        slot6 = _ensure_list_slot(slot9, 6)
-        while len(slot6) <= 1:
-            slot6.append(None)
-        slot6[1] = [None, aspect_option, IMAGE_FORMAT_ENUM, 1]
+    options = [IMAGE_FORMAT_OPTION]
+    if aspect_ratio is not None:
+        options.insert(0, ASPECT_OPTION_IDS[aspect_ratio])
+    inner[55] = [options]
+    head = _ensure_list_slot(inner, 0)
+    slot9 = _ensure_list_slot(head, 9)
+    while len(slot9) <= 6:
+        slot9.append(None)
+    slot9[6] = [None, [None, aspect_ratio, IMAGE_FORMAT_ENUM, 1]]
     return inner
 
 
-def patch_request_data(data, aspect_option: int | None):
+def patch_request_data(data, aspect_ratio: str | None):
     """Patch field f.req pada body request (dict form atau string urlencoded).
 
     Mengembalikan data baru; data yang tidak dikenali dikembalikan apa adanya
     supaya request non-StreamGenerate tidak rusak.
     """
     if isinstance(data, dict) and isinstance(data.get("f.req"), str):
-        patched = _patch_freq(data["f.req"], aspect_option)
+        patched = _patch_freq(data["f.req"], aspect_ratio)
         if patched is None:
             return data
         new_data = dict(data)
@@ -153,7 +250,7 @@ def patch_request_data(data, aspect_option: int | None):
         new_pairs = []
         for key, value in pairs:
             if key == "f.req":
-                patched = _patch_freq(value, aspect_option)
+                patched = _patch_freq(value, aspect_ratio)
                 if patched is not None:
                     value = patched
                     changed = True
@@ -162,7 +259,7 @@ def patch_request_data(data, aspect_option: int | None):
     return data
 
 
-def _patch_freq(freq: str, aspect_option: int | None) -> str | None:
+def _patch_freq(freq: str, aspect_ratio: str | None) -> str | None:
     try:
         outer = json.loads(freq)
     except (ValueError, TypeError):
@@ -177,9 +274,9 @@ def _patch_freq(freq: str, aspect_option: int | None) -> str | None:
             return None
         if not isinstance(inner, list):
             return None
-        outer[1] = json.dumps(patch_inner_payload(inner, aspect_option))
+        outer[1] = json.dumps(patch_inner_payload(inner, aspect_ratio))
     elif isinstance(inner_raw, list):
-        outer[1] = patch_inner_payload(inner_raw, aspect_option)
+        outer[1] = patch_inner_payload(inner_raw, aspect_ratio)
     else:
         return None
     return json.dumps(outer)
@@ -194,8 +291,8 @@ class SurfacePatch:
     Patch bersifat idempoten dan selalu dipulihkan saat keluar konteks.
     """
 
-    def __init__(self, aspect_option: int | None):
-        self.aspect_option = aspect_option
+    def __init__(self, aspect_ratio: str | None):
+        self.aspect_ratio = aspect_ratio
         self._originals: dict = {}
 
     def _prepare(self, url, kwargs: dict):
@@ -205,7 +302,7 @@ class SurfacePatch:
             headers["Referer"] = IMAGE_SURFACE_URL
             kwargs["headers"] = headers
             if "data" in kwargs:
-                kwargs["data"] = patch_request_data(kwargs["data"], self.aspect_option)
+                kwargs["data"] = patch_request_data(kwargs["data"], self.aspect_ratio)
             return url, kwargs
         if url_str.rstrip("/") == APP_SURFACE_URL:
             headers.setdefault("Referer", IMAGE_SURFACE_URL)
@@ -352,24 +449,39 @@ async def prepare_client(client, budget_seconds: float):
     return model, None
 
 
-def install_cookies(client, cookies: dict) -> None:
+def install_cookies(client, entries: list[dict]) -> None:
+    """Pasang cookie jar per-domain persis seperti file sumbernya.
+
+    secure=True untuk semua entri (cara skrip referensi terverifikasi);
+    cookie non-secure di file (APISID/HSID/SID dll.) tetap terkirim di
+    HTTPS, dan tidak ada jalur HTTP polos di sidecar ini.
+    """
     try:
         from curl_cffi import Cookies
     except ImportError:
         from curl_cffi.requests import Cookies
 
     jar = Cookies()
-    for name, value in cookies.items():
-        try:
-            jar.set(name, value, domain="google.com")
-        except TypeError:
-            jar.set(name, value)
+    for entry in entries:
+        jar.set(
+            entry["name"],
+            entry["value"],
+            domain=entry["domain"],
+            path=entry["path"],
+            secure=True,
+        )
     client._cookies = jar
 
 
-async def save_first_image(image, output_path: Path) -> bool:
+async def save_first_image(image, output_path: Path, session=None) -> bool:
     output_path.parent.mkdir(parents=True, exist_ok=True)
-    result = image.save(str(output_path.parent), output_path.name)
+    # Unduh lewat AsyncSession live yang sama dengan generation (cookie
+    # jar + TLS fingerprint yang sama), diteruskan eksplisit supaya tidak
+    # bergantung pada atribut client yang ditempel library ke objek gambar.
+    if session is not None:
+        result = image.save(str(output_path.parent), output_path.name, client=session)
+    else:
+        result = image.save(str(output_path.parent), output_path.name)
     if inspect.isawaitable(result):
         await result
     if output_path.exists() and output_path.stat().st_size > 0:
@@ -418,10 +530,9 @@ async def run(request: dict) -> dict:
         return fail("auth", "Cookies path is missing.")
 
     aspect_ratio = request.get("aspectRatio")
-    aspect_option = None
     if aspect_ratio is not None:
-        aspect_option = ASPECT_OPTION_IDS.get(str(aspect_ratio))
-        if aspect_option is None:
+        aspect_ratio = str(aspect_ratio)
+        if aspect_ratio not in ASPECT_OPTION_IDS:
             return fail("unknown", "Unsupported aspect ratio.")
 
     reference_paths = request.get("referencePaths") or []
@@ -436,12 +547,12 @@ async def run(request: dict) -> dict:
     if not cookies_path.is_file():
         return fail("auth", "Cookies file not found.")
     try:
-        cookies = load_cookies(cookies_path)
+        cookie_entries = load_cookie_entries(cookies_path)
     except (OSError, ValueError):
         return fail("auth", "Cookies file could not be parsed.")
 
-    psid = cookies.get("__Secure-1PSID")
-    psidts = cookies.get("__Secure-1PSIDTS")
+    psid = cookie_value(cookie_entries, "__Secure-1PSID")
+    psidts = cookie_value(cookie_entries, "__Secure-1PSIDTS")
     if not psid:
         return fail("auth", "Cookies file is missing the session cookie.")
 
@@ -452,6 +563,7 @@ async def run(request: dict) -> dict:
         os.chmod(cache_dir, 0o700)
     except OSError:
         pass
+    normalize_cookie_cache(cache_dir)
     os.environ["GEMINI_COOKIE_PATH"] = str(cache_dir)
 
     timeout_seconds = request.get("timeoutSeconds") or 90
@@ -473,9 +585,9 @@ async def run(request: dict) -> dict:
     output_path = Path(output_path_raw)
     client = None
     try:
-        with SurfacePatch(aspect_option):
+        with SurfacePatch(aspect_ratio):
             client = GeminiClient(psid, psidts)
-            install_cookies(client, cookies)
+            install_cookies(client, cookie_entries)
             # Init dibatasi budget pendek; sisa timeout total tetap untuk
             # generation di bawah, tidak ikut terpotong budget init.
             model, init_error = await prepare_client(
@@ -491,11 +603,18 @@ async def run(request: dict) -> dict:
                 timeout=remaining(),
             )
             images = getattr(response, "images", None) or []
+            # Gambar hasil generation didahulukan dari web image: hanya
+            # GeneratedImage yang punya jalur unduhan full-size via RPC.
+            images = sorted(
+                images, key=lambda img: type(img).__name__ != "GeneratedImage"
+            )
             if not images:
                 text = getattr(response, "text", "") or ""
                 return classify_no_image_text(str(text))
             saved = await asyncio.wait_for(
-                save_first_image(images[0], output_path),
+                save_first_image(
+                    images[0], output_path, session=getattr(client, "client", None)
+                ),
                 timeout=remaining(),
             )
             if not saved:
