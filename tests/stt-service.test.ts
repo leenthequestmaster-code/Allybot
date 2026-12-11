@@ -35,6 +35,12 @@
  *    base-id tanpa percobaan Groq kedua; STT_GROQ_PRIMARY=0 → rantai
  *    lama (tes lama di file ini berjalan dengan primary dimatikan via
  *    beforeEach, kecuali tes primary yang mengaktifkannya eksplisit).
+ * 10. Gemini primary (keputusan Vallen 2026-12-11 16:27 WIB): key ada →
+ *    Gemini Transcribe 1 dicoba dulu (inline base64 + custom
+ *    vocabulary Allyssea); error/429/timeout → Groq; keduanya gagal →
+ *    lokal base-id; tiap provider maksimal sekali; STT_GEMINI_PRIMARY=0
+ *    / tanpa key → perilaku persis PR #82 (tes lama berjalan dengan
+ *    Gemini-primary dimatikan via beforeEach).
  */
 import assert from 'node:assert/strict'
 import { existsSync, mkdtempSync, rmSync, utimesSync, writeFileSync, readdirSync } from 'node:fs'
@@ -45,7 +51,9 @@ import { describe, test, vi, beforeEach, afterAll } from 'vitest'
 import {
   checkSttPreconditions,
   colabSttUrl,
+  geminiTranscriptFromResponse,
   isColabSttEnabled,
+  isGeminiSttPrimaryEnabled,
   isGroqSttFallbackEnabled,
   isGroqSttPrimaryEnabled,
   isSttSlotHeld,
@@ -53,6 +61,10 @@ import {
   meanTokenProbabilityFromWhisperJson,
   normalizeChlonaName,
   STT_COLAB_TIMEOUT_MS,
+  STT_GEMINI_API_URL,
+  STT_GEMINI_CUSTOM_VOCABULARY,
+  STT_GEMINI_MODEL,
+  STT_GEMINI_TIMEOUT_MS,
   STT_GROQ_API_URL,
   STT_GROQ_MODEL,
   STT_GROQ_TIMEOUT_MS,
@@ -95,18 +107,22 @@ function makeFakeChild(): FakeChild {
 }
 
 const savedGroqPrimaryEnv = process.env.STT_GROQ_PRIMARY
+const savedGeminiPrimaryEnv = process.env.STT_GEMINI_PRIMARY
 
 beforeEach(() => {
   spawnMock.mockReset()
   // Tes lama menguji rantai fallback/Colab: primary dimatikan secara
   // default di file ini; tes primary mengaktifkannya per pemanggilan.
   process.env.STT_GROQ_PRIMARY = '0'
+  process.env.STT_GEMINI_PRIMARY = '0'
   assert.equal(isSttSlotHeld(), false, 'STT slot must be free between tests')
 })
 
 afterAll(() => {
   if (savedGroqPrimaryEnv === undefined) delete process.env.STT_GROQ_PRIMARY
   else process.env.STT_GROQ_PRIMARY = savedGroqPrimaryEnv
+  if (savedGeminiPrimaryEnv === undefined) delete process.env.STT_GEMINI_PRIMARY
+  else process.env.STT_GEMINI_PRIMARY = savedGeminiPrimaryEnv
 })
 
 describe('checkSttPreconditions (cap durasi + gate G1, pra-transkrip)', () => {
@@ -1795,6 +1811,422 @@ describe('Observabilitas STT (satu baris log per upaya engine, tanpa isi transkr
       assert.equal(lineFor(lines, 'groq'), undefined)
     } finally {
       captured.restore()
+    }
+  })
+})
+
+describe('Gemini primary (transcribeAudioBuffer, fetch di-injeksi — tanpa Gemini live)', () => {
+  const COLAB_URL = 'https://abc123.ngrok-free.app'
+
+  interface CapturedCall {
+    url: string
+    init: RequestInit
+  }
+
+  function geminiOkResponse(text: string): Response {
+    return {
+      ok: true,
+      status: 200,
+      json: async () => ({
+        status: 'completed',
+        steps: [{ content: [{ text }] }],
+        usage: { total_tokens: 362 },
+      }),
+    } as Response
+  }
+
+  function groqOkResponse(text: string): Response {
+    return { ok: true, status: 200, json: async () => ({ text }) } as Response
+  }
+
+  function errorResponse(status: number): Response {
+    return { ok: false, status, json: async () => ({ error: { message: 'boom' } }) } as Response
+  }
+
+  function makeFetchMock(
+    calls: CapturedCall[],
+    behavior: (call: CapturedCall) => Promise<Response>,
+    events?: string[],
+  ): typeof fetch {
+    return (async (url: unknown, init?: RequestInit) => {
+      const call: CapturedCall = { url: String(url), init: init ?? {} }
+      calls.push(call)
+      const engine =
+        call.url === STT_GEMINI_API_URL ? 'gemini' : call.url === STT_GROQ_API_URL ? 'groq' : 'colab'
+      events?.push(`fetch:${engine}`)
+      return behavior(call)
+    }) as typeof fetch
+  }
+
+  function spawnLocalOk(stdoutText: string, events?: string[]): void {
+    spawnMock.mockImplementation((command: string) => {
+      const child = makeFakeChild()
+      events?.push(`spawn:${command}`)
+      if (command === 'ffmpeg') {
+        setTimeout(() => child.emit('close', 0), 0)
+      } else {
+        setTimeout(() => {
+          child.stdout.emit('data', Buffer.from(stdoutText))
+          child.emit('close', 0)
+        }, 0)
+      }
+      return child as never
+    })
+  }
+
+  function spawnLocalFail(events?: string[]): void {
+    spawnMock.mockImplementation((command: string) => {
+      const child = makeFakeChild()
+      events?.push(`spawn:${command}`)
+      if (command === 'ffmpeg') {
+        setTimeout(() => child.emit('close', 0), 0)
+      } else {
+        setTimeout(() => {
+          child.stderr.emit('data', Buffer.from('whisper: boom'))
+          child.emit('close', 1)
+        }, 0)
+      }
+      return child as never
+    })
+  }
+
+  test('isGeminiSttPrimaryEnabled: unset/1/true → true; 0/false/off/no → false', () => {
+    assert.equal(isGeminiSttPrimaryEnabled({}), true)
+    assert.equal(isGeminiSttPrimaryEnabled({ STT_GEMINI_PRIMARY: '1' }), true)
+    assert.equal(isGeminiSttPrimaryEnabled({ STT_GEMINI_PRIMARY: 'true' }), true)
+    assert.equal(isGeminiSttPrimaryEnabled({ STT_GEMINI_PRIMARY: '0' }), false)
+    assert.equal(isGeminiSttPrimaryEnabled({ STT_GEMINI_PRIMARY: 'false' }), false)
+    assert.equal(isGeminiSttPrimaryEnabled({ STT_GEMINI_PRIMARY: ' OFF ' }), false)
+    assert.equal(isGeminiSttPrimaryEnabled({ STT_GEMINI_PRIMARY: 'no' }), false)
+  })
+
+  test('geminiTranscriptFromResponse: steps, output_text, sampah → null', () => {
+    assert.equal(
+      geminiTranscriptFromResponse({ steps: [{ content: [{ text: ' halo ' }] }] }),
+      'halo',
+    )
+    assert.equal(
+      geminiTranscriptFromResponse({
+        steps: [{ content: [{ text: 'halo ' }, { text: 'dunia' }] }, { content: [] }],
+      }),
+      'halo dunia',
+    )
+    assert.equal(geminiTranscriptFromResponse({ output_text: ' dari sdk ' }), 'dari sdk')
+    assert.equal(geminiTranscriptFromResponse({ steps: [] }), null)
+    assert.equal(geminiTranscriptFromResponse({ steps: [{ content: [{ type: 'audio' }] }] }), null)
+    assert.equal(geminiTranscriptFromResponse(null), null)
+    assert.equal(geminiTranscriptFromResponse('bukan objek'), null)
+  })
+
+  test('key ada → Gemini dicoba dulu, Groq/lokal TIDAK dipanggil, vocabulary + inline base64 terkirim', async () => {
+    const calls: CapturedCall[] = []
+    const fetchFn = makeFetchMock(calls, async () =>
+      geminiOkResponse(' Halo Chlona, rapat Gaia Room besok jam 9 pagi. '),
+    )
+    const audio = Buffer.from('fake-opus-bytes')
+    const transcript = await transcribeAudioBuffer(audio, {
+      geminiApiKey: 'test-gemini-key',
+      geminiPrimaryEnabled: true,
+      groqApiKey: 'test-groq-key',
+      groqPrimaryEnabled: true,
+      fetchFn,
+    })
+    assert.equal(transcript, 'Halo Chlona, rapat Gaia Room besok jam 9 pagi.')
+    assert.equal(spawnMock.mock.calls.length, 0)
+    assert.equal(calls.length, 1)
+    assert.equal(calls[0].url, STT_GEMINI_API_URL)
+    const headers = calls[0].init.headers as Record<string, string>
+    assert.equal(headers['x-goog-api-key'], 'test-gemini-key')
+    assert.equal(headers['Content-Type'], 'application/json')
+    const body = JSON.parse(String(calls[0].init.body)) as {
+      model: string
+      input: Array<{ type: string; data: string; mime_type: string }>
+      generation_config: {
+        transcription_config: { language_codes: string[]; custom_vocabulary: string[] }
+      }
+    }
+    assert.equal(body.model, STT_GEMINI_MODEL)
+    assert.equal(body.model, 'gemini-transcribe-1')
+    assert.equal(body.input.length, 1)
+    assert.equal(body.input[0].type, 'audio')
+    assert.equal(body.input[0].mime_type, 'audio/ogg')
+    assert.equal(body.input[0].data, audio.toString('base64'))
+    assert.deepEqual(body.generation_config.transcription_config.language_codes, ['id-ID'])
+    assert.deepEqual(
+      body.generation_config.transcription_config.custom_vocabulary,
+      [...STT_GEMINI_CUSTOM_VOCABULARY],
+    )
+    for (const term of ['Chlona', 'Allyssea', 'Gaia Room', 'Astrevia', 'Sona', 'Werewolf']) {
+      assert.ok(
+        body.generation_config.transcription_config.custom_vocabulary.includes(term),
+        `vocabulary harus memuat ${term}`,
+      )
+    }
+  })
+
+  test('Gemini hening (teks kosong) → kosong dikembalikan, Groq/lokal TIDAK dipanggil', async () => {
+    const calls: CapturedCall[] = []
+    const fetchFn = makeFetchMock(calls, async () => geminiOkResponse('   '))
+    const transcript = await transcribeAudioBuffer(Buffer.from('fake-opus-bytes'), {
+      durationSeconds: 30,
+      geminiApiKey: 'test-gemini-key',
+      geminiPrimaryEnabled: true,
+      groqApiKey: 'test-groq-key',
+      groqPrimaryEnabled: true,
+      fetchFn,
+    })
+    assert.equal(transcript, '')
+    assert.equal(calls.length, 1)
+    assert.equal(spawnMock.mock.calls.length, 0)
+  })
+
+  test('Gemini 429 kuota → Groq dipakai, urutan Gemini→Groq, lokal tidak dipanggil', async () => {
+    const events: string[] = []
+    const calls: CapturedCall[] = []
+    const fetchFn = makeFetchMock(
+      calls,
+      async (call) =>
+        call.url === STT_GEMINI_API_URL ? errorResponse(429) : groqOkResponse('hasil groq fallback'),
+      events,
+    )
+    const transcript = await transcribeAudioBuffer(Buffer.from('fake-opus-bytes'), {
+      geminiApiKey: 'test-gemini-key',
+      geminiPrimaryEnabled: true,
+      groqApiKey: 'test-groq-key',
+      groqPrimaryEnabled: true,
+      fetchFn,
+    })
+    assert.equal(transcript, 'hasil groq fallback')
+    assert.deepEqual(events, ['fetch:gemini', 'fetch:groq'])
+    assert.equal(spawnMock.mock.calls.length, 0)
+  })
+
+  test('Gemini timeout → Groq dipakai, fetch Gemini tepat sekali', async () => {
+    const calls: CapturedCall[] = []
+    const fetchFn = makeFetchMock(calls, async (call) => {
+      if (call.url !== STT_GEMINI_API_URL) return groqOkResponse('groq sesudah gemini timeout')
+      return new Promise<Response>((_resolve, reject) => {
+        call.init.signal?.addEventListener('abort', () => {
+          reject(new DOMException('The operation was aborted', 'AbortError'))
+        })
+      })
+    })
+    const transcript = await transcribeAudioBuffer(Buffer.from('fake-opus-bytes'), {
+      geminiApiKey: 'test-gemini-key',
+      geminiPrimaryEnabled: true,
+      geminiTimeoutMs: 50,
+      groqApiKey: 'test-groq-key',
+      groqPrimaryEnabled: true,
+      fetchFn,
+    })
+    assert.equal(transcript, 'groq sesudah gemini timeout')
+    assert.equal(calls.filter((c) => c.url === STT_GEMINI_API_URL).length, 1)
+    assert.equal(STT_GEMINI_TIMEOUT_MS, 20_000)
+  })
+
+  test('Gemini respons tanpa teks → Groq dipakai', async () => {
+    const calls: CapturedCall[] = []
+    const fetchFn = makeFetchMock(calls, async (call) =>
+      call.url === STT_GEMINI_API_URL
+        ? ({ ok: true, status: 200, json: async () => ({ status: 'completed', steps: [] }) } as Response)
+        : groqOkResponse('groq menyelamatkan'),
+    )
+    const transcript = await transcribeAudioBuffer(Buffer.from('fake-opus-bytes'), {
+      geminiApiKey: 'test-gemini-key',
+      geminiPrimaryEnabled: true,
+      groqApiKey: 'test-groq-key',
+      groqPrimaryEnabled: true,
+      fetchFn,
+    })
+    assert.equal(transcript, 'groq menyelamatkan')
+    assert.equal(calls.length, 2)
+  })
+
+  test('Gemini + Groq gagal → lokal base-id, tiap provider tepat sekali, urutan Gemini→Groq→lokal', async () => {
+    const events: string[] = []
+    spawnLocalOk('halo chelona dari lokal base id', events)
+    const calls: CapturedCall[] = []
+    const fetchFn = makeFetchMock(calls, async () => errorResponse(429), events)
+    const transcript = await transcribeAudioBuffer(Buffer.from('fake-opus-bytes'), {
+      geminiApiKey: 'test-gemini-key',
+      geminiPrimaryEnabled: true,
+      groqApiKey: 'test-groq-key',
+      groqPrimaryEnabled: true,
+      fetchFn,
+    })
+    assert.equal(transcript, 'halo Chlona dari lokal base id')
+    assert.deepEqual(events, ['fetch:gemini', 'fetch:groq', 'spawn:ffmpeg', 'spawn:whisper-cli'])
+    const whisperArgs = spawnMock.mock.calls[1][1] as string[]
+    assert.equal(whisperArgs[1], '/opt/tools/whisper.cpp/models/ggml-base-id-q8_0.bin')
+  })
+
+  test('Gemini + Groq + lokal gagal → kegagalan lokal final, fetch tepat dua', async () => {
+    spawnLocalFail()
+    const calls: CapturedCall[] = []
+    const fetchFn = makeFetchMock(calls, async () => errorResponse(500))
+    await assert.rejects(
+      transcribeAudioBuffer(Buffer.from('fake-opus-bytes'), {
+        geminiApiKey: 'test-gemini-key',
+        geminiPrimaryEnabled: true,
+        groqApiKey: 'test-groq-key',
+        groqPrimaryEnabled: true,
+        fetchFn,
+      }),
+      (err: unknown) => err instanceof Error && /whisper-cli exited with code 1/.test(err.message),
+    )
+    assert.equal(calls.length, 2)
+  })
+
+  test('key Gemini tidak ada → perilaku PR #82: Groq primary jalan, Gemini tidak dicoba', async () => {
+    const saved = process.env.GEMINI_API_KEY
+    try {
+      delete process.env.GEMINI_API_KEY
+      const calls: CapturedCall[] = []
+      const fetchFn = makeFetchMock(calls, async (call) =>
+        call.url === STT_GROQ_API_URL
+          ? groqOkResponse('groq primary seperti pr82')
+          : geminiOkResponse('tidak boleh dipakai'),
+      )
+      const transcript = await transcribeAudioBuffer(Buffer.from('fake-opus-bytes'), {
+        geminiPrimaryEnabled: true,
+        groqApiKey: 'test-groq-key',
+        groqPrimaryEnabled: true,
+        fetchFn,
+      })
+      assert.equal(transcript, 'groq primary seperti pr82')
+      assert.deepEqual(calls.map((c) => c.url), [STT_GROQ_API_URL])
+      assert.equal(spawnMock.mock.calls.length, 0)
+    } finally {
+      if (saved === undefined) delete process.env.GEMINI_API_KEY
+      else process.env.GEMINI_API_KEY = saved
+    }
+  })
+
+  test('kill-switch STT_GEMINI_PRIMARY mati → Gemini TIDAK dipanggil meski key ada, Groq dipakai', async () => {
+    const calls: CapturedCall[] = []
+    const fetchFn = makeFetchMock(calls, async (call) =>
+      call.url === STT_GROQ_API_URL
+        ? groqOkResponse('groq tanpa gemini')
+        : geminiOkResponse('tidak boleh dipakai'),
+    )
+    const transcript = await transcribeAudioBuffer(Buffer.from('fake-opus-bytes'), {
+      geminiApiKey: 'test-gemini-key',
+      geminiPrimaryEnabled: false,
+      groqApiKey: 'test-groq-key',
+      groqPrimaryEnabled: true,
+      fetchFn,
+    })
+    assert.equal(transcript, 'groq tanpa gemini')
+    assert.deepEqual(calls.map((c) => c.url), [STT_GROQ_API_URL])
+  })
+
+  test('Gemini gagal + Groq-primary mati + lokal mencurigakan → Groq dicoba sekali sebagai fallback R2', async () => {
+    spawnLocalOk('satu dua')
+    const calls: CapturedCall[] = []
+    const fetchFn = makeFetchMock(calls, async (call) =>
+      call.url === STT_GEMINI_API_URL
+        ? errorResponse(500)
+        : groqOkResponse('transkrip groq yang lengkap dan bagus'),
+    )
+    const transcript = await transcribeAudioBuffer(Buffer.from('fake-opus-bytes'), {
+      durationSeconds: 30,
+      geminiApiKey: 'test-gemini-key',
+      geminiPrimaryEnabled: true,
+      groqApiKey: 'test-groq-key',
+      groqPrimaryEnabled: false,
+      fetchFn,
+    })
+    assert.equal(transcript, 'transkrip groq yang lengkap dan bagus')
+    assert.deepEqual(calls.map((c) => c.url), [STT_GEMINI_API_URL, STT_GROQ_API_URL])
+  })
+
+  test('Gemini mendahului Colab; Gemini gagal + Groq sukses → Colab tidak dicoba', async () => {
+    const calls: CapturedCall[] = []
+    const fetchFn = makeFetchMock(calls, async (call) =>
+      call.url === STT_GEMINI_API_URL
+        ? geminiOkResponse('gemini menang')
+        : groqOkResponse('tidak boleh dipakai'),
+    )
+    const transcript = await transcribeAudioBuffer(Buffer.from('fake-opus-bytes'), {
+      colabUrl: COLAB_URL,
+      geminiApiKey: 'test-gemini-key',
+      geminiPrimaryEnabled: true,
+      groqApiKey: 'test-groq-key',
+      groqPrimaryEnabled: true,
+      fetchFn,
+    })
+    assert.equal(transcript, 'gemini menang')
+    assert.deepEqual(calls.map((c) => c.url), [STT_GEMINI_API_URL])
+
+    const calls2: CapturedCall[] = []
+    const fetchFn2 = makeFetchMock(calls2, async (call) => {
+      if (call.url === STT_GEMINI_API_URL) return errorResponse(429)
+      if (call.url === STT_GROQ_API_URL) return groqOkResponse('groq sesudah gemini')
+      return groqOkResponse('colab tidak boleh')
+    })
+    const transcript2 = await transcribeAudioBuffer(Buffer.from('fake-opus-bytes'), {
+      colabUrl: COLAB_URL,
+      geminiApiKey: 'test-gemini-key',
+      geminiPrimaryEnabled: true,
+      groqApiKey: 'test-groq-key',
+      groqPrimaryEnabled: true,
+      fetchFn: fetchFn2,
+    })
+    assert.equal(transcript2, 'groq sesudah gemini')
+    assert.deepEqual(calls2.map((c) => c.url), [STT_GEMINI_API_URL, STT_GROQ_API_URL])
+  })
+
+  test('observabilitas: sukses satu baris gemini reason=primary; gagal gemini + groq sukses; tanpa transkrip/key di log', async () => {
+    const infos: string[] = []
+    const warns: string[] = []
+    const infoSpy = vi.spyOn(console, 'info').mockImplementation((...args: unknown[]) => {
+      infos.push(args.map((a) => String(a)).join(' '))
+    })
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation((...args: unknown[]) => {
+      warns.push(args.map((a) => String(a)).join(' '))
+    })
+    try {
+      const calls: CapturedCall[] = []
+      const fetchFn = makeFetchMock(calls, async () => geminiOkResponse('transkrip gemini rahasia'))
+      await transcribeAudioBuffer(Buffer.from('fake-opus-bytes'), {
+        durationSeconds: 5,
+        geminiApiKey: 'test-gemini-key',
+        geminiPrimaryEnabled: true,
+        groqApiKey: 'test-groq-key',
+        groqPrimaryEnabled: true,
+        fetchFn,
+      })
+      let lines = [...infos, ...warns].filter((l) => l.includes('[stt] attempt'))
+      assert.equal(lines.length, 1)
+      assert.match(lines[0], /engine=gemini outcome=success/)
+      assert.match(lines[0], /reason=primary/)
+      assert.equal(lines[0].includes('transkrip gemini rahasia'), false)
+      assert.equal(lines[0].includes('test-gemini-key'), false)
+
+      infos.length = 0
+      warns.length = 0
+      const calls2: CapturedCall[] = []
+      const fetchFn2 = makeFetchMock(calls2, async (call) =>
+        call.url === STT_GEMINI_API_URL ? errorResponse(429) : groqOkResponse('hasil groq'),
+      )
+      await transcribeAudioBuffer(Buffer.from('fake-opus-bytes'), {
+        durationSeconds: 5,
+        geminiApiKey: 'test-gemini-key',
+        geminiPrimaryEnabled: true,
+        groqApiKey: 'test-groq-key',
+        groqPrimaryEnabled: true,
+        fetchFn: fetchFn2,
+      })
+      lines = [...infos, ...warns].filter((l) => l.includes('[stt] attempt'))
+      assert.equal(lines.length, 2)
+      assert.match(lines.find((l) => l.includes('engine=gemini')) ?? '', /outcome=failed/)
+      assert.match(lines.find((l) => l.includes('engine=gemini')) ?? '', /reason=primary/)
+      assert.match(lines.find((l) => l.includes('engine=gemini')) ?? '', /HTTP 429/)
+      assert.match(lines.find((l) => l.includes('engine=groq')) ?? '', /outcome=success/)
+      assert.equal(lines.some((l) => l.includes('test-gemini-key')), false)
+    } finally {
+      infoSpy.mockRestore()
+      warnSpy.mockRestore()
     }
   })
 })

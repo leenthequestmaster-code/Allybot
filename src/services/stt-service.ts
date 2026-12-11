@@ -69,6 +69,19 @@ import { randomUUID } from 'node:crypto'
  * gagal/mencurigakan). Tanpa key, perilaku lokal seperti sebelumnya.
  * GROQ_STT_FALLBACK_ENABLED=false tetap kill-switch master lama:
  * Groq tidak pernah dipanggil, primary maupun fallback.
+ *
+ * Gemini Transcribe 1 primary, Groq fallback, lokal base-id terakhir
+ * (keputusan Vallen 2026-12-11 16:27 WIB, sesudah benchmark dari VPS
+ * sampel ID 12,36 dtk: Gemini inline base64 + custom vocabulary
+ * 1,62 dtk transkrip sempurna termasuk nama-nama Allyssea, Groq turbo
+ * 0,26 dtk tapi 3 salah dengar nama, lokal base-id 4,5 dtk): bila
+ * GEMINI_API_KEY ter-set dan STT_GEMINI_PRIMARY tidak dimatikan, Gemini
+ * dicoba DULU untuk tiap VN (audio member keluar VPS ke Google —
+ * persetujuan eksplisit; tier berbayar via kredit AI Pro, data tidak
+ * dipakai training). Error/timeout/429 Gemini → rantai PR #82 apa
+ * adanya (Groq primary bila key ada → lokal base-id). Tiap provider
+ * maksimal sekali per request. STT_GEMINI_PRIMARY=0 atau tanpa key →
+ * perilaku persis PR #82. Key hanya dari env, tidak pernah di-log.
  */
 
 // (1) Cap durasi 60 detik — VN tipikal < 30 dtk; 60 dtk ≈ 17–33 dtk transkrip
@@ -106,6 +119,36 @@ export const STT_GROQ_API_URL = 'https://api.groq.com/openai/v1/audio/transcript
 // menggantung/kuota habis, alih-alih menahan turn sampai 60 dtk.
 // Respons yang datang setelah timeout dibatalkan/diabaikan (AbortSignal).
 export const STT_GROQ_TIMEOUT_MS = 15_000
+
+// Gemini Transcribe 1 — engine utama bila key ada (lihat header modul).
+// REST Interactions API tanpa SDK (terbukti jalan dari VPS 2026-12-11):
+// audio dikirim inline base64, bukan Files API. Model batch
+// `gemini-transcribe-1`, tarif tier berbayar $1,25/1M token audio masuk
+// + $7,50/1M token teks keluar (≈ $0,19/jam audio; satu VN 12 dtk
+// terukur 309 token masuk + 52 keluar ≈ Rp12).
+export const STT_GEMINI_MODEL = 'gemini-transcribe-1'
+export const STT_GEMINI_API_URL = 'https://generativelanguage.googleapis.com/v1beta/interactions'
+// Timeout panggilan Gemini 20 dtk: benchmark 2026-12-11 dari VPS
+// mentranskrip sampel 12,36 dtk dalam 1,62 dtk end-to-end (inline);
+// 20 dtk longgar untuk VN maks 60 dtk, tapi cukup cepat menyerah ke
+// Groq bila Gemini menggantung/kuota habis.
+export const STT_GEMINI_TIMEOUT_MS = 20_000
+// Custom vocabulary: istilah Allyssea yang terbukti salah dengar di
+// engine lain (benchmark 2026-12-11: dengan daftar ini transkrip
+// sempurna; tanpa, "Gaia Room"→"gaya room", "Astrevia"→"Astravia").
+// Daftar terpusat di sini supaya gampang ditambah — maks 1.000 istilah
+// per request menurut docs Google.
+export const STT_GEMINI_CUSTOM_VOCABULARY = [
+  'Chlona',
+  'Allyssea',
+  'Gaia Room',
+  'Astrevia',
+  'Astrevita',
+  'Astresence',
+  'Sona',
+  'Werewolf',
+  'Allybot',
+] as const
 
 // STT via Google Colab — engine utama (lihat komentar modul di atas).
 // Timeout panggilan Colab 60 dtk: model `small` di GPU Colab men-transkrip
@@ -271,6 +314,19 @@ export function isGroqSttPrimaryEnabled(env: NodeJS.ProcessEnv = process.env): b
 }
 
 /**
+ * Gemini sebagai engine utama (`STT_GEMINI_PRIMARY`, default aktif).
+ * `0`/`false`/`off`/`no` = lewati Gemini, rantai PR #82 apa adanya
+ * (Groq primary bila key ada → lokal base-id). Primary hanya
+ * benar-benar jalan bila `GEMINI_API_KEY` ter-set; tanpa key perilaku
+ * persis PR #82. Kunci API dibaca dari env SAJA — tidak pernah
+ * hardcode, tidak pernah di-log.
+ */
+export function isGeminiSttPrimaryEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
+  const value = env.STT_GEMINI_PRIMARY?.trim().toLowerCase()
+  return value !== '0' && value !== 'false' && value !== 'off' && value !== 'no'
+}
+
+/**
  * Observabilitas STT (PR feat/stt-observability, 2026-12-08): satu baris
  * log per upaya engine, supaya kegagalan STT live tidak pernah buta lagi
  * (diagnosis 2026-12-08: jalur STT tidak punya satu pun log — tidak bisa
@@ -281,7 +337,7 @@ export function isGroqSttPrimaryEnabled(env: NodeJS.ProcessEnv = process.env): b
  * sudah ada).
  */
 export interface SttAttemptLog {
-  readonly engine: 'colab' | 'local' | 'groq'
+  readonly engine: 'colab' | 'local' | 'groq' | 'gemini'
   readonly outcome: 'success' | 'empty' | 'failed' | 'skipped'
   readonly durationSec?: number
   readonly chars?: number
@@ -510,6 +566,11 @@ export interface TranscribeOptions {
   /** Override Groq-primary untuk tes; produksi memakai `STT_GROQ_PRIMARY`. */
   readonly groqPrimaryEnabled?: boolean
   readonly groqTimeoutMs?: number
+  /** Override kunci Gemini untuk tes; produksi memakai `process.env.GEMINI_API_KEY`. */
+  readonly geminiApiKey?: string
+  /** Override Gemini-primary untuk tes; produksi memakai `STT_GEMINI_PRIMARY`. */
+  readonly geminiPrimaryEnabled?: boolean
+  readonly geminiTimeoutMs?: number
   /** Override URL Colab untuk tes; produksi memakai `process.env.COLAB_STT_URL`. */
   readonly colabUrl?: string
   /** Override kill-switch untuk tes; produksi memakai `COLAB_STT_ENABLED`. */
@@ -698,12 +759,195 @@ async function attemptGroqWithLog(
   return result
 }
 
+/**
+ * Ambil teks transkrip dari respons Interactions API Gemini secara
+ * defensif. Bentuk terverifikasi dari VPS 2026-12-11:
+ * `{ steps: [{ content: [{ text: "..." }] }], usage: {...} }`.
+ * `output_text` tingkat atas (bentuk SDK) juga diterima bila ada.
+ * Mengembalikan `null` bila tidak ada teks sama sekali di respons —
+ * pemanggil memperlakukannya sebagai kegagalan, bukan hening.
+ */
+export function geminiTranscriptFromResponse(data: unknown): string | null {
+  const root = data as { output_text?: unknown; steps?: unknown } | null
+  if (typeof root?.output_text === 'string') {
+    return root.output_text.trim()
+  }
+  if (!Array.isArray(root?.steps)) return null
+  const parts: string[] = []
+  for (const step of root.steps) {
+    const content = (step as { content?: unknown } | null)?.content
+    if (!Array.isArray(content)) continue
+    for (const item of content) {
+      const text = (item as { text?: unknown } | null)?.text
+      if (typeof text === 'string') parts.push(text)
+    }
+  }
+  if (parts.length === 0) return null
+  return parts.join('').trim()
+}
+
+/**
+ * Satu percobaan transkripsi via Gemini Transcribe 1 (REST Interactions
+ * API, tanpa SDK — bentuk request terbukti jalan dari VPS 2026-12-11).
+ *
+ * Mengembalikan:
+ * - `string` — transkrip Gemini (sudah di-trim; bisa kosong bila Gemini
+ *   mengembalikan teks kosong, itu hasil valid = hening).
+ * - `null` — Gemini dilewati: `GEMINI_API_KEY` tidak ada.
+ * - throw — Gemini dicoba tapi gagal (timeout, HTTP non-2xx termasuk
+ *   429 kuota, JSON tak valid, tanpa teks di respons); pemanggil jatuh
+ *   ke rantai PR #82 (Groq → lokal base-id).
+ *
+ * Dikirim: buffer audio OGG/Opus asli, inline base64 dengan
+ * `mime_type: audio/ogg` (format OGG/Opus diterima Gemini; benchmark
+ * inline memakai WAV — jalur OGG diverifikasi saat tes live, dan
+ * kegagalan apa pun jatuh ke Groq). Custom vocabulary Allyssea +
+ * `language_codes: [id-ID]` selalu dikirim. Privasi: sejak keputusan
+ * Vallen 2026-12-11, jalur ini engine utama bila key ada, jadi setiap
+ * audio VN member keluar VPS ke Google. Transcript dan key TIDAK
+ * PERNAH di-log; hanya status + HTTP status.
+ */
+async function tryTranscribeViaGemini(
+  audio: Buffer,
+  options: TranscribeOptions,
+): Promise<string | null> {
+  const apiKey = options.geminiApiKey ?? process.env.GEMINI_API_KEY
+  if (!apiKey) {
+    return null
+  }
+  const fetchFn = options.fetchFn ?? globalThis.fetch
+  const timeoutMs = options.geminiTimeoutMs ?? STT_GEMINI_TIMEOUT_MS
+  const body = {
+    model: STT_GEMINI_MODEL,
+    input: [
+      {
+        type: 'audio',
+        data: audio.toString('base64'),
+        mime_type: 'audio/ogg',
+      },
+    ],
+    generation_config: {
+      transcription_config: {
+        language_codes: ['id-ID'],
+        custom_vocabulary: [...STT_GEMINI_CUSTOM_VOCABULARY],
+      },
+    },
+  }
+  let res: Response
+  try {
+    res = await fetchFn(STT_GEMINI_API_URL, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'x-goog-api-key': apiKey,
+      },
+      body: JSON.stringify(body),
+      signal: AbortSignal.timeout(timeoutMs),
+    })
+  } catch (err) {
+    // Termasuk AbortError saat timeout — respons telat diabaikan.
+    // Pesan error fetch tidak memuat key (key hanya di header).
+    throw new Error(`Gemini request failed: ${err instanceof Error ? err.message : 'UnknownError'}`)
+  }
+  if (!res.ok) {
+    throw new Error(`Gemini request failed with HTTP ${res.status}`)
+  }
+  let data: unknown
+  try {
+    data = (await res.json()) as unknown
+  } catch {
+    throw new Error('Gemini returned invalid JSON')
+  }
+  const text = geminiTranscriptFromResponse(data)
+  if (text === null) {
+    throw new Error('Gemini response missing transcript text')
+  }
+  return text
+}
+
+/**
+ * Satu percobaan Gemini dengan logging observabilitas, pola yang sama
+ * dengan `attemptGroqWithLog`. Mengembalikan `string | null`; throw
+ * diteruskan ke pemanggil (jatuh ke Groq). Key dan transkrip tidak
+ * pernah masuk log.
+ */
+async function attemptGeminiWithLog(
+  audio: Buffer,
+  options: TranscribeOptions,
+): Promise<string | null> {
+  const startMs = Date.now()
+  let result: string | null
+  try {
+    result = await tryTranscribeViaGemini(audio, options)
+  } catch (err) {
+    logSttAttempt({
+      engine: 'gemini',
+      outcome: 'failed',
+      latencyMs: Date.now() - startMs,
+      reason: 'primary',
+      error: err instanceof Error ? err.message : 'UnknownError',
+    })
+    throw err
+  }
+  if (result === null) {
+    logSttAttempt({
+      engine: 'gemini',
+      outcome: 'skipped',
+      latencyMs: Date.now() - startMs,
+      reason: 'no-key',
+    })
+    return null
+  }
+  if (result.length === 0) {
+    logSttAttempt({
+      engine: 'gemini',
+      outcome: 'empty',
+      latencyMs: Date.now() - startMs,
+      chars: 0,
+      words: 0,
+      reason: 'primary',
+    })
+    return result
+  }
+  logSttAttempt({
+    engine: 'gemini',
+    outcome: 'success',
+    latencyMs: Date.now() - startMs,
+    chars: result.length,
+    words: wordCountOf(result),
+    reason: 'primary',
+  })
+  return result
+}
+
 export async function transcribeAudioBuffer(buffer: Buffer, options: TranscribeOptions = {}): Promise<string> {
   // (7) Sapu sisa transkrip lama sebelum mulai (best-effort).
   try {
     sweepStaleSttTempFiles()
   } catch {
     // best-effort
+  }
+
+  // Gemini primary (keputusan Vallen 2026-12-11 16:27 WIB): bila key
+  // ada dan kill-switch mengizinkan, Gemini dicoba DULU — mendahului
+  // Groq/Colab/lokal. Sukses (termasuk hening valid) → selesai. Gagal
+  // → rantai PR #82 apa adanya di bawah (Groq primary bila key ada →
+  // lokal base-id), TANPA melewati Colab dan TANPA percobaan Gemini
+  // kedua. Tanpa key / primary dimatikan → perilaku persis PR #82.
+  const geminiPrimaryEnabled = options.geminiPrimaryEnabled ?? isGeminiSttPrimaryEnabled()
+  const geminiApiKey = options.geminiApiKey ?? process.env.GEMINI_API_KEY
+  let geminiAttempted = false
+  if (geminiPrimaryEnabled && geminiApiKey) {
+    geminiAttempted = true
+    try {
+      const geminiText = await attemptGeminiWithLog(buffer, options)
+      if (geminiText !== null) {
+        return normalizeChlonaName(geminiText)
+      }
+    } catch {
+      // Sudah tercatat di log observabilitas (engine=gemini
+      // outcome=failed reason=primary) — jatuh ke Groq di bawah.
+    }
   }
 
   // Groq primary (keputusan Vallen 2026-12-11): bila key ada dan kedua
@@ -742,7 +986,7 @@ export async function transcribeAudioBuffer(buffer: Buffer, options: TranscribeO
   // percobaan Colab juga (semua terjadi di dalam fungsi ini).
   const colabUrl = options.colabUrl ?? colabSttUrl()
   const colabEnabled = options.colabEnabled ?? isColabSttEnabled()
-  if (!groqPrimaryAttempted && colabEnabled && colabUrl) {
+  if (!geminiAttempted && !groqPrimaryAttempted && colabEnabled && colabUrl) {
     const colabStartMs = Date.now()
     try {
       const colabText = await tryTranscribeViaColab(buffer, colabUrl, options)
@@ -796,7 +1040,7 @@ export async function transcribeAudioBuffer(buffer: Buffer, options: TranscribeO
       })
       // Jatuh ke jalur lokal di bawah.
     }
-  } else if (!groqPrimaryAttempted) {
+  } else if (!geminiAttempted && !groqPrimaryAttempted) {
     logSttAttempt({
       engine: 'colab',
       outcome: 'skipped',
