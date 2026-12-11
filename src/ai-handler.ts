@@ -279,8 +279,64 @@ export const chatCompletion = createAiHandler()
 export async function describeImageWithAi(
   dataUrl: string,
   prompt?: string,
-  options: { apiKey?: string; baseUrl?: string; model?: string; maxTokens?: number; onUsage?: (inputTokens: number, outputTokens: number) => void } = {},
+  options: {
+    apiKey?: string
+    baseUrl?: string
+    model?: string
+    maxTokens?: number
+    onUsage?: (inputTokens: number, outputTokens: number) => void
+    // Vision Gemini direct (11 Des 2026): key + fetch bisa disuntik
+    // untuk tes; default dari env GEMINI_API_KEY + fetch global.
+    geminiApiKey?: string
+    fetchImpl?: typeof fetch
+  } = {},
 ): Promise<string> {
+  const userPrompt = prompt?.trim() || 'Deskripsikan isi gambar ini secara singkat, padat, dan akurat dalam bahasa Indonesia yang santai dan natural.'
+  const maxTokens = options.maxTokens ?? 1_200
+
+  // Jalur utama: Gemini 3.5 Flash-Lite direct. Benchmark 11 Des 2026:
+  // nemotron gateway 429 di semua gambar uji, Flash-Lite direct
+  // 1,6-2,1 dtk akurat (OCR persis), free tier 500/hari.
+  const geminiKey = (options.geminiApiKey ?? process.env.GEMINI_API_KEY)?.trim()
+  if (geminiKey && isVisionGeminiPrimaryEnabled()) {
+    const startedAt = Date.now()
+    try {
+      const text = await describeImageViaGemini(dataUrl, userPrompt, {
+        apiKey: geminiKey,
+        maxTokens,
+        fetchImpl: options.fetchImpl,
+        onUsage: options.onUsage,
+      })
+      logVisionAttempt({
+        engine: 'gemini-flash-lite',
+        outcome: 'success',
+        reason: 'primary',
+        latencyMs: Date.now() - startedAt,
+        chars: text.length,
+      })
+      return boundedOutput(text)
+    } catch (error) {
+      // Gagal apa pun (429/503/timeout/respons kosong/dataUrl tak
+      // didukung) jatuh ke jalur gateway lama di bawah, sekali saja.
+      logVisionAttempt({
+        engine: 'gemini-flash-lite',
+        outcome: 'failed',
+        reason: 'primary',
+        latencyMs: Date.now() - startedAt,
+        error: visionErrorLabel(error),
+      })
+    }
+  } else {
+    logVisionAttempt({
+      engine: 'gemini-flash-lite',
+      outcome: 'skipped',
+      reason: geminiKey ? 'disabled' : 'no-key',
+      latencyMs: 0,
+    })
+  }
+
+  // Fallback: jalur lama persis (gateway OpenAI-compatible,
+  // AI_VISION_MODEL — produksi oc/nemotron-3.5-super-vl-free).
   const configuredKey = options.apiKey ?? process.env.AI_API_KEY
   const apiKey = configuredKey?.trim()
   if (!apiKey) throw new AiHandlerError('missing_api_key', 'AI provider belum dikonfigurasi.')
@@ -295,30 +351,165 @@ export async function describeImageWithAi(
     maxRetries: 0,
   })
 
-  const userPrompt = prompt?.trim() || 'Deskripsikan isi gambar ini secara singkat, padat, dan akurat dalam bahasa Indonesia yang santai dan natural.'
-  const response = await client.chat.completions.create({
-    model,
-    stream: false,
-    messages: [
-      {
-        role: 'system',
-        content: buildPersonaSystemPrompt(),
-      },
-      {
-        role: 'user',
-        content: [
-          { type: 'text', text: userPrompt },
-          { type: 'image_url', image_url: { url: dataUrl } },
-        ],
-      },
-    ],
-    max_tokens: options.maxTokens ?? 1_200,
-  })
+  const fallbackStartedAt = Date.now()
+  try {
+    const response = await client.chat.completions.create({
+      model,
+      stream: false,
+      messages: [
+        {
+          role: 'system',
+          content: buildPersonaSystemPrompt(),
+        },
+        {
+          role: 'user',
+          content: [
+            { type: 'text', text: userPrompt },
+            { type: 'image_url', image_url: { url: dataUrl } },
+          ],
+        },
+      ],
+      max_tokens: maxTokens,
+    })
 
-  // G1: catat pemakaian vision ke akuntansi harian yang sama (bila ada).
-  if (options.onUsage && response.usage) {
-    options.onUsage(response.usage.prompt_tokens ?? 0, response.usage.completion_tokens ?? 0)
+    // G1: catat pemakaian vision ke akuntansi harian yang sama (bila ada).
+    if (options.onUsage && response.usage) {
+      options.onUsage(response.usage.prompt_tokens ?? 0, response.usage.completion_tokens ?? 0)
+    }
+
+    const text = boundedOutput(response.choices[0]?.message?.content ?? 'Tidak ada deskripsi yang dihasilkan.')
+    logVisionAttempt({
+      engine: 'vision-gateway',
+      outcome: 'success',
+      reason: 'fallback',
+      latencyMs: Date.now() - fallbackStartedAt,
+      chars: text.length,
+    })
+    return text
+  } catch (error) {
+    logVisionAttempt({
+      engine: 'vision-gateway',
+      outcome: 'failed',
+      reason: 'fallback',
+      latencyMs: Date.now() - fallbackStartedAt,
+      error: visionErrorLabel(error),
+    })
+    throw error
+  }
+}
+
+export const VISION_GEMINI_MODEL = 'gemini-3.5-flash-lite'
+export const VISION_GEMINI_API_URL =
+  'https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent'
+export const VISION_REQUEST_TIMEOUT_MS = 25_000
+
+/** Kill switch VISION_GEMINI_PRIMARY=0 (false/off/no) → jalur lama saja. */
+function isVisionGeminiPrimaryEnabled(): boolean {
+  const value = (process.env.VISION_GEMINI_PRIMARY ?? '').trim().toLowerCase()
+  return value !== '0' && value !== 'false' && value !== 'off' && value !== 'no'
+}
+
+interface VisionAttemptLog {
+  readonly engine: 'gemini-flash-lite' | 'vision-gateway'
+  readonly outcome: 'success' | 'failed' | 'skipped'
+  readonly reason: 'primary' | 'fallback' | 'disabled' | 'no-key'
+  readonly latencyMs: number
+  readonly chars?: number
+  readonly error?: string
+}
+
+// Observabilitas selevel pola STT: hanya metadata, deskripsi gambar
+// dan key tidak pernah masuk log.
+function logVisionAttempt(entry: VisionAttemptLog): void {
+  const parts = [
+    `engine=${entry.engine}`,
+    `outcome=${entry.outcome}`,
+    `latencyMs=${entry.latencyMs}`,
+    `reason=${entry.reason}`,
+  ]
+  if (entry.chars !== undefined) parts.push(`chars=${entry.chars}`)
+  if (entry.error) parts.push(`error=${entry.error.replace(/[\r\n]+/g, ' ').slice(0, 300)}`)
+  const line = `[vision] attempt ${parts.join(' ')}`
+  if (entry.outcome === 'failed') console.warn(line)
+  else console.info(line)
+}
+
+function visionErrorLabel(error: unknown): string {
+  const status = safeErrorStatus(error)
+  return status !== undefined ? `${safeErrorName(error)}:${status}` : safeErrorName(error)
+}
+
+function parseImageDataUrl(dataUrl: string): { mimeType: string; base64: string } | null {
+  const match = /^data:([^;,]+);base64,(.+)$/s.exec(dataUrl.trim())
+  if (!match) return null
+  return { mimeType: match[1].trim().toLowerCase(), base64: match[2].trim() }
+}
+
+async function describeImageViaGemini(
+  dataUrl: string,
+  userPrompt: string,
+  options: {
+    apiKey: string
+    maxTokens: number
+    fetchImpl?: typeof fetch
+    onUsage?: (inputTokens: number, outputTokens: number) => void
+  },
+): Promise<string> {
+  const parsed = parseImageDataUrl(dataUrl)
+  if (!parsed) {
+    // Bukan data URL base64 (mis. URL http): Gemini inline tidak bisa,
+    // biar fallback gateway yang menangani.
+    throw new Error('VisionGeminiUnsupportedDataUrl')
   }
 
-  return boundedOutput(response.choices[0]?.message?.content ?? 'Tidak ada deskripsi yang dihasilkan.')
+  const fetchImpl = options.fetchImpl ?? fetch
+  const response = await fetchImpl(VISION_GEMINI_API_URL, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      'x-goog-api-key': options.apiKey,
+    },
+    body: JSON.stringify({
+      // Persona lewat systemInstruction native Gemini, setara pesan
+      // system di jalur gateway; prompt user tetap bersih.
+      systemInstruction: { parts: [{ text: buildPersonaSystemPrompt() }] },
+      contents: [
+        {
+          role: 'user',
+          parts: [
+            { text: userPrompt },
+            { inline_data: { mime_type: parsed.mimeType, data: parsed.base64 } },
+          ],
+        },
+      ],
+      generationConfig: { maxOutputTokens: options.maxTokens },
+    }),
+    signal: AbortSignal.timeout(VISION_REQUEST_TIMEOUT_MS),
+  })
+
+  if (!response.ok) {
+    // Body error tidak dibaca/di-log: cukup status untuk observabilitas.
+    throw Object.assign(new Error(`VisionGeminiHttp${response.status}`), { status: response.status })
+  }
+
+  const payload = (await response.json()) as {
+    candidates?: Array<{ content?: { parts?: Array<{ text?: unknown }> } }>
+    usageMetadata?: { promptTokenCount?: unknown; candidatesTokenCount?: unknown }
+  }
+  const text = (payload.candidates?.[0]?.content?.parts ?? [])
+    .map((part) => (typeof part.text === 'string' ? part.text : ''))
+    .join('')
+    .trim()
+  if (!text) throw new Error('VisionGeminiEmptyResponse')
+
+  // G1: akuntansi harian yang sama dari usageMetadata Gemini.
+  const usage = payload.usageMetadata
+  if (options.onUsage && usage) {
+    options.onUsage(
+      typeof usage.promptTokenCount === 'number' ? usage.promptTokenCount : 0,
+      typeof usage.candidatesTokenCount === 'number' ? usage.candidatesTokenCount : 0,
+    )
+  }
+
+  return text
 }
