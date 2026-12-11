@@ -1,0 +1,9 @@
+# Dependensi sidecar gemini-image (scripts/gemini-image/gemini_image_sidecar.py).
+# Pin = versi minimum yang dinyatakan skill pihak ketiga yang diaudit
+# 2026-12-11. PR ini tidak memasang apa pun; pin WAJIB diverifikasi saat
+# install venv di deploy manual (pip install -r file ini), termasuk bahwa
+# API GeminiClient/init/generate_content masih sama pada versi terpasang.
+# curl_cffi datang sebagai dependensi transitif gemini-webapi.
+# Pillow tidak diperlukan (sniff mime dilakukan di sisi TypeScript).
+# browser-cookie3 sengaja TIDAK dipakai: cookies hanya dari file.
+gemini-webapi==2.1.1

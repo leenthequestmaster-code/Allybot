@@ -1,0 +1,301 @@
+import assert from 'node:assert/strict'
+import fs from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
+import { afterEach, beforeEach, test } from 'vitest'
+import {
+  GeminiImageError,
+  buildGeminiImagePrompt,
+  generateGeminiImage,
+  isGeminiImagePrimaryEnabled,
+  sniffImageMimeType,
+  type GeminiImageRunner,
+  type GeminiImageSidecarPayload,
+} from '../src/services/gemini-image-service.js'
+import {
+  generateImageWithAi,
+  peekGeminiImageDailyUsage,
+  resetGeminiImageDailyCapForTests,
+  resolveGeminiImageDailyCap,
+} from '../src/services/image-generation-service.js'
+
+// Tes hermetik jalur gemini-image: child process, jaringan, dan cookies
+// semuanya mock/dummy. Tidak ada generation live, tidak ada cookies asli.
+
+const PNG_BYTES = Buffer.concat([
+  Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
+  Buffer.alloc(64, 7),
+])
+
+let tempDir: string
+let cookiesPath: string
+
+beforeEach(() => {
+  resetGeminiImageDailyCapForTests()
+  tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'gemini-image-test-'))
+  cookiesPath = path.join(tempDir, 'cookies.json')
+  fs.writeFileSync(cookiesPath, JSON.stringify({ '__Secure-1PSID': 'dummy', '__Secure-1PSIDTS': 'dummy' }), {
+    mode: 0o600,
+  })
+})
+
+afterEach(() => {
+  resetGeminiImageDailyCapForTests()
+  fs.rmSync(tempDir, { recursive: true, force: true })
+})
+
+function successRunner(captured: GeminiImageSidecarPayload[]): GeminiImageRunner {
+  return async (input) => {
+    captured.push(input.payload)
+    fs.writeFileSync(input.payload.outputPath, PNG_BYTES)
+    return { stdout: JSON.stringify({ ok: true, model: 'hydrogen-test' }) + '\n', exitCode: 0 }
+  }
+}
+
+function failureRunner(kind: string, captured?: GeminiImageSidecarPayload[]): GeminiImageRunner {
+  return async (input) => {
+    captured?.push(input.payload)
+    return {
+      stdout: JSON.stringify({ ok: false, errorKind: kind, message: `mock ${kind}` }) + '\n',
+      exitCode: 0,
+    }
+  }
+}
+
+function flowMock(calls: { count: number }) {
+  return async () => {
+    calls.count += 1
+    return { images: [{ buffer: PNG_BYTES, mimeType: 'image/png' as const }] }
+  }
+}
+
+test('sukses primary: aspect + transparansi diteruskan, source label gemini-image', async () => {
+  const captured: GeminiImageSidecarPayload[] = []
+  const flowCalls = { count: 0 }
+  const result = await generateImageWithAi('kucing astronot', {
+    aspectRatio: '16:9',
+    transparent: true,
+    negativePrompt: 'blurry, watermark',
+    userKey: 'user-1',
+    geminiCookiesPath: cookiesPath,
+    geminiRunner: successRunner(captured),
+    flowImageFn: flowMock(flowCalls),
+    env: {},
+  })
+
+  assert.equal(result.source, 'gemini-image-nano-banana-3')
+  assert.equal(result.mimeType, 'image/png')
+  assert.equal(flowCalls.count, 0)
+  assert.equal(captured.length, 1)
+  assert.equal(captured[0].aspectRatio, '16:9')
+  assert.equal(captured[0].transparent, true)
+  assert.match(captured[0].prompt, /isolated on a transparent background/)
+  assert.match(captured[0].prompt, /zero white outline, zero glow, and zero drop shadow/)
+  // Negatif semantik, bukan gabungan "Avoid:" jalur Flow/gateway.
+  assert.match(captured[0].prompt, /The scene should be free of: blurry, watermark\./)
+  assert.doesNotMatch(captured[0].prompt, /Avoid:/)
+  assert.equal(peekGeminiImageDailyUsage('user-1'), 1)
+})
+
+test('auth gagal -> fallback Flow', async () => {
+  const flowCalls = { count: 0 }
+  const result = await generateImageWithAi('kucing astronot', {
+    userKey: 'user-1',
+    geminiCookiesPath: cookiesPath,
+    geminiRunner: failureRunner('auth'),
+    flowImageFn: flowMock(flowCalls),
+    env: {},
+  })
+  assert.equal(result.source, 'flow-nano-banana')
+  assert.equal(flowCalls.count, 1)
+})
+
+test('limit -> fallback Flow', async () => {
+  const flowCalls = { count: 0 }
+  const result = await generateImageWithAi('kucing astronot', {
+    userKey: 'user-1',
+    geminiCookiesPath: cookiesPath,
+    geminiRunner: failureRunner('limit'),
+    flowImageFn: flowMock(flowCalls),
+    env: {},
+  })
+  assert.equal(result.source, 'flow-nano-banana')
+  assert.equal(flowCalls.count, 1)
+})
+
+test('tanpa cookies file -> Flow langsung, sidecar tidak dipanggil', async () => {
+  const captured: GeminiImageSidecarPayload[] = []
+  const flowCalls = { count: 0 }
+  const result = await generateImageWithAi('kucing astronot', {
+    userKey: 'user-1',
+    geminiCookiesPath: path.join(tempDir, 'tidak-ada.json'),
+    geminiRunner: successRunner(captured),
+    flowImageFn: flowMock(flowCalls),
+    env: {},
+  })
+  assert.equal(result.source, 'flow-nano-banana')
+  assert.equal(captured.length, 0)
+  assert.equal(flowCalls.count, 1)
+  assert.equal(peekGeminiImageDailyUsage('user-1'), 0)
+})
+
+test('kill switch GEMINI_IMAGE_PRIMARY=0 -> Flow langsung', async () => {
+  const captured: GeminiImageSidecarPayload[] = []
+  const flowCalls = { count: 0 }
+  const result = await generateImageWithAi('kucing astronot', {
+    userKey: 'user-1',
+    geminiCookiesPath: cookiesPath,
+    geminiRunner: successRunner(captured),
+    flowImageFn: flowMock(flowCalls),
+    env: { GEMINI_IMAGE_PRIMARY: '0' },
+  })
+  assert.equal(result.source, 'flow-nano-banana')
+  assert.equal(captured.length, 0)
+  assert.equal(flowCalls.count, 1)
+
+  for (const off of ['0', 'false', 'off', 'no', ' OFF ']) {
+    assert.equal(isGeminiImagePrimaryEnabled({ GEMINI_IMAGE_PRIMARY: off }), false)
+  }
+  assert.equal(isGeminiImagePrimaryEnabled({}), true)
+  assert.equal(isGeminiImagePrimaryEnabled({ GEMINI_IMAGE_PRIMARY: '1' }), true)
+})
+
+test('cap harian tercapai -> lewati ke Flow (bukan error)', async () => {
+  const captured: GeminiImageSidecarPayload[] = []
+  const flowCalls = { count: 0 }
+  const options = {
+    userKey: 'user-cap',
+    geminiCookiesPath: cookiesPath,
+    geminiRunner: successRunner(captured),
+    flowImageFn: flowMock(flowCalls),
+    env: { GEMINI_IMAGE_DAILY_CAP_PER_USER: '1' },
+  }
+  const first = await generateImageWithAi('kucing astronot', options)
+  assert.equal(first.source, 'gemini-image-nano-banana-3')
+
+  const second = await generateImageWithAi('kucing astronot lagi', options)
+  assert.equal(second.source, 'flow-nano-banana')
+  assert.equal(captured.length, 1)
+  assert.equal(flowCalls.count, 1)
+
+  // User lain tidak ikut tercap.
+  const other = await generateImageWithAi('kucing astronot', { ...options, userKey: 'user-lain' })
+  assert.equal(other.source, 'gemini-image-nano-banana-3')
+})
+
+test('userKey absen -> bucket anonymous tetap tercap; cap 0 = tanpa cap', async () => {
+  const captured: GeminiImageSidecarPayload[] = []
+  const flowCalls = { count: 0 }
+  const capped = {
+    geminiCookiesPath: cookiesPath,
+    geminiRunner: successRunner(captured),
+    flowImageFn: flowMock(flowCalls),
+    env: { GEMINI_IMAGE_DAILY_CAP_PER_USER: '1' },
+  }
+  assert.equal((await generateImageWithAi('kucing', capped)).source, 'gemini-image-nano-banana-3')
+  assert.equal((await generateImageWithAi('kucing', capped)).source, 'flow-nano-banana')
+  assert.equal(peekGeminiImageDailyUsage(undefined), 1)
+
+  resetGeminiImageDailyCapForTests()
+  const uncapped = { ...capped, env: { GEMINI_IMAGE_DAILY_CAP_PER_USER: '0' } }
+  assert.equal((await generateImageWithAi('kucing', uncapped)).source, 'gemini-image-nano-banana-3')
+  assert.equal((await generateImageWithAi('kucing', uncapped)).source, 'gemini-image-nano-banana-3')
+
+  assert.equal(resolveGeminiImageDailyCap({}), 10)
+  assert.equal(resolveGeminiImageDailyCap({ GEMINI_IMAGE_DAILY_CAP_PER_USER: '0' }), 0)
+  assert.equal(resolveGeminiImageDailyCap({ GEMINI_IMAGE_DAILY_CAP_PER_USER: 'bukan-angka' }), 10)
+  assert.equal(resolveGeminiImageDailyCap({ GEMINI_IMAGE_DAILY_CAP_PER_USER: '-3' }), 10)
+})
+
+test('prompt shaping: transparansi, negatif semantik, multi-referensi', () => {
+  const shaped = buildGeminiImagePrompt({
+    prompt: 'logo kucing',
+    negativePrompt: 'teks acak.',
+    transparent: true,
+    referenceCount: 3,
+  })
+  assert.match(shaped, /^logo kucing\./)
+  assert.match(shaped, /Use all 3 reference images, with one clear task for each reference image\./)
+  assert.match(shaped, /isolated on a transparent background/)
+  assert.match(shaped, /The scene should be free of: teks acak\./)
+
+  const plain = buildGeminiImagePrompt({ prompt: 'pemandangan pantai' })
+  assert.equal(plain, 'pemandangan pantai.')
+})
+
+test('referensi dipotong maks 14 dan ditulis ke temp dir privat', async () => {
+  const captured: GeminiImageSidecarPayload[] = []
+  const refs = Array.from({ length: 20 }, () => PNG_BYTES)
+  const result = await generateGeminiImage({
+    prompt: 'gabungkan referensi',
+    imageBuffers: refs,
+    cookiesPath,
+    runner: successRunner(captured),
+    env: {},
+  })
+  assert.equal(result.mimeType, 'image/png')
+  assert.equal(captured[0].referencePaths.length, 14)
+  assert.match(captured[0].prompt, /Use all 14 reference images/)
+  // Temp dir dibersihkan setelah selesai.
+  assert.equal(fs.existsSync(path.dirname(captured[0].outputPath)), false)
+})
+
+test('error kind terstruktur dari sidecar', async () => {
+  await assert.rejects(
+    () =>
+      generateGeminiImage({
+        prompt: 'kucing',
+        cookiesPath,
+        runner: failureRunner('limit'),
+        env: {},
+      }),
+    (err: unknown) => err instanceof GeminiImageError && err.kind === 'limit',
+  )
+
+  await assert.rejects(
+    () =>
+      generateGeminiImage({
+        prompt: 'kucing',
+        cookiesPath: path.join(tempDir, 'tidak-ada.json'),
+        runner: successRunner([]),
+        env: {},
+      }),
+    (err: unknown) => err instanceof GeminiImageError && err.kind === 'no-cookies',
+  )
+
+  await assert.rejects(
+    () =>
+      generateGeminiImage({
+        prompt: 'kucing',
+        cookiesPath,
+        runner: successRunner([]),
+        env: { GEMINI_IMAGE_PRIMARY: 'off' },
+      }),
+    (err: unknown) => err instanceof GeminiImageError && err.kind === 'disabled',
+  )
+})
+
+test('timeout keras membunuh child process sidecar', async () => {
+  const sleepScript = path.join(tempDir, 'sleep_sidecar.py')
+  fs.writeFileSync(sleepScript, 'import time\ntime.sleep(30)\n')
+  await assert.rejects(
+    () =>
+      generateGeminiImage({
+        prompt: 'kucing',
+        cookiesPath,
+        timeoutMs: 300,
+        env: { GEMINI_IMAGE_PYTHON: 'python3', GEMINI_IMAGE_SIDECAR_PATH: sleepScript },
+      }),
+    (err: unknown) => err instanceof GeminiImageError && err.kind === 'timeout',
+  )
+})
+
+test('sniff mime png/jpeg/webp', () => {
+  assert.equal(sniffImageMimeType(PNG_BYTES), 'image/png')
+  assert.equal(sniffImageMimeType(Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0, 0])), 'image/jpeg')
+  assert.equal(
+    sniffImageMimeType(Buffer.concat([Buffer.from('RIFF'), Buffer.alloc(4), Buffer.from('WEBP')])),
+    'image/webp',
+  )
+  assert.equal(sniffImageMimeType(Buffer.from('bukan gambar')), undefined)
+})

@@ -1,0 +1,462 @@
+#!/usr/bin/env python3
+"""Sidecar generation gambar lewat permukaan web gemini.google.com/image.
+
+Ditulis sendiri untuk Allybot (bukan vendor skrip pihak ketiga). Protokol
+request mengikuti audit koordinator 2026-12-11 atas references/web-protocol.md
+skill pihak ketiga (build web 2026-12-08, terverifikasi live pembuat skill
+2026-12-09):
+
+- POST StreamGenerate yang sama dengan chat, dengan inner[49]=14
+  (FEATURE_MODE_IMAGE_GENERATION), inner[55]=[[aspect_option, 65]],
+  inner[0][9][6][1]=[null, aspect, 2, 1], header Referer
+  https://gemini.google.com/image, dan sesi dibuka dari /image.
+- Aspect option id: 9:16=59, 3:4=60, 1:1=61, 4:3=62, 16:9=63.
+  Format image=65 / enum 2 (GIF=64/1 tidak dipakai).
+- Nilai ``aspect`` pada inner[0][9][6][1] diasumsikan sama dengan aspect
+  option id; asumsi ini WAJIB diverifikasi saat verifikasi live pertama
+  (lihat deskripsi PR).
+
+Kontrak proses:
+- stdin: satu JSON {prompt, aspectRatio?, transparent?, referencePaths[],
+  outputPath, cookiesPath, timeoutSeconds}.
+- stdout: SATU baris JSON {ok: true, model} atau
+  {ok: false, errorKind, message}. Nilai cookies dan prompt tidak pernah
+  dicetak; pesan refusal boleh memuat cuplikan teks model maks 200 char.
+- Exit code 0 untuk semua hasil terstruktur; non-zero hanya crash tak
+  terduga di luar penanganan.
+
+Cookies file adalah kata sandi akun Google: file ini hanya membacanya,
+tidak pernah mencetak nilainya, dan cache refresh cookie diarahkan ke
+direktori privat di samping cookies file.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import contextlib
+import inspect
+import json
+import os
+import sys
+from pathlib import Path
+
+# --- Konstanta protokol /image (build web 2026-12-08) -----------------------
+IMAGE_SURFACE_URL = "https://gemini.google.com/image"
+APP_SURFACE_URL = "https://gemini.google.com/app"
+FEATURE_MODE_IMAGE_GENERATION = 14
+IMAGE_FORMAT_OPTION = 65  # GIF = 64, tidak dipakai
+IMAGE_FORMAT_ENUM = 2  # GIF = 1, tidak dipakai
+ASPECT_OPTION_IDS = {
+    "9:16": 59,
+    "3:4": 60,
+    "1:1": 61,
+    "4:3": 62,
+    "16:9": 63,
+}
+COOKIE_CACHE_DIRNAME = ".gemini-image-cookie-cache"
+SIGN_IN_BUILD_MARKER = "identityfrontend"
+
+ERROR_KINDS = ("auth", "limit", "timeout", "refusal", "dependency", "unknown")
+
+
+def emit(payload: dict) -> None:
+    sys.stdout.write(json.dumps(payload) + "\n")
+    sys.stdout.flush()
+
+
+def fail(kind: str, message: str) -> dict:
+    if kind not in ERROR_KINDS:
+        kind = "unknown"
+    return {"ok": False, "errorKind": kind, "message": message[:300]}
+
+
+def load_cookies(cookies_path: Path) -> dict:
+    """Muat cookies dari file tanpa mencetak nilai apa pun.
+
+    Format yang diterima:
+    - Cookie-Editor JSON list: [{"name": ..., "value": ..., "domain": ...}]
+    - dict nama -> nilai, mis. {"__Secure-1PSID": ..., "__Secure-1PSIDTS": ...}
+    - dict {"cookies": [...list Cookie-Editor...]}
+    """
+    raw = json.loads(cookies_path.read_text(encoding="utf-8"))
+    cookies: dict = {}
+    entries = raw.get("cookies") if isinstance(raw, dict) else raw
+    if isinstance(entries, list):
+        for entry in entries:
+            if not isinstance(entry, dict):
+                continue
+            name = entry.get("name")
+            value = entry.get("value")
+            if isinstance(name, str) and isinstance(value, str) and value:
+                cookies[name] = value
+    elif isinstance(raw, dict):
+        for name, value in raw.items():
+            if isinstance(name, str) and isinstance(value, str) and value:
+                cookies[name] = value
+    return cookies
+
+
+def _ensure_list_slot(container: list, index: int) -> list:
+    """Pastikan container[index] adalah list (perpanjang dengan None)."""
+    while len(container) <= index:
+        container.append(None)
+    if not isinstance(container[index], list):
+        container[index] = []
+    return container[index]
+
+
+def patch_inner_payload(inner: list, aspect_option: int | None) -> list:
+    """Bentuk inner payload StreamGenerate menjadi request mode /image."""
+    while len(inner) <= 55:
+        inner.append(None)
+    inner[49] = FEATURE_MODE_IMAGE_GENERATION
+    if aspect_option is not None:
+        inner[55] = [[aspect_option, IMAGE_FORMAT_OPTION]]
+        head = _ensure_list_slot(inner, 0)
+        slot9 = _ensure_list_slot(head, 9)
+        slot6 = _ensure_list_slot(slot9, 6)
+        while len(slot6) <= 1:
+            slot6.append(None)
+        slot6[1] = [None, aspect_option, IMAGE_FORMAT_ENUM, 1]
+    return inner
+
+
+def patch_request_data(data, aspect_option: int | None):
+    """Patch field f.req pada body request (dict form atau string urlencoded).
+
+    Mengembalikan data baru; data yang tidak dikenali dikembalikan apa adanya
+    supaya request non-StreamGenerate tidak rusak.
+    """
+    if isinstance(data, dict) and isinstance(data.get("f.req"), str):
+        patched = _patch_freq(data["f.req"], aspect_option)
+        if patched is None:
+            return data
+        new_data = dict(data)
+        new_data["f.req"] = patched
+        return new_data
+    if isinstance(data, str) and "f.req=" in data:
+        from urllib.parse import parse_qsl, urlencode
+
+        pairs = parse_qsl(data, keep_blank_values=True)
+        changed = False
+        new_pairs = []
+        for key, value in pairs:
+            if key == "f.req":
+                patched = _patch_freq(value, aspect_option)
+                if patched is not None:
+                    value = patched
+                    changed = True
+            new_pairs.append((key, value))
+        return urlencode(new_pairs) if changed else data
+    return data
+
+
+def _patch_freq(freq: str, aspect_option: int | None) -> str | None:
+    try:
+        outer = json.loads(freq)
+    except (ValueError, TypeError):
+        return None
+    if not isinstance(outer, list) or len(outer) < 2:
+        return None
+    inner_raw = outer[1]
+    if isinstance(inner_raw, str):
+        try:
+            inner = json.loads(inner_raw)
+        except ValueError:
+            return None
+        if not isinstance(inner, list):
+            return None
+        outer[1] = json.dumps(patch_inner_payload(inner, aspect_option))
+    elif isinstance(inner_raw, list):
+        outer[1] = patch_inner_payload(inner_raw, aspect_option)
+    else:
+        return None
+    return json.dumps(outer)
+
+
+class SurfacePatch:
+    """Patch AsyncSession curl_cffi selama satu request generation.
+
+    - Request StreamGenerate: body dibentuk jadi mode /image + Referer /image.
+    - Fetch permukaan /app saat init sesi dialihkan ke /image supaya sesi
+      dibuka dari permukaan gambar.
+    Patch bersifat idempoten dan selalu dipulihkan saat keluar konteks.
+    """
+
+    def __init__(self, aspect_option: int | None):
+        self.aspect_option = aspect_option
+        self._originals: dict = {}
+
+    def _prepare(self, url, kwargs: dict):
+        url_str = str(url)
+        headers = dict(kwargs.get("headers") or {})
+        if "StreamGenerate" in url_str or "BardChatUi" in url_str:
+            headers["Referer"] = IMAGE_SURFACE_URL
+            kwargs["headers"] = headers
+            if "data" in kwargs:
+                kwargs["data"] = patch_request_data(kwargs["data"], self.aspect_option)
+            return url, kwargs
+        if url_str.rstrip("/") == APP_SURFACE_URL:
+            headers.setdefault("Referer", IMAGE_SURFACE_URL)
+            kwargs["headers"] = headers
+            return IMAGE_SURFACE_URL, kwargs
+        return url, kwargs
+
+    def __enter__(self):
+        from curl_cffi.requests import AsyncSession
+
+        patch = self
+
+        if hasattr(AsyncSession, "stream"):
+            original_stream = AsyncSession.stream
+            self._originals["stream"] = original_stream
+
+            def patched_stream(session, method, url, *args, **kwargs):
+                url, kwargs = patch._prepare(url, kwargs)
+                return original_stream(session, method, url, *args, **kwargs)
+
+            AsyncSession.stream = patched_stream
+
+        if hasattr(AsyncSession, "request"):
+            original_request = AsyncSession.request
+            self._originals["request"] = original_request
+
+            async def patched_request(session, method, url, *args, **kwargs):
+                url, kwargs = patch._prepare(url, kwargs)
+                return await original_request(session, method, url, *args, **kwargs)
+
+            AsyncSession.request = patched_request
+
+        return self
+
+    def __exit__(self, *exc):
+        from curl_cffi.requests import AsyncSession
+
+        for name, original in self._originals.items():
+            setattr(AsyncSession, name, original)
+        self._originals.clear()
+        return False
+
+
+def _model_name(model) -> str:
+    for attr in ("name", "model_name", "id"):
+        value = getattr(model, attr, None)
+        if isinstance(value, str) and value:
+            return value
+    return str(model)
+
+
+async def select_model(client):
+    """Pilih model yang namanya mengandung 'hydrogen' bila tersedia."""
+    candidates = None
+    list_models = getattr(client, "list_models", None)
+    if callable(list_models):
+        try:
+            result = list_models()
+            if inspect.isawaitable(result):
+                result = await result
+            candidates = result
+        except Exception:
+            candidates = None
+    if candidates is None:
+        candidates = getattr(client, "models", None)
+    if isinstance(candidates, dict):
+        candidates = list(candidates.values())
+    if not candidates:
+        return None
+    for model in candidates:
+        if "hydrogen" in _model_name(model).lower():
+            return model
+    return None
+
+
+def looks_like_sign_in_page(client) -> bool:
+    for attr in ("build_label", "_build_label", "buildLabel"):
+        value = getattr(client, attr, None)
+        if isinstance(value, str) and SIGN_IN_BUILD_MARKER in value:
+            return True
+    return False
+
+
+def install_cookies(client, cookies: dict) -> None:
+    try:
+        from curl_cffi import Cookies
+    except ImportError:
+        from curl_cffi.requests import Cookies
+
+    jar = Cookies()
+    for name, value in cookies.items():
+        try:
+            jar.set(name, value, domain="google.com")
+        except TypeError:
+            jar.set(name, value)
+    client._cookies = jar
+
+
+async def save_first_image(image, output_path: Path) -> bool:
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+    result = image.save(str(output_path.parent), output_path.name)
+    if inspect.isawaitable(result):
+        await result
+    if output_path.exists() and output_path.stat().st_size > 0:
+        return True
+    # Beberapa versi library menambahkan ekstensi sendiri; ambil file
+    # se-stem terbaru di direktori output lalu normalisasi namanya.
+    siblings = [
+        p
+        for p in output_path.parent.glob(output_path.stem + ".*")
+        if p.is_file() and p.stat().st_size > 0
+    ]
+    if not siblings:
+        return False
+    newest = max(siblings, key=lambda p: p.stat().st_mtime)
+    if newest != output_path:
+        newest.replace(output_path)
+    return output_path.exists() and output_path.stat().st_size > 0
+
+
+def classify_exception(exc: BaseException) -> dict:
+    name = type(exc).__name__
+    lowered = name.lower()
+    if isinstance(exc, (asyncio.TimeoutError, TimeoutError)):
+        return fail("timeout", "Gemini image request timed out.")
+    if "usagelimit" in lowered or "ratelimit" in lowered or "quota" in lowered:
+        return fail("limit", "Gemini usage limit reached.")
+    if "auth" in lowered or "unauthorized" in lowered or "forbidden" in lowered:
+        return fail("auth", "Gemini session authentication failed.")
+    if isinstance(exc, ImportError):
+        return fail("dependency", "gemini-webapi dependency is not installed.")
+    # Pesan exception mentah tidak diteruskan: bisa memuat prompt/cookies.
+    return fail("unknown", f"Gemini image request failed ({name}).")
+
+
+async def run(request: dict) -> dict:
+    prompt = request.get("prompt")
+    output_path_raw = request.get("outputPath")
+    cookies_path_raw = request.get("cookiesPath")
+    if not isinstance(prompt, str) or not prompt.strip():
+        return fail("unknown", "Prompt is empty.")
+    if not isinstance(output_path_raw, str) or not output_path_raw:
+        return fail("unknown", "outputPath is missing.")
+    if not isinstance(cookies_path_raw, str) or not cookies_path_raw:
+        return fail("auth", "Cookies path is missing.")
+
+    aspect_ratio = request.get("aspectRatio")
+    aspect_option = None
+    if aspect_ratio is not None:
+        aspect_option = ASPECT_OPTION_IDS.get(str(aspect_ratio))
+        if aspect_option is None:
+            return fail("unknown", "Unsupported aspect ratio.")
+
+    reference_paths = request.get("referencePaths") or []
+    if not isinstance(reference_paths, list):
+        return fail("unknown", "referencePaths must be a list.")
+    references = [str(p) for p in reference_paths[:14]]
+    for ref in references:
+        if not Path(ref).is_file():
+            return fail("unknown", "Reference image file is missing.")
+
+    cookies_path = Path(cookies_path_raw)
+    if not cookies_path.is_file():
+        return fail("auth", "Cookies file not found.")
+    try:
+        cookies = load_cookies(cookies_path)
+    except (OSError, ValueError):
+        return fail("auth", "Cookies file could not be parsed.")
+
+    psid = cookies.get("__Secure-1PSID")
+    psidts = cookies.get("__Secure-1PSIDTS")
+    if not psid:
+        return fail("auth", "Cookies file is missing the session cookie.")
+
+    # Cache refresh cookie di direktori privat samping cookies file.
+    cache_dir = cookies_path.resolve().parent / COOKIE_CACHE_DIRNAME
+    try:
+        cache_dir.mkdir(mode=0o700, exist_ok=True)
+        os.chmod(cache_dir, 0o700)
+    except OSError:
+        pass
+    os.environ["GEMINI_COOKIE_PATH"] = str(cache_dir)
+
+    timeout_seconds = request.get("timeoutSeconds") or 90
+    try:
+        timeout_seconds = float(timeout_seconds)
+    except (TypeError, ValueError):
+        timeout_seconds = 90.0
+    timeout_seconds = max(5.0, min(timeout_seconds, 300.0))
+    deadline = asyncio.get_running_loop().time() + timeout_seconds
+
+    def remaining() -> float:
+        return max(1.0, deadline - asyncio.get_running_loop().time())
+
+    try:
+        from gemini_webapi import GeminiClient
+    except ImportError:
+        return fail("dependency", "gemini-webapi dependency is not installed.")
+
+    output_path = Path(output_path_raw)
+    client = None
+    try:
+        with SurfacePatch(aspect_option):
+            client = GeminiClient(psid, psidts)
+            install_cookies(client, cookies)
+            await asyncio.wait_for(
+                client.init(timeout=min(90.0, remaining()), auto_refresh=True),
+                timeout=remaining(),
+            )
+            if looks_like_sign_in_page(client):
+                return fail("auth", "Gemini session is signed out.")
+            model = await select_model(client)
+            generate_kwargs = {"model": model}
+            if references:
+                generate_kwargs["files"] = references
+            response = await asyncio.wait_for(
+                client.generate_content(prompt, **generate_kwargs),
+                timeout=remaining(),
+            )
+            images = getattr(response, "images", None) or []
+            if not images:
+                text = getattr(response, "text", "") or ""
+                snippet = " ".join(str(text).split())[:200]
+                if snippet:
+                    return fail("refusal", f"No image returned. Model said: {snippet}")
+                return fail("unknown", "No image returned.")
+            saved = await asyncio.wait_for(
+                save_first_image(images[0], output_path),
+                timeout=remaining(),
+            )
+            if not saved:
+                return fail("unknown", "Generated image could not be saved.")
+            return {"ok": True, "model": _model_name(model) if model is not None else None}
+    except Exception as exc:  # hasil terstruktur, bukan crash
+        return classify_exception(exc)
+    finally:
+        if client is not None:
+            close = getattr(client, "close", None)
+            if callable(close):
+                try:
+                    result = close()
+                    if inspect.isawaitable(result):
+                        await result
+                except Exception:
+                    pass
+
+
+def main() -> int:
+    try:
+        request = json.loads(sys.stdin.read())
+    except ValueError:
+        emit(fail("unknown", "Invalid JSON input."))
+        return 0
+    if not isinstance(request, dict):
+        emit(fail("unknown", "Input must be a JSON object."))
+        return 0
+    # Library tidak boleh mengotori stdout: satu baris JSON saja di stdout.
+    with contextlib.redirect_stdout(sys.stderr):
+        result = asyncio.run(run(request))
+    emit(result)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
