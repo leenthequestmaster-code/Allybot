@@ -34,6 +34,7 @@ import {
 } from '../../ai-handler.js'
 import { generateImageWithAi } from '../../services/image-generation-service.js'
 import { FLOW_STUDIO_PROMPT_MAX_CHARS } from '../../services/flow-studio-tool.js'
+import { matchesFlowStudioIntent } from '../../services/agent-tool-router.js'
 import { isSameJid } from '../../permissions.js'
 import { classifyAiError, DailyUsageLimitError, DAILY_USAGE_LIMIT_MESSAGE, describeAiError, formatRateLimitWait } from '../../services/rate-limit-gate.js'
 import { isGroupJid } from '../validation.js'
@@ -617,6 +618,25 @@ function extractImageSourceFromMessage(message: CoreMessage): { descriptor: any;
   return undefined
 }
 
+/**
+ * Permintaan buat/edit gambar atas gambar terlampir/di-reply ("warnai
+ * panel ini", "ganti background-nya", "color this panel") BUKAN tugas
+ * vision: model vision hanya bisa menjawab teks dan pernah mengaku
+ * tidak bisa mewarnai panel (2026-12-11). Permintaan seperti itu
+ * melewati jalur vision dan masuk agent, yang router-nya membuka
+ * flow_studio dan dispatch-nya mengambil gambar referensi yang sama.
+ * Pertanyaan isi gambar ("gambar apa ini?") tetap jalur vision.
+ * Satu sumber pola dengan trigger router: matchesFlowStudioIntent.
+ */
+export function isImageEditRequestText(instruction: string, quotedText?: string): boolean {
+  return matchesFlowStudioIntent(instruction ?? '', quotedText ?? '', {
+    hasMedia: true,
+    quotedHasMedia: true,
+    hasImageMedia: true,
+    quotedHasImageMedia: true,
+  })
+}
+
 
 async function deliverGeneratedImages(
   commandContext: CommandContext,
@@ -1150,8 +1170,11 @@ export function createAiPlugin(options: AiPluginOptions = {}): Plugin {
           }
         }
 
-        // 1A. Multimodal Vision Handling (Direct Image or Quoted Image)
-        if (imageSource) {
+        // 1A. Multimodal Vision Handling (Direct Image or Quoted Image).
+        // Permintaan edit/warna atas gambar itu BUKAN vision — lewati
+        // ke 1B/agent (flow_studio) bila agent tersedia; tanpa agent
+        // vision tetap jalan sebagai fallback jujur yang lama.
+        if (imageSource && !(isImageEditRequestText(rawPrompt, quotedText) && getAgentService())) {
           if (!commandContext.whatsapp.downloadMedia) {
             await commandContext.reply('Waduh, belum bisa ambil gambarnya nih. Coba kirim ulang ya~ 📥')
             return
@@ -1717,9 +1740,16 @@ export function createAiPlugin(options: AiPluginOptions = {}): Plugin {
         let streamSession: StreamingReplySession | undefined
         let ackSent = false
         try {
-          // Stage 3: Multimodal Image Vision on mention (when not a sticker/hd/nobg command)
+          // Stage 3: Multimodal Image Vision on mention (when not a sticker/hd/nobg command).
+          // Permintaan edit/warna atas gambar terlampir/di-reply bukan
+          // vision — jatuh ke Stage 4/agent (flow_studio) bila agent
+          // tersedia, supaya Chlona tidak mengaku tidak bisa mewarnai.
           const imageSource = extractImageSourceFromMessage(message)
-          if (imageSource && whatsapp.downloadMedia) {
+          if (
+            imageSource &&
+            whatsapp.downloadMedia &&
+            !(isImageEditRequestText(instruction, message.quotedText) && getAgentService())
+          ) {
             // A-H2/G1: lihat catatan di 1A (!ai vision) — tolak sebelum
             // mengunduh/membakar token; pesan §9.2 via sendText (pola
             // yang sama dengan semua pesan gagal jalur mention).
