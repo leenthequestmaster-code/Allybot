@@ -37,6 +37,7 @@ import contextlib
 import inspect
 import json
 import os
+import re
 import sys
 from pathlib import Path
 
@@ -55,6 +56,11 @@ ASPECT_OPTION_IDS = {
 }
 COOKIE_CACHE_DIRNAME = ".gemini-image-cookie-cache"
 SIGN_IN_BUILD_MARKER = "identityfrontend"
+# Teks model saat sesi signed-out (temuan tes terisolasi 2026-12-11):
+# respons tanpa gambar berisi ajakan sign in, bukan penolakan konten.
+SIGNED_OUT_TEXT_RE = re.compile(
+    r"signed[-\s]?out|sign[-\s]?in|unauthenticated", re.IGNORECASE
+)
 
 ERROR_KINDS = ("auth", "limit", "timeout", "refusal", "dependency", "unknown")
 
@@ -270,6 +276,20 @@ async def select_model(client):
     return None
 
 
+def looks_like_signed_out_text(text: str) -> bool:
+    return bool(SIGNED_OUT_TEXT_RE.search(text or ""))
+
+
+def classify_no_image_text(text: str) -> dict:
+    """Klasifikasikan respons tanpa gambar: signed-out = auth, bukan refusal."""
+    snippet = " ".join(str(text or "").split())[:200]
+    if looks_like_signed_out_text(snippet):
+        return fail("auth", "Gemini session is signed out.")
+    if snippet:
+        return fail("refusal", f"No image returned. Model said: {snippet}")
+    return fail("unknown", "No image returned.")
+
+
 def looks_like_sign_in_page(client) -> bool:
     for attr in ("build_label", "_build_label", "buildLabel"):
         value = getattr(client, attr, None)
@@ -324,6 +344,8 @@ def classify_exception(exc: BaseException) -> dict:
         return fail("limit", "Gemini usage limit reached.")
     if "auth" in lowered or "unauthorized" in lowered or "forbidden" in lowered:
         return fail("auth", "Gemini session authentication failed.")
+    if looks_like_signed_out_text(str(exc)):
+        return fail("auth", "Gemini session is signed out.")
     if isinstance(exc, ImportError):
         return fail("dependency", "gemini-webapi dependency is not installed.")
     # Pesan exception mentah tidak diteruskan: bisa memuat prompt/cookies.
@@ -417,10 +439,7 @@ async def run(request: dict) -> dict:
             images = getattr(response, "images", None) or []
             if not images:
                 text = getattr(response, "text", "") or ""
-                snippet = " ".join(str(text).split())[:200]
-                if snippet:
-                    return fail("refusal", f"No image returned. Model said: {snippet}")
-                return fail("unknown", "No image returned.")
+                return classify_no_image_text(str(text))
             saved = await asyncio.wait_for(
                 save_first_image(images[0], output_path),
                 timeout=remaining(),

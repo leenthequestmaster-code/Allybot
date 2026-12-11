@@ -1,4 +1,6 @@
 import assert from 'node:assert/strict'
+import { execFileSync } from 'node:child_process'
+import { fileURLToPath } from 'node:url'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
@@ -298,4 +300,43 @@ test('sniff mime png/jpeg/webp', () => {
     'image/webp',
   )
   assert.equal(sniffImageMimeType(Buffer.from('bukan gambar')), undefined)
+})
+
+test('sidecar: snippet signed-out diklasifikasikan auth, bukan refusal', () => {
+  const sidecarPath = fileURLToPath(
+    new URL('../scripts/gemini-image/gemini_image_sidecar.py', import.meta.url),
+  )
+  const script = [
+    'import importlib.util, json, sys',
+    'spec = importlib.util.spec_from_file_location("sidecar", sys.argv[1])',
+    'mod = importlib.util.module_from_spec(spec)',
+    'spec.loader.exec_module(mod)',
+    'cases = json.load(sys.stdin)',
+    'print(json.dumps([mod.classify_no_image_text(c)["errorKind"] for c in cases["texts"]]',
+    '  + [mod.classify_exception(Exception(c))["errorKind"] for c in cases["exceptions"]]))',
+  ].join('\n')
+  const out = execFileSync('python3', ['-c', script, sidecarPath], {
+    input: JSON.stringify({
+      texts: [
+        "You're signed out. Sign in to continue.",
+        'This is a signed-out session.',
+        'Please sign in to use Gemini.',
+        'UNAUTHENTICATED: request had invalid credentials.',
+        "I can't generate that image.",
+        '',
+      ],
+      exceptions: ['UNAUTHENTICATED', 'signed out'],
+    }),
+    encoding: 'utf8',
+  })
+  assert.deepEqual(JSON.parse(out), [
+    'auth',
+    'auth',
+    'auth',
+    'auth',
+    'refusal',
+    'unknown',
+    'auth',
+    'auth',
+  ])
 })
