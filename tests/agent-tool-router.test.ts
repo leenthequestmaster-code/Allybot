@@ -520,7 +520,10 @@ describe('integrasi: tool yang terkirim + arsip per turn', () => {
     requests = []
     script = [textStep('Halo! Lagi apa nih?')]
     const svc = makeService(dir)
-    const res = await svc.runMemberAgent(makeInput('halo, lagi apa?'))
+    // Bukan obrolan sederhana: fast lane (Fase 3) hanya mengirim tool
+    // eskalasi untuk sapaan; instruksi arsip ini tetap lane penuh
+    // chat_core tanpa trigger router.
+    const res = await svc.runMemberAgent(makeInput('cek arsip grup kemarin dong'))
     assert.match(res.text, /Halo/)
     assert.equal(requests.length, 1)
     assert.deepEqual(toolNamesOf(requests[0] as never), [...CHAT_CORE_TOOLS, ENABLE_EXTRA_TOOLS_NAME].sort())

@@ -583,4 +583,62 @@ describe('plugin ai: Fase 1 + Fase 2', () => {
     assert.match(h.edits[h.edits.length - 1]?.text ?? '', /Itu jawabannya/);
     assert.ok(h.reactions.includes('⏳') && h.reactions.includes('✅'));
   });
+
+  test('dispatch tertunda (TTS) jalan async SETELAH teks final terkirim', async () => {
+    const deferredOrder: string[] = [];
+    const h = createHarness({
+      streamingEditEnabled: false,
+      agentImpl: async () => ({
+        text: 'Oke, suaranya menyusul ya~',
+        toolsCalled: ['dispatch:tts'],
+        latencyMs: 1,
+        telemetry: {},
+        deferredDispatches: [
+          {
+            commandName: 'tts',
+            run: async () => {
+              await sleep(30);
+              deferredOrder.push('deferred-tts');
+              return { status: 'ok', dispatchId: 'stub' };
+            },
+          },
+        ],
+      }),
+    });
+    await h.dispatch('!ai sapa grup ini dong');
+    // Handler selesai tanpa menunggu sintesis; teks sudah terkirim.
+    assert.equal(h.sent.length, 1);
+    assert.match(h.sent[0]?.text ?? '', /menyusul/);
+    assert.deepEqual(deferredOrder, [], 'deferred belum selesai saat handler kembali');
+    await sleep(80);
+    assert.deepEqual(deferredOrder, ['deferred-tts']);
+    const sendIdx = h.order.findIndex((o) => o.startsWith('send:'));
+    const checkIdx = h.order.indexOf('react:✅');
+    assert.ok(sendIdx >= 0 && checkIdx > sendIdx, 'teks + ✅ sebelum voice note menyusul');
+  });
+
+  test('dispatch tertunda gagal: pemberitahuan singkat, teks tetap terkirim', async () => {
+    const h = createHarness({
+      streamingEditEnabled: false,
+      agentImpl: async () => ({
+        text: 'Oke, suaranya menyusul ya~',
+        toolsCalled: ['dispatch:tts'],
+        latencyMs: 1,
+        telemetry: {},
+        deferredDispatches: [
+          {
+            commandName: 'tts',
+            run: async () => ({ status: 'failed', dispatchId: 'stub' }),
+          },
+        ],
+      }),
+    });
+    await h.dispatch('!ai sapa grup ini dong');
+    await sleep(30);
+    assert.equal(h.sent.length, 2, 'teks balasan + pemberitahuan kegagalan suara');
+    assert.match(h.sent[0]?.text ?? '', /menyusul/);
+    assert.match(h.sent[1]?.text ?? '', /gagal dibuat/);
+    assert.ok(h.reactions.includes('✅'));
+    assert.ok(!h.reactions.includes('❌'));
+  });
 });

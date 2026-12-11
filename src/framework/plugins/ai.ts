@@ -43,7 +43,7 @@ import {
 import { GroupConfigurationService } from '../../services/group-configuration-service.js'
 import { AiMemoryService } from '../../services/ai-memory-service.js'
 import { AllybotMemoryService } from '../../services/allybot-memory-service.js'
-import { AllysseaAgentService, PerChatTurnConcurrencyError, PER_CHAT_BUSY_MESSAGE, TurnConcurrencyError, TURN_BUSY_MESSAGE } from '../../services/allyssea-agent-service.js'
+import { AllysseaAgentService, PerChatTurnConcurrencyError, PER_CHAT_BUSY_MESSAGE, TurnConcurrencyError, TURN_BUSY_MESSAGE, type DeferredAgentDispatch } from '../../services/allyssea-agent-service.js'
 import { detectChlonaWake } from '../../services/chlona-wake-gate.js'
 import { LivingModeratorService } from '../../services/living-moderator-service.js'
 import {
@@ -560,6 +560,50 @@ async function appendExchangeAfterDelivery(
   } catch (err) {
     logger.warn({ err }, 'appendExchange setelah pengiriman gagal')
   }
+}
+
+/** Pemberitahuan singkat bila voice note tertunda gagal setelah teks terkirim. */
+export const DEFERRED_TTS_FAILURE_NOTICE =
+  'Pesan suara tambahannya gagal dibuat nih, tapi balasan teksnya sudah terkirim ya~ 🎙️'
+
+/**
+ * Jalankan dispatch tertunda dari agent (Fase 3, dispatch:tts)
+ * SETELAH balasan final terkirim — fire-and-forget dari sisi handler:
+ * teks tidak menunggu sintesis, voice note menyusul async. Kegagalan
+ * dispatch (status bukan ok / throw) dicatat di log + pemberitahuan
+ * singkat ke user; balasan teks yang sudah terkirim tidak berubah
+ * jadi gagal. Kegagalan sintesis di dalam command !tts sendiri
+ * sudah dijawab handler command itu (status tetap ok), jadi tidak
+ * ada pemberitahuan ganda.
+ */
+export function runDeferredDispatchesAfterDelivery(
+  deferred: readonly DeferredAgentDispatch[] | undefined,
+  args: {
+    readonly logger: { warn: (...args: any[]) => void }
+    readonly notifyFailure: () => Promise<void>
+  },
+): void {
+  if (!deferred || deferred.length === 0) return
+  void (async () => {
+    for (const item of deferred) {
+      try {
+        const result = await item.run()
+        if (result.status !== 'ok') {
+          args.logger.warn(
+            { commandName: item.commandName, status: result.status },
+            'deferred dispatch gagal setelah balasan terkirim',
+          )
+          await args.notifyFailure().catch(() => {})
+        }
+      } catch (err) {
+        args.logger.warn(
+          { err, commandName: item.commandName },
+          'deferred dispatch melempar setelah balasan terkirim',
+        )
+        await args.notifyFailure().catch(() => {})
+      }
+    }
+  })()
 }
 
 function extractImageSourceFromMessage(message: CoreMessage): { descriptor: any; source: 'direct' | 'quoted' } | undefined {
@@ -1149,6 +1193,7 @@ export function createAiPlugin(options: AiPluginOptions = {}): Plugin {
             )
           }
           let rawReply: string
+          let deferredDispatches: readonly DeferredAgentDispatch[] | undefined
           if (agentSvc) {
             const agentRes = await agentSvc.runMemberAgent({
               message: commandContext.message,
@@ -1169,6 +1214,7 @@ export function createAiPlugin(options: AiPluginOptions = {}): Plugin {
                 : {}),
             })
             rawReply = agentRes.text
+            deferredDispatches = agentRes.deferredDispatches
           } else {
             const personaPrompt =
               buildPersonaSystemPrompt(
@@ -1221,6 +1267,12 @@ export function createAiPlugin(options: AiPluginOptions = {}): Plugin {
                 commandContext.logger,
               )
               reactToMessageFireAndForget(commandContext.whatsapp, commandContext.message, '✅')
+              runDeferredDispatchesAfterDelivery(deferredDispatches, {
+                logger: commandContext.logger,
+                notifyFailure: async () => {
+                  await commandContext.reply(DEFERRED_TTS_FAILURE_NOTICE)
+                },
+              })
               return
             }
             const targetCmd = context.commands.get(cmdName)
@@ -1236,6 +1288,12 @@ export function createAiPlugin(options: AiPluginOptions = {}): Plugin {
                 commandContext.logger,
               )
               reactToMessageFireAndForget(commandContext.whatsapp, commandContext.message, '✅')
+              runDeferredDispatchesAfterDelivery(deferredDispatches, {
+                logger: commandContext.logger,
+                notifyFailure: async () => {
+                  await commandContext.reply(DEFERRED_TTS_FAILURE_NOTICE)
+                },
+              })
               return
             }
           }
@@ -1286,6 +1344,16 @@ export function createAiPlugin(options: AiPluginOptions = {}): Plugin {
             commandContext.logger,
           )
           reactToMessageFireAndForget(commandContext.whatsapp, commandContext.message, '✅')
+          // Fase 3: voice note dispatch:tts menyusul async SETELAH
+          // teks final terkirim (semantik !vn tidak berubah: jalur
+          // wantsVoice di atas tetap VN menggantikan teks; dispatch
+          // tertunda hanya ada bila model memanggil dispatch tts).
+          runDeferredDispatchesAfterDelivery(deferredDispatches, {
+            logger: commandContext.logger,
+            notifyFailure: async () => {
+              await commandContext.reply(DEFERRED_TTS_FAILURE_NOTICE)
+            },
+          })
         } catch (error) {
           streamSession?.abort()
           commandContext.logger.warn({ errorName: error instanceof Error ? error.name : 'UnknownError' }, 'AI command failed safely')
@@ -1645,6 +1713,7 @@ export function createAiPlugin(options: AiPluginOptions = {}): Plugin {
           }
           let rawReply: string
           let agentMentions: readonly string[] = []
+          let deferredDispatches: readonly DeferredAgentDispatch[] | undefined
           if (agentSvc) {
             const agentRes = await agentSvc.runMemberAgent({
               message,
@@ -1667,6 +1736,7 @@ export function createAiPlugin(options: AiPluginOptions = {}): Plugin {
             })
             rawReply = agentRes.text
             agentMentions = agentRes.mentions ?? []
+            deferredDispatches = agentRes.deferredDispatches
           } else {
             const personaPrompt =
               buildPersonaSystemPrompt(
@@ -1716,6 +1786,12 @@ export function createAiPlugin(options: AiPluginOptions = {}): Plugin {
                 context.logger,
               )
               reactToMessageFireAndForget(whatsapp, message, '✅')
+              runDeferredDispatchesAfterDelivery(deferredDispatches, {
+                logger: context.logger,
+                notifyFailure: async () => {
+                  await whatsapp.sendText(message.remoteJid, DEFERRED_TTS_FAILURE_NOTICE)
+                },
+              })
               return
             }
             const targetCmd = context.commands.get(cmdName)
@@ -1731,6 +1807,12 @@ export function createAiPlugin(options: AiPluginOptions = {}): Plugin {
                 context.logger,
               )
               reactToMessageFireAndForget(whatsapp, message, '✅')
+              runDeferredDispatchesAfterDelivery(deferredDispatches, {
+                logger: context.logger,
+                notifyFailure: async () => {
+                  await whatsapp.sendText(message.remoteJid, DEFERRED_TTS_FAILURE_NOTICE)
+                },
+              })
               return
             }
           }
@@ -1783,6 +1865,15 @@ export function createAiPlugin(options: AiPluginOptions = {}): Plugin {
             context.logger,
           )
           reactToMessageFireAndForget(whatsapp, message, '✅')
+          // Fase 3: voice note dispatch:tts menyusul async SETELAH
+          // teks final terkirim (semantik VN-menggantikan-teks di
+          // jalur wantsVoice tidak berubah).
+          runDeferredDispatchesAfterDelivery(deferredDispatches, {
+            logger: context.logger,
+            notifyFailure: async () => {
+              await whatsapp.sendText(message.remoteJid, DEFERRED_TTS_FAILURE_NOTICE)
+            },
+          })
         } catch (error) {
           streamSession?.abort()
           const failure = describeAiError(error)
