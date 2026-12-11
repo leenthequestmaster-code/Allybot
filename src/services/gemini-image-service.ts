@@ -28,6 +28,7 @@ export type GeminiImageErrorKind =
   | 'unknown'
   | 'disabled'
   | 'no-cookies'
+  | 'invalid-reference'
 
 export class GeminiImageError extends Error {
   readonly kind: GeminiImageErrorKind
@@ -131,6 +132,82 @@ export function sniffImageMimeType(buffer: Buffer): string | undefined {
   return undefined
 }
 
+/** Dimensi piksel dari header PNG/JPEG/WebP/GIF; undefined bila tak terbaca. */
+export function sniffImageDimensions(buffer: Buffer): { width: number; height: number } | undefined {
+  const mime = sniffImageMimeType(buffer)
+  try {
+    if (mime === 'image/png' && buffer.length >= 24) {
+      return { width: buffer.readUInt32BE(16), height: buffer.readUInt32BE(20) }
+    }
+    if (mime === 'image/gif' && buffer.length >= 10) {
+      return { width: buffer.readUInt16LE(6), height: buffer.readUInt16LE(8) }
+    }
+    if (mime === 'image/jpeg') {
+      let offset = 2
+      while (offset + 9 < buffer.length) {
+        if (buffer[offset] !== 0xff) return undefined
+        const marker = buffer[offset + 1]
+        const length = buffer.readUInt16BE(offset + 2)
+        // SOF0..SOF15 kecuali DHT/JPG/DAC memuat tinggi+lebar.
+        if (marker >= 0xc0 && marker <= 0xcf && marker !== 0xc4 && marker !== 0xc8 && marker !== 0xcc) {
+          return { width: buffer.readUInt16BE(offset + 7), height: buffer.readUInt16BE(offset + 5) }
+        }
+        offset += 2 + length
+      }
+      return undefined
+    }
+    if (mime === 'image/webp' && buffer.length >= 30) {
+      const chunk = buffer.subarray(12, 16).toString('ascii')
+      if (chunk === 'VP8X') {
+        return {
+          width: 1 + buffer.readUIntLE(24, 3),
+          height: 1 + buffer.readUIntLE(27, 3),
+        }
+      }
+      if (chunk === 'VP8L' && buffer.length >= 25) {
+        const bits = buffer.readUInt32LE(21)
+        return { width: 1 + (bits & 0x3fff), height: 1 + ((bits >> 14) & 0x3fff) }
+      }
+      if (chunk === 'VP8 ' && buffer.length >= 30) {
+        return {
+          width: buffer.readUInt16LE(26) & 0x3fff,
+          height: buffer.readUInt16LE(28) & 0x3fff,
+        }
+      }
+    }
+  } catch {
+    return undefined
+  }
+  return undefined
+}
+
+const NATIVE_ASPECTS: ReadonlyArray<{ ratio: GeminiImageAspectRatio; value: number }> = [
+  { ratio: '9:16', value: 9 / 16 },
+  { ratio: '3:4', value: 3 / 4 },
+  { ratio: '1:1', value: 1 },
+  { ratio: '4:3', value: 4 / 3 },
+  { ratio: '16:9', value: 16 / 9 },
+]
+
+/**
+ * Aspect native terdekat dari dimensi referensi pertama. Edit gambar tanpa
+ * aspect eksplisit sebelumnya mengirim inner[55]=[[65]] + aspect null;
+ * pemakaian referensi terverifikasi skill selalu menyertakan aspect yang
+ * cocok dengan gambar sumber, jadi turunkan dari referensinya.
+ */
+export function deriveAspectRatioFromReference(buffer: Buffer): GeminiImageAspectRatio | undefined {
+  const dims = sniffImageDimensions(buffer)
+  if (!dims || dims.width <= 0 || dims.height <= 0) return undefined
+  const value = dims.width / dims.height
+  let best = NATIVE_ASPECTS[0]
+  for (const candidate of NATIVE_ASPECTS) {
+    if (Math.abs(Math.log(value / candidate.value)) < Math.abs(Math.log(value / best.value))) {
+      best = candidate
+    }
+  }
+  return best.ratio
+}
+
 function extensionForMimeType(mimeType: string | undefined): string {
   switch (mimeType) {
     case 'image/png':
@@ -163,6 +240,13 @@ export function buildGeminiImagePrompt(options: {
   if (base) parts.push(base.endsWith('.') ? base : `${base}.`)
 
   const referenceCount = options.referenceCount ?? 0
+  if (referenceCount === 1) {
+    // Template edit terverifikasi: sebut gambar terlampir + jaga sisanya.
+    parts.push(
+      'Using the provided image, apply only the change described above. ' +
+        'Keep everything else exactly the same, preserving the original style, lighting, and composition.',
+    )
+  }
   if (referenceCount > 1) {
     parts.push(
       `Use all ${referenceCount} reference images, with one clear task for each reference image.`,
@@ -238,7 +322,7 @@ const defaultRunner: GeminiImageRunner = (input) =>
     child.stdin.end(JSON.stringify(input.payload))
   })
 
-const SIDECAR_ERROR_KINDS = new Set<string>(['auth', 'limit', 'timeout', 'refusal', 'dependency', 'unknown'])
+const SIDECAR_ERROR_KINDS = new Set<string>(['auth', 'limit', 'timeout', 'refusal', 'dependency', 'unknown', 'invalid-reference'])
 
 export async function generateGeminiImage(options: GeminiImageOptions): Promise<GeminiImageResult> {
   const env = options.env ?? process.env
@@ -261,6 +345,16 @@ export async function generateGeminiImage(options: GeminiImageOptions): Promise<
     referenceBuffers.push(options.imageBuffer)
   }
   const references = referenceBuffers.slice(0, GEMINI_IMAGE_MAX_REFERENCES)
+  // Referensi bukan gambar (mime tak dikenal) akan ter-upload sebagai
+  // application/octet-stream dan server menjawab error generik; tolak
+  // eksplisit supaya fallback + pesan user bisa jujur soal kelasnya.
+  for (const buffer of references) {
+    if (!sniffImageMimeType(buffer)) {
+      throw new GeminiImageError('invalid-reference', 'Reference image format is not supported.')
+    }
+  }
+  const aspectRatio =
+    options.aspectRatio ?? (references.length > 0 ? deriveAspectRatioFromReference(references[0]) : undefined)
 
   const timeoutMs = options.timeoutMs ?? 90_000
   const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'allybot-gemini-image-'))
@@ -280,7 +374,7 @@ export async function generateGeminiImage(options: GeminiImageOptions): Promise<
         transparent: options.transparent,
         referenceCount: references.length,
       }),
-      ...(options.aspectRatio ? { aspectRatio: options.aspectRatio } : {}),
+      ...(aspectRatio ? { aspectRatio } : {}),
       ...(options.transparent ? { transparent: true } : {}),
       referencePaths,
       outputPath,

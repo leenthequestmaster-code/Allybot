@@ -6,7 +6,9 @@
  *
  * Observabilitas: satu baris log per attempt
  *   [image] attempt engine=gemini-image|flow|gateway outcome=success|failure|skipped
- *           reason=primary|fallback|disabled|no-cookies|cap latencyMs=...
+ *           reason=primary|fallback|disabled|no-cookies|cap latencyMs=... refs=<n>
+ * refs = jumlah gambar referensi yang benar-benar diteruskan ke engine;
+ * tanpa ini edit yang diam-diam jadi T2I tidak terlihat dari log.
  * Prompt, JID, dan cookies tidak pernah masuk log; userKey hanya di-hash
  * untuk cap harian.
  */
@@ -142,10 +144,11 @@ function logImageAttempt(
   reason: ImageAttemptReason,
   startedAt: number,
   kind?: string,
+  refs = 0,
 ): void {
   const latencyMs = Math.max(0, Date.now() - startedAt)
   const line =
-    `[image] attempt engine=${engine} outcome=${outcome} reason=${reason} latencyMs=${latencyMs}` +
+    `[image] attempt engine=${engine} outcome=${outcome} reason=${reason} latencyMs=${latencyMs} refs=${refs}` +
     (kind ? ` kind=${kind}` : '')
   if (outcome === 'failure') console.warn(line)
   else console.info(line)
@@ -188,7 +191,15 @@ export async function generateImageWithAi(
   if (!rawPrompt) throw new AiHandlerError('invalid_input', 'Prompt gambar tidak boleh kosong.')
 
   const env = options.env ?? process.env
-  const cleanPrompt = cleanImagePrompt(rawPrompt)
+  const referenceCount = (options.imageBuffers?.filter((b) => b && b.length > 0).length ?? 0) ||
+    (options.imageBuffer && options.imageBuffer.length > 0 ? 1 : 0)
+  // Prompt edit (ada referensi) jangan lewat cleanImagePrompt: pembersih T2I
+  // itu membuang tanda baca + kata seperti gambar/foto/buat, yang merusak
+  // instruksi edit ("ubah gambar ini jadi..." -> "ubah ini jadi").
+  const cleanPrompt = referenceCount > 0
+    ? rawPrompt.replace(/@\d+(?::\d+)?(?:@s\.whatsapp\.net|@lid)?/g, ' ').replace(/\s+/g, ' ').trim()
+    : cleanImagePrompt(rawPrompt)
+  let lastFailureKind: string | undefined
   // Jalur Flow/gateway tetap memakai gabungan "Avoid:" seperti sebelumnya;
   // jalur gemini-image menerima negativePrompt terpisah (kalimat semantik).
   const effectivePrompt = options.negativePrompt ? `${cleanPrompt}. Avoid: ${options.negativePrompt}` : cleanPrompt
@@ -203,14 +214,14 @@ export async function generateImageWithAi(
     const now = options.now ? options.now() : new Date()
 
     if (options.geminiImageEnabled === false || !isGeminiImagePrimaryEnabled(env)) {
-      logImageAttempt('gemini-image', 'skipped', 'disabled', startedAt)
+      logImageAttempt('gemini-image', 'skipped', 'disabled', startedAt, undefined, referenceCount)
     } else if (!fs.existsSync(geminiCookiesPath)) {
       // Tanpa cookies file: lewati diam-diam ke Flow (perilaku lama utuh).
-      logImageAttempt('gemini-image', 'skipped', 'no-cookies', startedAt)
+      logImageAttempt('gemini-image', 'skipped', 'no-cookies', startedAt, undefined, referenceCount)
     } else if (cap > 0 && peekGeminiImageDailyUsage(options.userKey, now) >= cap) {
-      logImageAttempt('gemini-image', 'skipped', 'cap', startedAt)
+      logImageAttempt('gemini-image', 'skipped', 'cap', startedAt, undefined, referenceCount)
     } else if (capGlobal > 0 && peekGeminiImageGlobalDailyUsage(now) >= capGlobal) {
-      logImageAttempt('gemini-image', 'skipped', 'cap', startedAt)
+      logImageAttempt('gemini-image', 'skipped', 'cap', startedAt, undefined, referenceCount)
     } else {
       // Hitung hanya percobaan yang benar-benar dikirim ke sidecar.
       recordGeminiImageAttempt(options.userKey, now)
@@ -228,7 +239,7 @@ export async function generateImageWithAi(
           runner: options.geminiRunner,
           env,
         })
-        logImageAttempt('gemini-image', 'success', 'primary', startedAt)
+        logImageAttempt('gemini-image', 'success', 'primary', startedAt, undefined, referenceCount)
         return {
           buffer: geminiResult.buffer,
           mimeType: geminiResult.mimeType,
@@ -237,7 +248,8 @@ export async function generateImageWithAi(
         }
       } catch (geminiErr) {
         const kind = geminiErr instanceof GeminiImageError ? geminiErr.kind : 'unknown'
-        logImageAttempt('gemini-image', 'failure', 'primary', startedAt, kind)
+        lastFailureKind = kind
+        logImageAttempt('gemini-image', 'failure', 'primary', startedAt, kind, referenceCount)
       }
     }
   }
@@ -255,7 +267,7 @@ export async function generateImageWithAi(
         timeoutMs: Math.min(timeoutMs, 90_000),
       })
       if (flowResult.images.length > 0) {
-        logImageAttempt('flow', 'success', 'fallback', startedAt)
+        logImageAttempt('flow', 'success', 'fallback', startedAt, undefined, referenceCount)
         return {
           buffer: flowResult.images[0].buffer,
           mimeType: flowResult.images[0].mimeType,
@@ -263,14 +275,16 @@ export async function generateImageWithAi(
           images: flowResult.images,
         }
       }
-      logImageAttempt('flow', 'failure', 'fallback', startedAt, 'empty')
+      lastFailureKind ??= 'unknown'
+      logImageAttempt('flow', 'failure', 'fallback', startedAt, 'empty', referenceCount)
     } catch (flowErr) {
       const message = flowErr instanceof Error ? flowErr.message : 'UnknownError'
       const kind = message.split(':')[0]?.trim().toLowerCase().replace(/[^a-z0-9_-]/g, '') || 'unknown'
-      logImageAttempt('flow', 'failure', 'fallback', startedAt, kind.slice(0, 40))
+      lastFailureKind ??= 'unknown'
+      logImageAttempt('flow', 'failure', 'fallback', startedAt, kind.slice(0, 40), referenceCount)
     }
   } else {
-    logImageAttempt('flow', 'skipped', 'disabled', Date.now())
+    logImageAttempt('flow', 'skipped', 'disabled', Date.now(), undefined, referenceCount)
   }
 
   // 3. Fallback terakhir: gateway OpenAI-compatible /images/generations.
@@ -311,7 +325,7 @@ export async function generateImageWithAi(
         const b64 = data.data?.[0]?.b64_json
         if (typeof b64 === 'string' && b64.length > 500) {
           const buf = Buffer.from(b64, 'base64')
-          logImageAttempt('gateway', 'success', 'fallback', startedAt)
+          logImageAttempt('gateway', 'success', 'fallback', startedAt, undefined, referenceCount)
           return {
             buffer: buf,
             mimeType: 'image/png',
@@ -324,7 +338,7 @@ export async function generateImageWithAi(
           const dlRes = await fetch(imgUrl, { signal: AbortSignal.timeout(20_000) })
           if (dlRes.ok) {
             const buf = Buffer.from(await dlRes.arrayBuffer())
-            logImageAttempt('gateway', 'success', 'fallback', startedAt)
+            logImageAttempt('gateway', 'success', 'fallback', startedAt, undefined, referenceCount)
             return {
               buffer: buf,
               mimeType: 'image/png',
@@ -334,14 +348,20 @@ export async function generateImageWithAi(
           }
         }
       }
-      logImageAttempt('gateway', 'failure', 'fallback', startedAt, `http-${res.status}`)
+      logImageAttempt('gateway', 'failure', 'fallback', startedAt, `http-${res.status}`, referenceCount)
     } catch (err) {
-      logImageAttempt('gateway', 'failure', 'fallback', startedAt, 'request-failed')
-      throw new AiHandlerError('provider_unavailable', `Gagal menghasilkan gambar: ${String(err)}`)
+      logImageAttempt('gateway', 'failure', 'fallback', startedAt, 'request-failed', referenceCount)
+      const failure = new AiHandlerError('provider_unavailable', 'Layanan generate gambar sedang sibuk atau timeout. Coba ulangi sebentar lagi ya~')
+      ;(failure as { imageErrorKind?: string }).imageErrorKind = lastFailureKind ?? 'unknown'
+      throw failure
     }
   } else {
-    logImageAttempt('gateway', 'skipped', 'disabled', Date.now())
+    logImageAttempt('gateway', 'skipped', 'disabled', Date.now(), undefined, referenceCount)
   }
 
-  throw new AiHandlerError('provider_unavailable', 'Layanan generate gambar sedang sibuk atau timeout. Coba ulangi sebentar lagi ya~')
+  // Kelas kegagalan engine pertama (mis. refusal/invalid-reference) dibawa
+  // supaya pemanggil bisa memberi pesan user yang jujur, bukan generik.
+  const failure = new AiHandlerError('provider_unavailable', 'Layanan generate gambar sedang sibuk atau timeout. Coba ulangi sebentar lagi ya~')
+  ;(failure as { imageErrorKind?: string }).imageErrorKind = lastFailureKind ?? 'unknown'
+  throw failure
 }

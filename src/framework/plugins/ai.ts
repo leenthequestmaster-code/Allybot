@@ -665,9 +665,17 @@ function recordRecentImage(message: CoreMessage): void {
   recentImagesByActor.set(actor, existing.slice(-MAX_MULTI_IMAGE_INPUTS))
 }
 
-async function collectImageBuffers(commandContext: CommandContext): Promise<Buffer[]> {
-  const download = commandContext.whatsapp.downloadMedia
-  if (!download) return []
+export async function collectImageBuffers(commandContext: CommandContext): Promise<Buffer[]> {
+  // JANGAN ambil method-nya lepas (const download = whatsapp.downloadMedia):
+  // WhatsAppConnection adalah instance class dan downloadMedia membaca
+  // this.socket/this.storage, jadi panggilan tak terikat melempar
+  // TypeError "Cannot read properties of undefined (reading 'socket')"
+  // untuk SETIAP edit gambar direct/quoted (insiden 2026-12-11 19:25 WIB).
+  // Panggil selalu lewat objeknya supaya this terikat.
+  const whatsapp = commandContext.whatsapp
+  if (!whatsapp.downloadMedia) return []
+  const download = (message: CoreMessage, source: 'direct' | 'quoted', limits: { maxBytes: number; timeoutMs: number }) =>
+    whatsapp.downloadMedia!(message, source, limits)
 
   const buffers: Buffer[] = []
   const seenIds = new Set<string>()
@@ -705,6 +713,65 @@ async function collectImageBuffers(commandContext: CommandContext): Promise<Buff
 
 function extractImageSource(context: CommandContext): { descriptor: any; source: 'direct' | 'quoted' } | undefined {
   return extractImageSourceFromMessage(context.message)
+}
+
+/** Ada gambar staged yang masih segar untuk aktor ini? Entri kedaluwarsa dibuang. */
+export function hasFreshStagedImage(actorKey: string, now: number = Date.now()): boolean {
+  const entries = recentImagesByActor.get(actorKey)
+  if (!entries || entries.length === 0) return false
+  const fresh = entries.filter((e) => now - e.at <= RECENT_IMAGE_TTL_MS)
+  if (fresh.length === 0) {
+    recentImagesByActor.delete(actorKey)
+    return false
+  }
+  if (fresh.length !== entries.length) recentImagesByActor.set(actorKey, fresh)
+  return true
+}
+
+/**
+ * Frame stack aman untuk log: hanya nama fungsi + basename file:baris:kolom.
+ * Pesan error, path server, prompt, JID, dan cookies tidak pernah ikut —
+ * serializer logger memang membuang message/stack mentah (bumbu dapur),
+ * jadi tanpa ini kegagalan seperti TypeError tak terikat mustahil didiagnosis.
+ */
+export function safeErrorFrames(error: unknown, maxFrames = 5): string[] {
+  if (!(error instanceof Error) || typeof error.stack !== 'string') return []
+  const frames: string[] = []
+  for (const line of error.stack.split('\n').slice(1)) {
+    const match = line.match(/^\s*at\s+(?:async\s+)?([A-Za-z0-9_$.<>\[\] ]+?)\s+\((?:.*\/)?([A-Za-z0-9_.-]+):(\d+):(\d+)\)\s*$/)
+      ?? line.match(/^\s*at\s+(?:.*\/)?([A-Za-z0-9_.-]+):(\d+):(\d+)\s*$/)
+    if (!match) continue
+    if (match.length === 5) frames.push(`${match[1].trim()} ${match[2]}:${match[3]}:${match[4]}`)
+    else frames.push(`${match[1]}:${match[2]}:${match[3]}`)
+    if (frames.length >= maxFrames) break
+  }
+  return frames
+}
+
+/** Pesan gagal !img yang jujur per kelas kegagalan, tanpa detail internal. */
+export function imgFailureUserMessage(error: unknown, mode: 'i2i' | 't2i'): string {
+  const kind = (error as { imageErrorKind?: unknown } | null)?.imageErrorKind
+  const message = error instanceof Error ? error.message : ''
+  if (mode === 'i2i' && (message === 'NO_IMAGE' || kind === 'invalid-reference')) {
+    return 'Status: Gagal\nGambar yang kamu balas/lampirkan tidak bisa dibaca. Kirim ulang gambarnya, lalu balas gambar itu dengan instruksi editnya ya.'
+  }
+  if (kind === 'refusal') {
+    return mode === 'i2i'
+      ? 'Status: Gagal\nModel gambar menolak mengedit gambar itu dengan instruksi tersebut. Coba ubah instruksinya, atau kirim gambar lain ya.'
+      : 'Status: Gagal\nModel gambar menolak membuat gambar dari deskripsi itu. Coba ubah deskripsinya ya.'
+  }
+  if (kind === 'limit') {
+    return 'Status: Gagal\nKuota pembuatan gambar hari ini sudah habis. Coba lagi besok ya.'
+  }
+  if (kind === 'auth' || kind === 'no-cookies' || kind === 'disabled') {
+    return 'Status: Gagal\nLayanan gambar sedang tidak tersedia (sesi provider bermasalah). Coba lagi beberapa saat lagi ya.'
+  }
+  if (kind === 'timeout') {
+    return 'Status: Gagal\nPembuatan gambar kehabisan waktu. Coba ulangi sebentar lagi ya.'
+  }
+  return mode === 'i2i'
+    ? 'Status: Gagal\nGagal memproses gambar. Silakan coba beberapa saat lagi.'
+    : 'Status: Gagal\nPembuatan gambar tidak dapat diproses saat ini. Silakan coba beberapa saat lagi.'
 }
 
 export function isAllowedPublicMenuCommand(command: CommandDefinition): boolean {
@@ -2031,7 +2098,7 @@ export function createAiPlugin(options: AiPluginOptions = {}): Plugin {
           const invoked = (commandContext.commandName || 'img').toLowerCase()
           const raw = commandContext.args.join(' ').trim()
           const actorKey = `${commandContext.message.remoteJid}::${commandContext.message.senderJid ?? commandContext.message.remoteJid}`
-          const hasImage = Boolean(extractImageSource(commandContext)) || recentImagesByActor.has(actorKey)
+          const hasImage = Boolean(extractImageSource(commandContext)) || hasFreshStagedImage(actorKey)
 
           if (hasImage && commandContext.whatsapp.downloadMedia) {
             if (raw.length > 500) {
@@ -2097,16 +2164,24 @@ export function createAiPlugin(options: AiPluginOptions = {}): Plugin {
               // G1 (P1): catat pemakaian sebagai baris log — provider
               // gambar (Flow/9Router) tidak mengembalikan pemakaian token,
               // jadi tidak ada angka token yang bisa dicatat (lihat PR).
-              commandContext.logger.info({ source: result.source }, '[img] generated')
+              commandContext.logger.info({ source: result.source, refs: imageBuffers.length }, '[img] generated')
 
               if (commandContext.whatsapp.sendMedia || commandContext.whatsapp.sendMediaAlbum) {
                 await deliverGeneratedImages(commandContext, result, 'Status: Berhasil\nGambar selesai diproses.')
                 await commandContext.react('✅')
               }
             } catch (error) {
-              commandContext.logger.warn({ err: error }, 'img i2i failed')
+              commandContext.logger.warn(
+                {
+                  err: error,
+                  errorName: error instanceof Error ? error.name : 'UnknownError',
+                  errorFrames: safeErrorFrames(error),
+                  errorKind: (error as { imageErrorKind?: unknown } | null)?.imageErrorKind,
+                },
+                'img i2i failed',
+              )
               await commandContext.react('❌')
-              await commandContext.reply('Status: Gagal\nGagal memproses gambar. Silakan coba beberapa saat lagi.')
+              await commandContext.reply(imgFailureUserMessage(error, 'i2i'))
             }
             return
           }
@@ -2161,11 +2236,17 @@ export function createAiPlugin(options: AiPluginOptions = {}): Plugin {
               await commandContext.react('✅')
             }
           } catch (error) {
-            commandContext.logger.warn({ err: error }, 'img t2i failed')
-            await commandContext.react('❌')
-            await commandContext.reply(
-              'Status: Gagal\nPembuatan gambar tidak dapat diproses saat ini. Silakan coba beberapa saat lagi.',
+            commandContext.logger.warn(
+              {
+                err: error,
+                errorName: error instanceof Error ? error.name : 'UnknownError',
+                errorFrames: safeErrorFrames(error),
+                errorKind: (error as { imageErrorKind?: unknown } | null)?.imageErrorKind,
+              },
+              'img t2i failed',
             )
+            await commandContext.react('❌')
+            await commandContext.reply(imgFailureUserMessage(error, 't2i'))
           }
         },
       })
