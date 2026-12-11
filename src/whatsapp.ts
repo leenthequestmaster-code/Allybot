@@ -169,6 +169,12 @@ function mediaDescriptorFromContent(content: WAMessage['message'] | null | undef
       ...(finiteMediaNumber(value.height) ? { height: finiteMediaNumber(value.height) } : {}),
       ...(finiteMediaNumber(value.seconds) ? { durationSeconds: finiteMediaNumber(value.seconds) } : {}),
       ...(quoted ? { quoted: true } : {}),
+      // Pembedaan VN vs file audio: keduanya audioMessage, flag ptt
+      // (push-to-talk) yang membedakan. Absen pada pesan asli = false.
+      ...(kind === 'audio' ? { ptt: value.ptt === true } : {}),
+      ...(typeof value.fileName === 'string' && value.fileName.trim()
+        ? { fileName: value.fileName.trim().slice(0, 200) }
+        : {}),
     }
     return descriptor
   }
