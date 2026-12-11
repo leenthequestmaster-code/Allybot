@@ -210,14 +210,19 @@ const TRIGGER_RULES: readonly TriggerRule[] = [
     test: (m, q, ctx) => {
       const s = scopedText('both', m, q)
       const positive =
-        /\b(buat(?:kan|in)?|bikin(?:in)?|generate|edit(?:in)?|ubah|rombak|render)\s+(?:[\w-]+\s+){0,3}(gambar|foto|ilustrasi|poster|banner|logo|artwork|video|animasi|klip)\b/i.test(s) ||
+        /\b(buat(?:kan|in)?|bikin(?:in)?|generate|edit(?:in)?|ubah|rombak|render|gabung(?:kan|in)?|tambah(?:kan|in)?|hapus|ganti|desain)\s+(?:[\w-]+\s+){0,3}(gambar|foto|ilustrasi|poster|banner|logo|artwork|wallpaper|background|video|animasi|klip)\b/i.test(s) ||
         /\b(gambar\s+ai|video\s+ai|edit\s+(?:foto|gambar|video)|flow\s*studio|img2img|txt2img|text\s+to\s+(?:image|video))\b/i.test(s) ||
-        ((ctx.hasMedia || ctx.quotedHasMedia) && /\b(edit(?:in)?|ubah|bikin\s+jadi|jadikan|rombak|animasi(?:kan|in))\b/i.test(s))
+        // Kapabilitas gambar natural tanpa kata "gambar": stiker/cutout
+        // transparan, hapus/ganti background, gambarkan/lukiskan.
+        /\b((?:stiker|sticker)(?:\s+[\w-]+){0,3}?\s+transparan|background\s+transparan|tanpa\s+background|cutout|(?:hapus|ganti)\s+background|gambarkan|gambarin|lukiskan|lukisin)\b/i.test(s) ||
+        ((ctx.hasMedia || ctx.quotedHasMedia) &&
+          /\b(edit(?:in)?|ubah|bikin\s+jadi|jadikan|rombak|tambah(?:kan|in)?|hapus|ganti|warnai|background|animasi(?:kan|in))\b/i.test(s))
       if (!positive) return false
-      // BUKAN (stiker/pencarian gambar && tanpa penanda edit/AI/video).
+      // BUKAN (stiker/pencarian gambar && tanpa penanda edit/AI/video/
+      // transparansi — stiker brat/smeme tetap command stiker biasa).
       const excluded =
         /\b(stiker|sticker|brat|smeme|cari(?:kan|in)?\s+(?:gambar|foto))\b/i.test(s) &&
-        !/\b(edit(?:in)?|generate|ai|video|animasi)\b/i.test(s)
+        !/\b(edit(?:in)?|generate|ai|video|animasi|transparan|cutout|background)\b/i.test(s)
       return !excluded
     },
   },

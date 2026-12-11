@@ -36,10 +36,16 @@ export interface GenerateImageOptions {
   readonly negativePrompt?: string
   readonly flowEnabled?: boolean
   readonly flowCookiesPath?: string
-  /** Aspect ratio native jalur gemini-image (belum ada pemanggil yang memberi). */
+  /** Aspect ratio native jalur gemini-image (diisi tool flow_studio via handler img). */
   readonly aspectRatio?: GeminiImageAspectRatio
-  /** Transparansi alpha jalur gemini-image (belum ada pemanggil yang memberi). */
+  /** Transparansi alpha jalur gemini-image (stiker/cutout dari tool flow_studio). */
   readonly transparent?: boolean
+  /**
+   * Prompt sudah disusun agent (Inggris hiper-spesifik): lewati
+   * cleanImagePrompt yang membuang tanda baca/hex/tanda kutip. Mention
+   * WhatsApp tetap dibuang. Tanpa ini perilaku lama utuh.
+   */
+  readonly preservePrompt?: boolean
   /** Identitas pemanggil untuk cap harian; hanya di-hash, tidak di-log. */
   readonly userKey?: string
   readonly geminiImageEnabled?: boolean
@@ -196,7 +202,7 @@ export async function generateImageWithAi(
   // Prompt edit (ada referensi) jangan lewat cleanImagePrompt: pembersih T2I
   // itu membuang tanda baca + kata seperti gambar/foto/buat, yang merusak
   // instruksi edit ("ubah gambar ini jadi..." -> "ubah ini jadi").
-  const cleanPrompt = referenceCount > 0
+  const cleanPrompt = referenceCount > 0 || options.preservePrompt
     ? rawPrompt.replace(/@\d+(?::\d+)?(?:@s\.whatsapp\.net|@lid)?/g, ' ').replace(/\s+/g, ' ').trim()
     : cleanImagePrompt(rawPrompt)
   let lastFailureKind: string | undefined

@@ -4,6 +4,7 @@ import type {
   CommandContext,
   CommandDefinition,
   CommandMiddleware,
+  CommandDispatchOptions,
   CommandDispatchResult,
   CommandRegistryLike,
   CommandPrefixResolver,
@@ -153,7 +154,7 @@ export class CommandRegistry implements CommandRegistryLike {
     }
   }
 
-  async dispatch(message: CoreMessage): Promise<CommandDispatchResult> {
+  async dispatch(message: CoreMessage, dispatchOptions?: CommandDispatchOptions): Promise<CommandDispatchResult> {
     // Satu ID per pemanggilan: hasil + event before/executed/failed dari
     // dispatch yang sama memakai dispatchId ini (korelasi per-dispatch).
     const dispatchId = randomUUID()
@@ -314,6 +315,7 @@ export class CommandRegistry implements CommandRegistryLike {
 
     const context: CommandContext = {
       message,
+      ...(dispatchOptions ? { dispatchOptions } : {}),
       args,
       commandName: command.name,
       prefix,
