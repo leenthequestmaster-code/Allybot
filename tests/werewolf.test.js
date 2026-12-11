@@ -2700,3 +2700,371 @@ test('28. Awards classify new roles: Hunter earns villager Master Detective, Mad
     void v5;
   }
 });
+
+// ============================================================================
+// 29. PR-1 W-H1: JAILED ALPHA CANNOT EXECUTE BLOODLUST
+// ============================================================================
+
+test('29. PR-1 W-H1: Alpha yang dipenjara tidak mengeksekusi Bloodlust — target kedua hidup, cooldown tidak termakan', () => {
+  const engine = new WerewolfEngine();
+  const roles10 = {
+    1: 'alpha_wolf', 2: 'werewolf', 3: 'jailer', 4: 'seer', 5: 'guardian',
+    6: 'sheriff', 7: 'villager', 8: 'villager', 9: 'villager', 10: 'villager',
+  };
+
+  // Branch A: Jailer jails Alpha on Night 2 after Alpha queued Bloodlust (v7, v8).
+  // Pack kill from the other wolf still lands on v7; v8 survives; no cooldown.
+  {
+    const { state: base } = startToNight1(engine, 10, { seed: 811 });
+    let state = assignExplicitRoles(base, roles10);
+    const [alpha, w2, jailer, , , , v7, v8, v9, v10] = state.players;
+    state = resolveNight(engine, state).state;
+    const n2 = advanceDayNoLynchToNextNight(engine, state).state;
+    assert.equal(n2.day, 2);
+    let st = n2;
+    st = engine.processAction(st, {
+      type: 'NIGHT_ACTION', playerJid: alpha.jid, isDirectMessage: true,
+      payload: { targetNumber: v7.seat, secondTargetNumber: v8.seat, bloodlust: true },
+    }).state;
+    st = engine.processAction(st, {
+      type: 'NIGHT_ACTION', playerJid: w2.jid, isDirectMessage: true,
+      payload: { targetNumber: v7.seat },
+    }).state;
+    st = engine.processAction(st, {
+      type: 'NIGHT_ACTION', playerJid: jailer.jid, isDirectMessage: true,
+      payload: { targetNumber: alpha.seat },
+    }).state;
+    const end = engine.processAction(st, { type: 'RESOLVE_NIGHT', playerJid: st.hostJid });
+    assert.equal(end.state.players.find((p) => p.jid === v7.jid).isEliminated, true);
+    assert.equal(end.state.players.find((p) => p.jid === v8.jid).isEliminated, false);
+    assert.equal(end.state.alphaBloodlustLastUsedDay, undefined);
+    assert.equal(end.state.telemetry.alphaDoubleKillSuccessJids.length, 0);
+    assert.equal(end.state.players.find((p) => p.jid === alpha.jid).isEliminated, false);
+    assert.equal(end.state.status, 'day_investigation');
+    void v9; void v10;
+  }
+
+  // Branch B (kontrol): Jailer jails someone else -> Bloodlust executes fully.
+  {
+    const { state: base } = startToNight1(engine, 10, { seed: 812 });
+    let state = assignExplicitRoles(base, roles10);
+    const [alpha, w2, jailer, , , , v7, v8, v9, v10] = state.players;
+    state = resolveNight(engine, state).state;
+    const n2 = advanceDayNoLynchToNextNight(engine, state).state;
+    let st = n2;
+    st = engine.processAction(st, {
+      type: 'NIGHT_ACTION', playerJid: alpha.jid, isDirectMessage: true,
+      payload: { targetNumber: v7.seat, secondTargetNumber: v8.seat, bloodlust: true },
+    }).state;
+    st = engine.processAction(st, {
+      type: 'NIGHT_ACTION', playerJid: w2.jid, isDirectMessage: true,
+      payload: { targetNumber: v7.seat },
+    }).state;
+    st = engine.processAction(st, {
+      type: 'NIGHT_ACTION', playerJid: jailer.jid, isDirectMessage: true,
+      payload: { targetNumber: v9.seat },
+    }).state;
+    const end = engine.processAction(st, { type: 'RESOLVE_NIGHT', playerJid: st.hostJid });
+    assert.equal(end.state.players.find((p) => p.jid === v7.jid).isEliminated, true);
+    assert.equal(end.state.players.find((p) => p.jid === v8.jid).isEliminated, true);
+    assert.equal(end.state.alphaBloodlustLastUsedDay, 2);
+    assert.ok(end.state.telemetry.alphaDoubleKillSuccessJids.includes(alpha.jid));
+    void v10;
+  }
+});
+
+// ============================================================================
+// 30. PR-1 W-M1: NIGHT WIN CHECK A WAITS FOR HUNTER SHOT
+// ============================================================================
+
+test('30. PR-1 W-M1: Hunter yang gugur di malam penentu menembak DULU sebelum Win Check A malam', () => {
+  const engine = new WerewolfEngine();
+  const roles5 = { 1: 'alpha_wolf', 2: 'hunter', 3: 'villager', 4: 'villager', 5: 'villager' };
+
+  // Branch A: [Alpha, Hunter, Villager] at night; Alpha kills Hunter -> hunter_shot
+  // (not an instant werewolf win); Hunter shoots Alpha -> villagers win.
+  {
+    const { state: base } = startToNight1(engine, 5, { seed: 821 });
+    let state = assignExplicitRoles(base, roles5);
+    const [alpha, hunter, v3, v4, v5] = state.players;
+    state = moderateOut(engine, state, v4.jid, v4.seat);
+    state = moderateOut(engine, state, v5.jid, v5.seat);
+    assert.deepEqual(getAliveWerewolfPlayers(state).map((p) => p.seat), [1, 2, 3]);
+    state = nightAct(engine, state, alpha.jid, { targetNumber: hunter.seat }).state;
+    const res = engine.processAction(state, { type: 'RESOLVE_NIGHT', playerJid: state.hostJid });
+    assert.equal(res.state.status, 'hunter_shot');
+    assert.deepEqual(res.state.pendingHunterJids, [hunter.jid]);
+    const shot = engine.processAction(res.state, {
+      type: 'HUNTER_SHOT', playerJid: hunter.jid, isDirectMessage: true,
+      payload: { targetNumber: alpha.seat },
+    });
+    assert.equal(shot.success, true, shot.error);
+    assert.equal(shot.state.status, 'epilogue_win');
+    assert.equal(shot.state.winnerFaction, 'villagers');
+    assert.equal(shot.state.players.find((p) => p.jid === alpha.jid).eliminatedBy, 'hunter');
+    void v3;
+  }
+
+  // Branch B (guard): no Hunter death -> Win Check A still fires immediately.
+  {
+    const { state: base } = startToNight1(engine, 5, { seed: 822 });
+    let state = assignExplicitRoles(base, roles5);
+    const [alpha, hunter, v3, v4, v5] = state.players;
+    state = moderateOut(engine, state, hunter.jid, hunter.seat);
+    state = moderateOut(engine, state, v5.jid, v5.seat);
+    state = nightAct(engine, state, alpha.jid, { targetNumber: v3.seat }).state;
+    const res = engine.processAction(state, { type: 'RESOLVE_NIGHT', playerJid: state.hostJid });
+    assert.equal(res.state.status, 'epilogue_win');
+    assert.equal(res.state.winnerFaction, 'werewolves');
+    void v4;
+  }
+});
+
+// ============================================================================
+// 31. PR-1 T1: HUNTER CHAIN
+// ============================================================================
+
+test('31. PR-1 T1: Rantai Hunter — Hunter yang ditembak ikut mendapat giliran tembak', () => {
+  const engine = new WerewolfEngine();
+  const { state: base } = startToNight1(engine, 8, { seed: 831 });
+  let state = assignExplicitRoles(base, {
+    1: 'werewolf', 2: 'hunter', 3: 'hunter', 4: 'seer', 5: 'guardian',
+    6: 'villager', 7: 'villager', 8: 'villager',
+  });
+  const [wolf, h2, h3, seer, guard] = state.players;
+  state = nightAct(engine, state, wolf.jid, { targetNumber: h2.seat }).state;
+  state = nightAct(engine, state, seer.jid, { skip: true }).state;
+  const res = nightAct(engine, state, guard.jid, { skip: true });
+  assert.equal(res.state.status, 'hunter_shot');
+  assert.deepEqual(res.state.pendingHunterJids, [h2.jid]);
+  const shot1 = engine.processAction(res.state, {
+    type: 'HUNTER_SHOT', playerJid: h2.jid, isDirectMessage: true,
+    payload: { targetNumber: h3.seat },
+  });
+  assert.equal(shot1.success, true, shot1.error);
+  assert.equal(shot1.state.status, 'hunter_shot');
+  assert.deepEqual(shot1.state.pendingHunterJids, [h3.jid]);
+  assert.equal(shot1.state.players.find((p) => p.jid === h3.jid).eliminatedBy, 'hunter');
+  const shot2 = engine.processAction(shot1.state, {
+    type: 'HUNTER_SHOT', playerJid: h3.jid, isDirectMessage: true,
+    payload: { targetNumber: wolf.seat },
+  });
+  assert.equal(shot2.success, true, shot2.error);
+  assert.equal(shot2.state.status, 'epilogue_win');
+  assert.equal(shot2.state.winnerFaction, 'villagers');
+  assert.equal(shot2.state.players.find((p) => p.jid === wolf.jid).eliminatedBy, 'hunter');
+});
+
+// ============================================================================
+// 32. PR-1 T2: JAILER x TRAPPER / KNIGHT / BAIT
+// ============================================================================
+
+test('32. PR-1 T2: Target yang dipenjara tidak memicu refleks Trapper/Knight/Bait — serangan diblokir penjara', () => {
+  const engine = new WerewolfEngine();
+
+  // Branch A: Trapper traps the jailed target; wolf attacks it -> no kill, no reflex.
+  {
+    const { state: base } = startToNight1(engine, 8, { seed: 841 });
+    let state = assignExplicitRoles(base, {
+      1: 'werewolf', 2: 'jailer', 3: 'trapper', 4: 'seer', 5: 'guardian',
+      6: 'villager', 7: 'villager', 8: 'villager',
+    });
+    const [wolf, jailer, trapper, seer, guard, v6, v7, v8] = state.players;
+    state = nightAct(engine, state, jailer.jid, { targetNumber: v6.seat }).state;
+    state = nightAct(engine, state, trapper.jid, { targetNumber: v6.seat }).state;
+    state = nightAct(engine, state, wolf.jid, { targetNumber: v6.seat }).state;
+    state = nightAct(engine, state, seer.jid, { skip: true }).state;
+    const res = nightAct(engine, state, guard.jid, { skip: true });
+    assert.equal(res.state.status, 'day_investigation');
+    assert.equal(res.state.players.find((p) => p.jid === v6.jid).isEliminated, false);
+    assert.equal(res.state.players.find((p) => p.jid === wolf.jid).isEliminated, false);
+    void v7; void v8;
+  }
+
+  // Branch B: Knight jailed then attacked -> survives, no reflex kill on the wolf.
+  {
+    const { state: base } = startToNight1(engine, 8, { seed: 842 });
+    let state = assignExplicitRoles(base, {
+      1: 'werewolf', 2: 'jailer', 3: 'knight', 4: 'seer', 5: 'guardian',
+      6: 'villager', 7: 'villager', 8: 'villager',
+    });
+    const [wolf, jailer, knight, seer, guard] = state.players;
+    state = nightAct(engine, state, jailer.jid, { targetNumber: knight.seat }).state;
+    state = nightAct(engine, state, wolf.jid, { targetNumber: knight.seat }).state;
+    state = nightAct(engine, state, seer.jid, { skip: true }).state;
+    const res = nightAct(engine, state, guard.jid, { skip: true });
+    assert.equal(res.state.status, 'day_investigation');
+    assert.equal(res.state.players.find((p) => p.jid === knight.jid).isEliminated, false);
+    assert.equal(res.state.players.find((p) => p.jid === wolf.jid).isEliminated, false);
+  }
+
+  // Branch C: Bait jailed then attacked -> survives, baitTriggered stays unset.
+  {
+    const { state: base } = startToNight1(engine, 8, { seed: 843 });
+    let state = assignExplicitRoles(base, {
+      1: 'werewolf', 2: 'jailer', 3: 'bait', 4: 'seer', 5: 'guardian',
+      6: 'villager', 7: 'villager', 8: 'villager',
+    });
+    const [wolf, jailer, bait, seer, guard] = state.players;
+    state = nightAct(engine, state, jailer.jid, { targetNumber: bait.seat }).state;
+    state = nightAct(engine, state, wolf.jid, { targetNumber: bait.seat }).state;
+    state = nightAct(engine, state, seer.jid, { skip: true }).state;
+    const res = nightAct(engine, state, guard.jid, { skip: true });
+    assert.equal(res.state.status, 'day_investigation');
+    assert.equal(res.state.players.find((p) => p.jid === bait.jid).isEliminated, false);
+    assert.equal(res.state.players.find((p) => p.jid === bait.jid).baitTriggered, undefined);
+    assert.equal(res.state.players.find((p) => p.jid === wolf.jid).isEliminated, false);
+  }
+});
+
+// ============================================================================
+// 33. PR-1 T4: FISHERMAN TOTAL QUOTA 3/3
+// ============================================================================
+
+test('33. PR-1 T4: Fisherman total quota 3/3 — pertanyaan ketiga menutup kuota, pertanyaan keempat ditolak', () => {
+  const engine = new WerewolfEngine();
+  const roles8 = {
+    1: 'werewolf', 2: 'fisherman', 3: 'seer', 4: 'guardian',
+    5: 'villager', 6: 'villager', 7: 'villager', 8: 'villager',
+  };
+  const ask = (state, fisherJid, targetJid, claim) =>
+    engine.processAction(state, {
+      type: 'FISHERMAN_ASK', playerJid: fisherJid, isDirectMessage: true,
+      payload: { questionTargetJid: targetJid, questionClaim: claim },
+    });
+
+  const { state: base } = startToNight1(engine, 8, { seed: 851 });
+  let state = assignExplicitRoles(base, roles8);
+  const [wolf, fisher, seer, , v5] = state.players;
+  state = resolveNight(engine, state).state;
+  assert.equal(state.day, 1);
+
+  // Day 1: ask #1
+  const ans1 = ask(state, fisher.jid, wolf.jid, 'serigala');
+  assert.equal(ans1.success, true, ans1.error);
+  assert.match(ans1.directMessages[0].text, /✅ YA/);
+  assert.match(ans1.directMessages[0].text, /Sisa kuotamu: 2 pertanyaan lagi/);
+  state = ans1.state;
+
+  // Day 2: rejected (not a question day)
+  state = advanceDayNoLynchToNextNight(engine, state).state;
+  state = resolveNight(engine, state).state;
+  assert.equal(state.day, 2);
+  const d2 = ask(state, fisher.jid, wolf.jid, 'serigala');
+  assert.equal(d2.success, false);
+  assert.match(d2.error, /Hari 1, 3, atau 5/);
+
+  // Day 3: ask #2
+  state = advanceDayNoLynchToNextNight(engine, state).state;
+  state = resolveNight(engine, state).state;
+  assert.equal(state.day, 3);
+  const ans2 = ask(state, fisher.jid, seer.jid, 'seer');
+  assert.equal(ans2.success, true, ans2.error);
+  assert.match(ans2.directMessages[0].text, /✅ YA/);
+  assert.match(ans2.directMessages[0].text, /Sisa kuotamu: 1 pertanyaan lagi/);
+  state = ans2.state;
+
+  // Day 4: rejected
+  state = advanceDayNoLynchToNextNight(engine, state).state;
+  state = resolveNight(engine, state).state;
+  assert.equal(state.day, 4);
+  const d4 = ask(state, fisher.jid, wolf.jid, 'serigala');
+  assert.equal(d4.success, false);
+  assert.match(d4.error, /Hari 1, 3, atau 5/);
+
+  // Day 5: ask #3 -> quota exhausted
+  state = advanceDayNoLynchToNextNight(engine, state).state;
+  state = resolveNight(engine, state).state;
+  assert.equal(state.day, 5);
+  const ans3 = ask(state, fisher.jid, v5.jid, 'serigala');
+  assert.equal(ans3.success, true, ans3.error);
+  assert.match(ans3.directMessages[0].text, /❌ TIDAK/);
+  assert.match(ans3.directMessages[0].text, /Kuotamu sudah habis \(3 pertanyaan\)/);
+  assert.deepEqual(ans3.state.players.find((p) => p.jid === fisher.jid).fishermanAskedDays, [1, 3, 5]);
+  state = ans3.state;
+
+  // Day 5 again: 4th question -> rejected (quota spent)
+  const ans4 = ask(state, fisher.jid, wolf.jid, 'serigala');
+  assert.equal(ans4.success, false);
+  assert.match(ans4.error, /sudah dipakai/i);
+});
+
+// ============================================================================
+// 34. PR-1 T6 + W-L3: JUDGE ON TIED VOTE
+// ============================================================================
+
+test('34. PR-1 T6 + W-L3: Judge designates on a tied vote — putusan Hakim menang, kronologi tidak mencomot topCount', () => {
+  const engine = new WerewolfEngine();
+  const roles8 = {
+    1: 'werewolf', 2: 'judge', 3: 'seer', 4: 'guardian',
+    5: 'jester', 6: 'villager', 7: 'villager', 8: 'villager',
+  };
+  const { state: base } = startToNight1(engine, 8, { seed: 861 });
+  let state = assignExplicitRoles(base, roles8);
+  const [wolf, judge, seer, guard, jester, v6, v7, v8] = state.players;
+  state = resolveNight(engine, state).state;
+  state = openVote(engine, state);
+  const designate = engine.processAction(state, {
+    type: 'JUDGE_DESIGNATE', playerJid: judge.jid, isDirectMessage: true,
+    payload: { targetNumber: v7.seat },
+  });
+  assert.equal(designate.success, true, designate.error);
+  state = designate.state;
+  // Tie at the top: wolf 2 (judge, seer), seer 2 (wolf, jester), v6 1 (guard)
+  state = voteFor(engine, state, judge.jid, wolf.seat);
+  state = voteFor(engine, state, wolf.jid, seer.seat);
+  state = voteFor(engine, state, seer.jid, wolf.seat);
+  state = voteFor(engine, state, guard.jid, v6.seat);
+  state = voteFor(engine, state, jester.jid, seer.seat);
+  state = voteSkip(engine, state, v6.jid);
+  state = voteSkip(engine, state, v7.jid);
+  // Last ballot auto-closes the vote (VOTE handler calls resolveDayVotePhase
+  // once no pending voters remain) — its result IS the resolution.
+  const res = engine.processAction(state, {
+    type: 'VOTE', playerJid: v8.jid, isDirectMessage: true, payload: { skip: true },
+  });
+  assert.equal(res.success, true, res.error);
+  assert.match(res.broadcastMessage, /PUTUSAN HAKIM/i);
+  assert.equal(res.state.players.find((p) => p.jid === v7.jid).isEliminated, true);
+  assert.equal(res.state.players.find((p) => p.jid === wolf.jid).isEliminated, false);
+  assert.equal(res.state.status, 'vote_resolution');
+  const chrono = res.state.chronology[res.state.chronology.length - 1];
+  assert.match(chrono, /dengan putusan Hakim/);
+  assert.doesNotMatch(chrono, /dengan 2 suara/);
+});
+
+// ============================================================================
+// 35. PR-1 W-L14: VOTES FOR A MODERATED-OUT TARGET ARE DISCARDED
+// ============================================================================
+
+test('35. PR-1 W-L14: Suara untuk target yang dieliminasi moderasi di tengah voting tidak dihitung', () => {
+  const engine = new WerewolfEngine();
+  const { state: base } = startToNight1(engine, 8, { seed: 871 });
+  let state = assignExplicitRoles(base, {
+    1: 'werewolf', 2: 'seer', 3: 'guardian', 4: 'villager',
+    5: 'villager', 6: 'villager', 7: 'villager', 8: 'villager',
+  });
+  const [wolf, seer, guard, v4, v5, v6, v7, v8] = state.players;
+  state = resolveNight(engine, state).state;
+  state = openVote(engine, state);
+  state = voteFor(engine, state, wolf.jid, v4.seat);
+  state = voteFor(engine, state, seer.jid, v4.seat);
+  state = voteFor(engine, state, v4.jid, v5.seat);
+  state = voteFor(engine, state, v5.jid, v4.seat);
+  state = voteFor(engine, state, guard.jid, v5.seat);
+  state = voteSkip(engine, state, v6.jid);
+  state = voteSkip(engine, state, v7.jid);
+  // v4 eliminated by moderation mid-vote, while the ballot is still open
+  // (3 votes for v4 must now be discarded at tally time)
+  state = moderateOut(engine, state, v4.jid, v4.seat);
+  assert.equal(state.players.find((p) => p.jid === v4.jid).isEliminated, true);
+  // Last ballot auto-closes the vote — its result IS the resolution.
+  const res = engine.processAction(state, {
+    type: 'VOTE', playerJid: v8.jid, isDirectMessage: true, payload: { skip: true },
+  });
+  assert.equal(res.success, true, res.error);
+  assert.equal(res.state.status, 'vote_resolution');
+  assert.match(res.broadcastMessage, /NO LYNCH/i);
+  assert.equal(res.state.players.find((p) => p.jid === v5.jid).isEliminated, false);
+  assert.doesNotMatch(res.broadcastMessage, /mengeksekusi #4/);
+});

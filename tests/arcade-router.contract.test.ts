@@ -3272,4 +3272,38 @@ describe('Werewolf v2 Wave 3 Audit Regression Tests', () => {
       rmSync(dir, { recursive: true, force: true });
     }
   });
+
+  test('W-H2 PR-1: Fisherman Day 1/3/5 reminder DM is delivered exactly once by the dawn runner (useDawnTransition:true)', async () => {
+    const h = await createLiveHarness();
+    try {
+      await h.runCmd('!ww start', JID.host, 'Andi');
+      for (const who of ['p2', 'p3', 'p4', 'p5'] as const) {
+        await h.runCmd('!ww join', JID[who], NAMES[who]);
+      }
+      await h.runCmd('!ww start', JID.host, 'Andi');
+
+      // Force a Fisherman into the game (allocator does not guarantee one at 5 players).
+      // Roles are allocated synchronously by the START dispatch, so mutating here —
+      // before the async prologue/night sequences run — cannot race the night timer
+      // (a mutate-after-night version of this test flaked under full-file load).
+      const st = h.service.getActiveSession(GROUP)!.state as WerewolfState;
+      const fisher = st.players.find((p) => p.jid === JID.p2)!;
+      fisher.role = 'fisherman';
+      fisher.originalRole = 'fisherman';
+
+      // Night 1 resolves on the timer -> dawn runner -> ADVANCE_DAWN -> day_investigation.
+      // runDayInvestigationSequence must deliver the engine-built reminder DM.
+      await vi.waitFor(
+        () => assert.ok(h.dmTexts.some((d) => d.to === JID.p2 && /GILIRAN BERTANYA/i.test(d.text))),
+        { timeout: 8000 },
+      );
+      // Exactly one reminder DM (no double-send).
+      assert.equal(
+        h.dmTexts.filter((d) => d.to === JID.p2 && /GILIRAN BERTANYA/i.test(d.text)).length,
+        1,
+      );
+    } finally {
+      h.cleanup();
+    }
+  });
 });
