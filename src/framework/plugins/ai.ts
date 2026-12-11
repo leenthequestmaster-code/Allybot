@@ -14,6 +14,7 @@ import type {
   Plugin,
   PluginContext,
   WhatsAppPort,
+  WhatsAppSendOptions,
 } from '../contracts.js'
 import {
   buildAnimePrompt,
@@ -226,6 +227,339 @@ function sanitizeReply(
     )
   }
   return sanitized.text
+}
+
+// --- Streaming balasan via edit satu pesan (audit latensi Fase 2) ---
+//
+// Kontrak API kirim/edit (disediakan PR-2 struktural di whatsapp.ts):
+// sendText mengembalikan key pesan dan editText mengedit pesan itu
+// lewat SendGate. Di sini feature-detect: bila editText tidak ada,
+// streaming tidak dimulai sama sekali dan balasan dikirim sekali
+// seperti sebelumnya. Urutan merge PR-1/PR-2 bebas — streaming aktif
+// otomatis begitu API-nya mendarat.
+
+export interface StreamingMessageKey {
+  readonly id: string
+  readonly remoteJid: string
+  readonly fromMe: boolean
+}
+
+export interface StreamingWhatsAppPort {
+  sendText(
+    remoteJid: string,
+    text: string,
+    options?: WhatsAppSendOptions,
+  ): Promise<StreamingMessageKey | undefined>
+  editText?(remoteJid: string, key: StreamingMessageKey, text: string): Promise<void>
+}
+
+/** Kill switch streaming edit. Default ON; matikan via AI_STREAMING_EDIT=0/false/off/no. */
+export function isStreamingEditEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
+  const raw = env.AI_STREAMING_EDIT?.trim().toLowerCase()
+  return raw !== '0' && raw !== 'false' && raw !== 'off' && raw !== 'no'
+}
+
+/**
+ * Potongan teks parsial yang aman ditampilkan: sampai batas kalimat/
+ * baris terakhir, bukan token mentah di tengah kata. Routing internal
+ * [RUN_CMD: ...] (termasuk prefix-nya yang masih mengalir) tidak
+ * pernah ditampilkan. Tanpa batas kalimat, teks ditahan sampai cukup
+ * panjang (160 karakter) atau dipaksa setelah menunggu lama (force,
+ * >= 40 karakter) lalu dipotong di batas kata. Markdown tak tertutup
+ * di ujung (fence ``` / ** / `) dibuang supaya tidak tampil mentah.
+ */
+export function displayablePartialText(
+  text: string,
+  options: { readonly force?: boolean } = {},
+): string {
+  const trimmedStart = text.trimStart()
+  if (!trimmedStart) return ''
+  if (/^\[RUN_CMD:/i.test(trimmedStart)) return ''
+  if ('[RUN_CMD:'.startsWith(trimmedStart.toUpperCase())) return ''
+
+  let cut = -1
+  const boundary = /[.!?…](?=\s|$)|\n/g
+  let match: RegExpExecArray | null
+  while ((match = boundary.exec(text)) !== null) {
+    cut = match[0] === '\n' ? match.index : match.index + 1
+  }
+
+  let candidate = ''
+  if (cut > 0) {
+    candidate = text.slice(0, cut).trimEnd()
+  } else if (text.length >= 160 || (options.force === true && text.length >= 40)) {
+    const lastSpace = text.lastIndexOf(' ')
+    if (lastSpace > 0) candidate = text.slice(0, lastSpace).trimEnd()
+  }
+  if (!candidate) return ''
+
+  // Fence kode tak tertutup: tampilkan hanya sampai sebelum fence
+  // terakhir; sisanya menyusul di edit berikut/final.
+  const fenceCount = candidate.split('```').length - 1
+  if (fenceCount % 2 === 1) {
+    candidate = candidate.slice(0, candidate.lastIndexOf('```')).trimEnd()
+    if (!candidate) return ''
+  }
+  // Penanda markdown menggantung di ujung potongan.
+  candidate = candidate.replace(/(\*\*|\*|`)+$/, '').trimEnd()
+  return candidate
+}
+
+export interface StreamingReplySessionOptions {
+  /** Jeda minimum antar edit (default 2.000 ms). */
+  readonly throttleMs?: number
+  /** Maks edit antara; edit final otoritatif selalu jalan (default 8). */
+  readonly maxEdits?: number
+  /** Panjang minimum potongan pertama sebelum pesan dikirim (default 24). */
+  readonly firstChunkMinChars?: number
+  /** Setelah sekian lama tanpa batas kalimat, potongan dipaksa tampil (default 3.500 ms). */
+  readonly firstChunkForceMs?: number
+  /** Sanitasi + format yang sama dengan balasan final. */
+  readonly sanitize?: (text: string) => string
+  /** Teruskan mentions dari agent pada kiriman pertama (jalur mention). */
+  readonly useMentions?: boolean
+  readonly logger?: { warn: (...args: any[]) => void }
+  readonly now?: () => number
+}
+
+/**
+ * Satu sesi streaming balasan: kirim potongan bermakna pertama sebagai
+ * pesan, lalu edit pesan yang sama secara ter-throttle dengan cap,
+ * dan akhiri dengan edit final otoritatif. Kegagalan kirim/edit di
+ * tengah jalan menandai sesi gagal — finish() lalu mengirim teks
+ * final sebagai pesan baru, jadi user tidak pernah hanya melihat
+ * potongan awal. Semua operasi diserialkan lewat rantai promise
+ * supaya edit tidak saling mendahului.
+ */
+export class StreamingReplySession {
+  private key: StreamingMessageKey | undefined
+  private sentText = ''
+  private pendingText: string | undefined
+  private latestMentions: readonly string[] = []
+  private editCount = 0
+  private lastEditAt = 0
+  private chain: Promise<void> = Promise.resolve()
+  private aborted = false
+  private failed = false
+  private finished = false
+  private wakeSleep: (() => void) | undefined
+  private readonly startedAt: number
+
+  constructor(
+    private readonly port: StreamingWhatsAppPort,
+    private readonly remoteJid: string,
+    private readonly options: StreamingReplySessionOptions = {},
+  ) {
+    this.startedAt = this.now()
+  }
+
+  private now(): number {
+    return this.options.now?.() ?? Date.now()
+  }
+
+  /** True bila pesan parsial sudah terkirim (dan bisa diedit). */
+  get hasSentPartial(): boolean {
+    return this.key !== undefined
+  }
+
+  pushPartial(rawAccumulated: string, mentions: readonly string[] = []): void {
+    if (this.aborted || this.failed || this.finished) return
+    if (mentions.length > 0) this.latestMentions = mentions
+    const sanitized = this.options.sanitize ? this.options.sanitize(rawAccumulated) : rawAccumulated
+    const force = this.now() - this.startedAt >= (this.options.firstChunkForceMs ?? 3_500)
+    const candidate = displayablePartialText(sanitized, { force })
+    if (!candidate) return
+    if (!this.key && candidate.length < (this.options.firstChunkMinChars ?? 24)) return
+    if (candidate === this.sentText || candidate === this.pendingText) return
+    this.pendingText = candidate
+    this.scheduleFlush()
+  }
+
+  /** Batalkan edit antara yang belum jalan (turn gagal/dispatch command). */
+  abort(): void {
+    this.aborted = true
+    this.pendingText = undefined
+    this.wakeSleep?.()
+  }
+
+  /**
+   * Kirim teks final otoritatif: edit pesan streaming bila ada, atau
+   * kirim sekali seperti biasa bila streaming belum/tidak jalan atau
+   * edit gagal. Melempar hanya bila pengiriman final itu sendiri gagal.
+   */
+  async finish(
+    finalText: string,
+    options: { readonly mentions?: readonly string[] } = {},
+  ): Promise<void> {
+    this.finished = true
+    this.pendingText = undefined
+    this.wakeSleep?.()
+    await this.chain
+    const mentions = options.mentions?.length
+      ? [...options.mentions]
+      : this.options.useMentions && this.latestMentions.length > 0
+        ? [...this.latestMentions]
+        : []
+    if (this.key && !this.failed) {
+      if (finalText === this.sentText) return
+      try {
+        await this.port.editText!(this.remoteJid, this.key, finalText)
+        this.sentText = finalText
+        return
+      } catch (err) {
+        this.options.logger?.warn({ err }, 'streaming edit final gagal, kirim pesan final baru')
+      }
+    }
+    await this.port.sendText(
+      this.remoteJid,
+      finalText,
+      mentions.length > 0 ? { mentions } : undefined,
+    )
+    this.sentText = finalText
+  }
+
+  private scheduleFlush(): void {
+    this.chain = this.chain.then(() => this.flush()).catch(() => {})
+  }
+
+  private sleep(ms: number): Promise<void> {
+    return new Promise((resolve) => {
+      const timer = setTimeout(() => {
+        this.wakeSleep = undefined
+        resolve()
+      }, ms)
+      timer.unref?.()
+      this.wakeSleep = () => {
+        clearTimeout(timer)
+        this.wakeSleep = undefined
+        resolve()
+      }
+    })
+  }
+
+  private async flush(): Promise<void> {
+    if (this.aborted || this.failed || this.finished) return
+    const candidate = this.pendingText
+    if (!candidate || candidate === this.sentText) return
+    if (this.key) {
+      // Cap edit antara tercapai: tahan, edit final di finish() tetap jalan.
+      if (this.editCount >= (this.options.maxEdits ?? 8)) return
+      // Pertumbuhan kecil dari teks terkirim tidak sepadan satu edit;
+      // tunggu potongan berikutnya (atau final). Teks yang bukan
+      // perpanjangan (langkah/attempt baru) selalu diedit.
+      const isExtension = candidate.startsWith(this.sentText)
+      if (isExtension && candidate.length - this.sentText.length < 16) return
+      const waitMs = (this.options.throttleMs ?? 2_000) - (this.now() - this.lastEditAt)
+      if (waitMs > 0) {
+        await this.sleep(waitMs)
+        if (this.aborted || this.failed || this.finished) return
+        return this.flush()
+      }
+    }
+    const textToSend = this.pendingText
+    if (!textToSend || textToSend === this.sentText) return
+    this.pendingText = undefined
+    try {
+      if (!this.key) {
+        const mentions =
+          this.options.useMentions && this.latestMentions.length > 0
+            ? [...this.latestMentions]
+            : []
+        const key = await this.port.sendText(
+          this.remoteJid,
+          textToSend,
+          mentions.length > 0 ? { mentions } : undefined,
+        )
+        if (!key?.id) {
+          // Port tidak mengembalikan key: pesan parsial sudah terkirim
+          // tapi tidak bisa diedit. Berhenti streaming; finish()
+          // mengirim teks final sebagai pesan baru.
+          this.failed = true
+          this.options.logger?.warn(
+            {},
+            'streaming edit: sendText tidak mengembalikan key, fallback pesan final',
+          )
+          return
+        }
+        this.key = key
+      } else {
+        await this.port.editText!(this.remoteJid, this.key, textToSend)
+        this.editCount += 1
+      }
+      this.sentText = textToSend
+      this.lastEditAt = this.now()
+    } catch (err) {
+      this.failed = true
+      this.options.logger?.warn({ err }, 'streaming edit gagal di tengah jalan, fallback pesan final')
+      return
+    }
+    if (this.pendingText && this.pendingText !== this.sentText) this.scheduleFlush()
+  }
+}
+
+/**
+ * Buat sesi streaming bila kill switch menyala DAN port mendukung
+ * editText (feature-detect API PR-2). Selain itu undefined = perilaku
+ * lama, kirim final sekali.
+ */
+export function createStreamingReplySession(
+  port: WhatsAppPort,
+  remoteJid: string,
+  options: StreamingReplySessionOptions & { readonly enabled?: boolean } = {},
+): StreamingReplySession | undefined {
+  if (options.enabled === false) return undefined
+  if (options.enabled === undefined && !isStreamingEditEnabled()) return undefined
+  const candidate = port as unknown as StreamingWhatsAppPort
+  if (typeof candidate.editText !== 'function') return undefined
+  return new StreamingReplySession(candidate, remoteJid, options)
+}
+
+/**
+ * Reaksi ack fire-and-forget pada pesan pemicu (audit latensi Fase 1):
+ * ⏳ seketika di awal penanganan AI, ✅ setelah balasan terkirim,
+ * ❌ setelah pesan gagal terkirim. Tidak pernah menahan/menggagalkan
+ * turn; port tanpa sendReaction dilewati diam-diam.
+ */
+function reactToMessageFireAndForget(
+  whatsapp: WhatsAppPort,
+  message: CoreMessage,
+  emoji: string,
+): void {
+  if (!whatsapp.sendReaction) return
+  const isGroup = isGroupJid(message.remoteJid)
+  const key = message.rawKey ?? {
+    id: message.id,
+    remoteJid: message.remoteJid,
+    fromMe: message.fromMe,
+    ...(isGroup && message.senderJid ? { participant: message.senderJid } : {}),
+  }
+  try {
+    void Promise.resolve(whatsapp.sendReaction(message.remoteJid, key, emoji)).catch(() => {})
+  } catch {
+    // Reaksi tidak pernah menggagalkan turn.
+  }
+}
+
+/**
+ * Catat pertukaran ke history SETELAH balasan terkirim (audit latensi
+ * Fase 1): pengiriman tidak lagi menunggu dua RTT Redis. Tetap
+ * di-await sesudah kirim supaya turn berikutnya membaca history yang
+ * lengkap; kegagalan dicatat di log, tidak mengubah balasan yang
+ * sudah sampai ke user menjadi pesan gagal.
+ */
+async function appendExchangeAfterDelivery(
+  memory: AiMemoryService | undefined,
+  remoteJid: string,
+  senderJid: string,
+  prompt: string,
+  reply: string,
+  logger: { warn: (...args: any[]) => void },
+): Promise<void> {
+  try {
+    await memory?.appendExchange(remoteJid, senderJid, prompt, reply)
+  } catch (err) {
+    logger.warn({ err }, 'appendExchange setelah pengiriman gagal')
+  }
 }
 
 function extractImageSourceFromMessage(message: CoreMessage): { descriptor: any; source: 'direct' | 'quoted' } | undefined {
@@ -489,6 +823,14 @@ export interface AiPluginOptions {
   readonly humanTypingDelayMs?: number
   /** Kill-switch speech director (default true); false = teks polos ke Fish. */
   readonly speechDirectorEnabled?: boolean
+  /**
+   * Streaming balasan via edit pesan (audit latensi Fase 2). Default:
+   * env AI_STREAMING_EDIT (default ON) + feature-detect editText di
+   * port. false = matikan total tanpa ubah logika lain.
+   */
+  readonly streamingEditEnabled?: boolean
+  readonly streamingThrottleMs?: number
+  readonly streamingMaxEdits?: number
 }
 
 export function createAiPlugin(options: AiPluginOptions = {}): Plugin {
@@ -709,6 +1051,10 @@ export function createAiPlugin(options: AiPluginOptions = {}): Plugin {
             return
           }
           try {
+            // Ack seketika (Fase 1): composing + ⏳ fire-and-forget
+            // sebelum download + panggilan vision.
+            void commandContext.sendPresence?.('composing').catch(() => {})
+            reactToMessageFireAndForget(commandContext.whatsapp, commandContext.message, '⏳')
             const downloaded = await commandContext.whatsapp.downloadMedia(commandContext.message, imageSource.source, {
               maxBytes: 10 * 1024 * 1024,
               timeoutMs: 25_000,
@@ -720,7 +1066,6 @@ export function createAiPlugin(options: AiPluginOptions = {}): Plugin {
             const prompt = rawPrompt || (quotedText ? `Perhatikan gambar ini berdasarkan konteks berikut:\n"${quotedText}"` : undefined)
             const result = await describeImageWithAi(dataUrl, prompt, { onUsage: recordVisionUsage })
             const formattedResult = formatToWhatsApp(sanitizeReply(result, commandContext.logger))
-            await memory?.appendExchange(commandContext.message.remoteJid, senderJid, prompt ?? '[Kirim Gambar]', formattedResult)
             // !vn: balasan vision juga dipaksa jadi voice note; bila
             // sintesis/kirim gagal, jatuh kembali ke balasan teks.
             let visionVoiceSent = false
@@ -739,9 +1084,19 @@ export function createAiPlugin(options: AiPluginOptions = {}): Plugin {
               })
             }
             if (!visionVoiceSent) await commandContext.reply(formattedResult)
+            await appendExchangeAfterDelivery(
+              memory,
+              commandContext.message.remoteJid,
+              senderJid,
+              prompt ?? '[Kirim Gambar]',
+              formattedResult,
+              commandContext.logger,
+            )
+            reactToMessageFireAndForget(commandContext.whatsapp, commandContext.message, '✅')
           } catch (error) {
             commandContext.logger.warn({ errorName: error instanceof Error ? error.name : 'UnknownError' }, 'ai vision failed')
             await commandContext.reply('Gambarnya kurang jelas atau lagi gagal diproses nih, coba foto yang lebih terang ya~ 🔍📷')
+            reactToMessageFireAndForget(commandContext.whatsapp, commandContext.message, '❌')
           }
           return
         }
@@ -766,10 +1121,33 @@ export function createAiPlugin(options: AiPluginOptions = {}): Plugin {
           return
         }
 
+        // Fase 1 audit latensi: ack seketika sebelum gate/semaphore di
+        // agent — composing + ⏳ fire-and-forget, tidak di-await.
+        // ✅ dikirim di bawah setelah balasan benar-benar terkirim;
+        // agent ditekan reaksinya lewat suppressTurnReactions.
+        let streamSession: StreamingReplySession | undefined
         try {
-          await commandContext.sendPresence?.('composing')
+          void commandContext.sendPresence?.('composing').catch(() => {})
+          reactToMessageFireAndForget(commandContext.whatsapp, commandContext.message, '⏳')
           const history = (await memory?.getHistory(commandContext.message.remoteJid, senderJid)) ?? []
           const agentSvc = getAgentService()
+          // !vn / permintaan suara tidak di-stream sebagai teks: balasan
+          // akhirnya voice note, teks parsial hanya akan jadi duplikat.
+          const wantsVoice = opts.forceVoiceNote === true || isVoiceResponseRequested(rawPrompt)
+          if (agentSvc && !wantsVoice) {
+            streamSession = createStreamingReplySession(
+              commandContext.whatsapp,
+              commandContext.message.remoteJid,
+              {
+                enabled: options.streamingEditEnabled,
+                throttleMs: options.streamingThrottleMs,
+                maxEdits: options.streamingMaxEdits,
+                sanitize: (partial) =>
+                  formatToWhatsApp(sanitizeReply(partial, commandContext.logger)),
+                logger: commandContext.logger,
+              },
+            )
+          }
           let rawReply: string
           if (agentSvc) {
             const agentRes = await agentSvc.runMemberAgent({
@@ -782,6 +1160,13 @@ export function createAiPlugin(options: AiPluginOptions = {}): Plugin {
               services: context.services,
               commands: context.commands,
               whatsapp: commandContext.whatsapp,
+              suppressTurnReactions: true,
+              ...(streamSession
+                ? {
+                    onPartialText: (partial: string, mentions: readonly string[]) =>
+                      streamSession?.pushPartial(partial, mentions),
+                  }
+                : {}),
             })
             rawReply = agentRes.text
           } else {
@@ -813,51 +1198,60 @@ export function createAiPlugin(options: AiPluginOptions = {}): Plugin {
           // Check if the LLM routed the request to a public !menu command: [RUN_CMD: <name> <args>]
           const cmdMatch = rawReply.trim().match(/^\[RUN_CMD:\s*([a-z0-9_-]+)(?:\s+([^\]]*))?\]$/i)
           if (cmdMatch?.[1]) {
+            // Routing internal tidak pernah ditampilkan sebagai parsial
+            // (displayablePartialText menahannya); batalkan sesi supaya
+            // tidak ada edit menyusul setelah command di-dispatch.
+            streamSession?.abort()
             const cmdName = cmdMatch[1].toLowerCase()
             const cmdArgs = (cmdMatch[2] ?? '').trim()
             if (isManualOnlyTransactionIntent(`${cmdName} ${cmdArgs}`)) {
+              await commandContext.reply(
+                `🛡️ Demi keamanan saldo Vela kamu, transaksi seperti *${commandContext.prefix}${cmdName}* wajib diketik manual pakai command ya~`,
+              )
               // Observabilitas STT (PR feat/stt-observability): turn
               // [RUN_CMD:] yang di-dispatch tidak pernah appendExchange —
               // balasannya tidak bisa dilacak (diagnosis 2026-12-08).
               // Rekam marker supaya turn-nya terlacak di ai-mem.
-              await memory?.appendExchange(
+              await appendExchangeAfterDelivery(
+                memory,
                 commandContext.message.remoteJid,
                 senderJid,
                 finalPrompt,
                 `${rawReply.trim()} (blocked: manual-only)`,
+                commandContext.logger,
               )
-              await commandContext.reply(
-                `🛡️ Demi keamanan saldo Vela kamu, transaksi seperti *${commandContext.prefix}${cmdName}* wajib diketik manual pakai command ya~`,
-              )
+              reactToMessageFireAndForget(commandContext.whatsapp, commandContext.message, '✅')
               return
             }
             const targetCmd = context.commands.get(cmdName)
             if (targetCmd && isAllowedPublicMenuCommand(targetCmd) && targetCmd.name !== 'ai') {
-              await memory?.appendExchange(commandContext.message.remoteJid, senderJid, finalPrompt, rawReply.trim())
               const syntheticText = `${commandContext.prefix}${targetCmd.name}${cmdArgs ? ` ${cmdArgs}` : ''}`
               await context.commands.dispatch({ ...commandContext.message, text: syntheticText })
+              await appendExchangeAfterDelivery(
+                memory,
+                commandContext.message.remoteJid,
+                senderJid,
+                finalPrompt,
+                rawReply.trim(),
+                commandContext.logger,
+              )
+              reactToMessageFireAndForget(commandContext.whatsapp, commandContext.message, '✅')
               return
             }
           }
 
           const formattedReply = formatToWhatsApp(sanitizeReply(rawReply, commandContext.logger))
-          const typingDelayMs =
-            options.humanTypingDelayMs !== undefined
-              ? options.humanTypingDelayMs
-              : process.env.NODE_ENV === 'test'
-                ? 0
-                : Math.min(1200, Math.max(300, Math.round(formattedReply.length * 8)))
-
-          if (typingDelayMs > 0) {
+          // Fase 1 audit latensi: delay typing buatan 300–1.200 ms
+          // dihapus. Opsi eksplisit humanTypingDelayMs tetap dihormati
+          // (tes/kebutuhan khusus), default tanpa delay.
+          const typingDelayMs = options.humanTypingDelayMs ?? 0
+          if (typingDelayMs > 0 && !streamSession?.hasSentPartial) {
             await new Promise((resolve) => setTimeout(resolve, typingDelayMs))
           }
-
-          await memory?.appendExchange(commandContext.message.remoteJid, senderJid, finalPrompt, formattedReply)
 
           // !vn memaksa voice note tanpa peduli isi prompt (bahkan bila
           // prompt minta teks — paksa menang, sesuai spek !vn). !ai
           // tetap memakai deteksi isVoiceResponseRequested.
-          const wantsVoice = opts.forceVoiceNote === true || isVoiceResponseRequested(rawPrompt)
           // P1.4 (a) VN ATAU teks — bila VN berhasil terkirim, teks tidak dikirim lagi.
           let voiceReplySent = false
           if (wantsVoice && commandContext.whatsapp.sendMedia) {
@@ -875,10 +1269,28 @@ export function createAiPlugin(options: AiPluginOptions = {}): Plugin {
             })
           }
 
-          if (!voiceReplySent) await commandContext.reply(formattedReply)
+          if (!voiceReplySent) {
+            if (streamSession) {
+              await streamSession.finish(formattedReply)
+            } else {
+              await commandContext.reply(formattedReply)
+            }
+          }
+          // History dicatat setelah balasan terkirim, bukan sebelumnya.
+          await appendExchangeAfterDelivery(
+            memory,
+            commandContext.message.remoteJid,
+            senderJid,
+            finalPrompt,
+            formattedReply,
+            commandContext.logger,
+          )
+          reactToMessageFireAndForget(commandContext.whatsapp, commandContext.message, '✅')
         } catch (error) {
+          streamSession?.abort()
           commandContext.logger.warn({ errorName: error instanceof Error ? error.name : 'UnknownError' }, 'AI command failed safely')
           await commandContext.reply(safeFailureMessage(error))
+          reactToMessageFireAndForget(commandContext.whatsapp, commandContext.message, '❌')
         }
       }
 
@@ -1042,7 +1454,7 @@ export function createAiPlugin(options: AiPluginOptions = {}): Plugin {
         }
 
         if (isAudio && whatsapp.downloadMedia) {
-          await sendPresence('composing')
+          void sendPresence('composing')
           // P0 STT guardrails (audit 2026-12-08): semua pagar dicek SEBELUM
           // download/transkrip, supaya CPU tidak terbakar untuk VN yang
           // ujung-ujungnya ditolak.
@@ -1158,12 +1570,16 @@ export function createAiPlugin(options: AiPluginOptions = {}): Plugin {
           }
         }
 
-        // Wrap LLM, Vision, and Conversational synthesis in active composing presence + heartbeat
-        await sendPresence('composing')
+        // Wrap LLM, Vision, and Conversational synthesis in active composing presence + heartbeat.
+        // Fase 1 audit latensi: composing seketika, fire-and-forget —
+        // tidak di-await sebelum kerja AI dimulai.
+        void sendPresence('composing')
         const presenceHeartbeat = setInterval(() => {
           void sendPresence('composing')
         }, 8_000)
 
+        let streamSession: StreamingReplySession | undefined
+        let ackSent = false
         try {
           // Stage 3: Multimodal Image Vision on mention (when not a sticker/hd/nobg command)
           const imageSource = extractImageSourceFromMessage(message)
@@ -1186,8 +1602,15 @@ export function createAiPlugin(options: AiPluginOptions = {}): Plugin {
               const visionPrompt = instruction || (message.quotedText ? `Perhatikan gambar ini berdasarkan konteks: "${message.quotedText}"` : undefined)
               const result = await describeImageWithAi(dataUrl, visionPrompt, { onUsage: recordVisionUsage })
               const formattedResult = formatToWhatsApp(sanitizeReply(result, context.logger))
-              await memory?.appendExchange(message.remoteJid, senderJid, visionPrompt ?? '[Gambar]', formattedResult)
               await whatsapp.sendText(message.remoteJid, formattedResult)
+              await appendExchangeAfterDelivery(
+                memory,
+                message.remoteJid,
+                senderJid,
+                visionPrompt ?? '[Gambar]',
+                formattedResult,
+                context.logger,
+              )
             } catch (error) {
               context.logger.warn({ errorName: error instanceof Error ? error.name : 'UnknownError' }, 'mention vision failed')
               await whatsapp.sendText(message.remoteJid, 'Gambarnya kurang jelas atau gagal diproses nih, coba kirim ulang ya~ 🔍📷')
@@ -1202,8 +1625,24 @@ export function createAiPlugin(options: AiPluginOptions = {}): Plugin {
               ? `Rujukan pesan yang dibalas:\n"${message.quotedText.trim()}"\n\nPesan pengguna:\n${boundedInstruction}`
               : boundedInstruction
 
+          // Fase 1 audit latensi: ack ⏳ seketika di awal turn AI
+          // (sebelum gate/semaphore agent); ✅ setelah balasan
+          // terkirim di bawah, agent ditekan reaksinya.
+          reactToMessageFireAndForget(whatsapp, message, '⏳')
+          ackSent = true
           const history = (await memory?.getHistory(message.remoteJid, senderJid)) ?? []
           const agentSvc = getAgentService()
+          const wantsVoice = isVoiceResponseRequested(boundedInstruction, isAudio)
+          if (agentSvc && !wantsVoice) {
+            streamSession = createStreamingReplySession(whatsapp, message.remoteJid, {
+              enabled: options.streamingEditEnabled,
+              throttleMs: options.streamingThrottleMs,
+              maxEdits: options.streamingMaxEdits,
+              useMentions: true,
+              sanitize: (partial) => formatToWhatsApp(sanitizeReply(partial, context.logger)),
+              logger: context.logger,
+            })
+          }
           let rawReply: string
           let agentMentions: readonly string[] = []
           if (agentSvc) {
@@ -1218,6 +1657,13 @@ export function createAiPlugin(options: AiPluginOptions = {}): Plugin {
               commands: context.commands,
               whatsapp,
               botOwnerJid: context.config.botOwnerJid,
+              suppressTurnReactions: true,
+              ...(streamSession
+                ? {
+                    onPartialText: (partial: string, mentions: readonly string[]) =>
+                      streamSession?.pushPartial(partial, mentions),
+                  }
+                : {}),
             })
             rawReply = agentRes.text
             agentMentions = agentRes.mentions ?? []
@@ -1249,49 +1695,54 @@ export function createAiPlugin(options: AiPluginOptions = {}): Plugin {
           // Check if the LLM routed the request to a public !menu command: [RUN_CMD: <name> <args>]
           const cmdMatch = rawReply.trim().match(/^\[RUN_CMD:\s*([a-z0-9_-]+)(?:\s+([^\]]*))?\]$/i)
           if (cmdMatch?.[1]) {
+            streamSession?.abort()
             const cmdName = cmdMatch[1].toLowerCase()
             const cmdArgs = (cmdMatch[2] ?? '').trim()
             if (isManualOnlyTransactionIntent(`${cmdName} ${cmdArgs}`)) {
-              // Observabilitas STT (PR feat/stt-observability): turn
-              // [RUN_CMD:] yang di-dispatch tidak pernah appendExchange —
-              // balasannya tidak bisa dilacak (diagnosis 2026-12-08).
-              // Rekam marker supaya turn-nya terlacak di ai-mem.
-              await memory?.appendExchange(
-                message.remoteJid,
-                senderJid,
-                boundedInstruction,
-                `${rawReply.trim()} (blocked: manual-only)`,
-              )
               await whatsapp.sendText(
                 message.remoteJid,
                 `🛡️ Demi keamanan saldo Vela kamu, transaksi seperti *${prefix}${cmdName}* wajib diketik manual pakai command ya~`,
               )
+              // Observabilitas STT (PR feat/stt-observability): turn
+              // [RUN_CMD:] yang di-dispatch tidak pernah appendExchange —
+              // balasannya tidak bisa dilacak (diagnosis 2026-12-08).
+              // Rekam marker supaya turn-nya terlacak di ai-mem.
+              await appendExchangeAfterDelivery(
+                memory,
+                message.remoteJid,
+                senderJid,
+                boundedInstruction,
+                `${rawReply.trim()} (blocked: manual-only)`,
+                context.logger,
+              )
+              reactToMessageFireAndForget(whatsapp, message, '✅')
               return
             }
             const targetCmd = context.commands.get(cmdName)
             if (targetCmd && isAllowedPublicMenuCommand(targetCmd)) {
-              await memory?.appendExchange(message.remoteJid, senderJid, boundedInstruction, rawReply.trim())
               const syntheticText = `${prefix}${targetCmd.name}${cmdArgs ? ` ${cmdArgs}` : ''}`
               await context.commands.dispatch({ ...message, text: syntheticText })
+              await appendExchangeAfterDelivery(
+                memory,
+                message.remoteJid,
+                senderJid,
+                boundedInstruction,
+                rawReply.trim(),
+                context.logger,
+              )
+              reactToMessageFireAndForget(whatsapp, message, '✅')
               return
             }
           }
 
           const formattedReply = formatToWhatsApp(sanitizeReply(rawReply, context.logger))
-          const typingDelayMs =
-            options.humanTypingDelayMs !== undefined
-              ? options.humanTypingDelayMs
-              : process.env.NODE_ENV === 'test'
-                ? 0
-                : Math.min(1200, Math.max(300, Math.round(formattedReply.length * 8)))
-
-          if (typingDelayMs > 0) {
+          // Fase 1 audit latensi: delay typing buatan dihapus; opsi
+          // eksplisit humanTypingDelayMs tetap dihormati.
+          const typingDelayMs = options.humanTypingDelayMs ?? 0
+          if (typingDelayMs > 0 && !streamSession?.hasSentPartial) {
             await new Promise((resolve) => setTimeout(resolve, typingDelayMs))
           }
 
-          await memory?.appendExchange(message.remoteJid, senderJid, boundedInstruction, formattedReply)
-
-          const wantsVoice = isVoiceResponseRequested(boundedInstruction, isAudio)
           // P1.4 (a) VN ATAU teks — bila VN berhasil terkirim, teks tidak dikirim lagi.
           let voiceReplySent = false
           if (wantsVoice && whatsapp.sendMedia) {
@@ -1312,19 +1763,35 @@ export function createAiPlugin(options: AiPluginOptions = {}): Plugin {
           }
 
           if (!voiceReplySent) {
-            await whatsapp.sendText(
-              message.remoteJid,
-              formattedReply,
-              agentMentions.length > 0 ? { mentions: [...agentMentions] } : undefined,
-            )
+            if (streamSession) {
+              await streamSession.finish(formattedReply, { mentions: agentMentions })
+            } else {
+              await whatsapp.sendText(
+                message.remoteJid,
+                formattedReply,
+                agentMentions.length > 0 ? { mentions: [...agentMentions] } : undefined,
+              )
+            }
           }
+          // History dicatat setelah balasan terkirim, bukan sebelumnya.
+          await appendExchangeAfterDelivery(
+            memory,
+            message.remoteJid,
+            senderJid,
+            boundedInstruction,
+            formattedReply,
+            context.logger,
+          )
+          reactToMessageFireAndForget(whatsapp, message, '✅')
         } catch (error) {
+          streamSession?.abort()
           const failure = describeAiError(error)
           context.logger.warn(
             { errorName: failure.name, ...(failure.status !== undefined ? { status: failure.status } : {}), messageSnippet: failure.messageSnippet },
             'AI mention handler failed safely',
           )
           await whatsapp.sendText(message.remoteJid, safeFailureMessage(error)).catch(() => {})
+          if (ackSent) reactToMessageFireAndForget(whatsapp, message, '❌')
         } finally {
           clearInterval(presenceHeartbeat)
           await sendPresence('paused')

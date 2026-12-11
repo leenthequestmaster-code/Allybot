@@ -1229,6 +1229,28 @@ export interface AgentRunInput {
   readonly commands: CommandRegistryLike
   readonly whatsapp?: WhatsAppPort
   readonly botOwnerJid?: string
+  /**
+   * Streaming parsial (audit latensi Fase 2): dipanggil dengan teks
+   * terakumulasi langkah model saat ini setiap kali bertambah berarti
+   * (dikoalesensi ~120 ms). Teks sudah dibersihkan dari baris RENCANA
+   * dan token mention buram ditulis ulang; sanitasi final tetap
+   * tanggung jawab pemanggil sebelum ditampilkan. Langkah baru
+   * (setelah tool call) atau attempt baru (retry/fallback) memulai
+   * akumulasi dari awal — teks parsial berikutnya menggantikan yang
+   * sebelumnya, dan teks final AgentRunResult tetap otoritatif.
+   * Callback tidak boleh melempar (ditelan bila melempar) dan tidak
+   * pernah menahan turn. Argumen kedua = JID mention yang token
+   * `@<nomor>`-nya sudah muncul di teks parsial ini, supaya ping
+   * tetap terkirim pada kiriman pertama streaming.
+   */
+  readonly onPartialText?: (partialText: string, mentions: readonly string[]) => void
+  /**
+   * Pemanggil sudah mengirim ack ⏳ sendiri di awal penanganan dan
+   * akan mengirim ✅ setelah balasan benar-benar terkirim (audit
+   * latensi Fase 1) — agent tidak mengirim reaksi ⏳/✅/❌ sama
+   * sekali untuk turn ini. Default false = perilaku lama.
+   */
+  readonly suppressTurnReactions?: boolean
 }
 
 export interface AgentRunResult {
@@ -2079,13 +2101,17 @@ export class AllysseaAgentService implements Service {
     const deadlineController = new AbortController()
     const deadlineTimer = setTimeout(() => deadlineController.abort(), this.turnDeadlineMs)
     this.inFlightTurns += 1
-    this.reactToTrigger(input, '⏳')
+    // Fase 1 audit latensi: pemanggil (plugin ai) bisa mengambil alih
+    // reaksi turn (⏳ seketika di awal penanganan, ✅ setelah balasan
+    // terkirim) — dalam mode itu agent tidak bereaksi sama sekali.
+    const reactionsSuppressed = input.suppressTurnReactions === true
+    if (!reactionsSuppressed) this.reactToTrigger(input, '⏳')
     try {
       const result = await this.runMemberAgentTurn(input, deadlineController.signal)
-      this.reactToTrigger(input, '✅')
+      if (!reactionsSuppressed) this.reactToTrigger(input, '✅')
       return result
     } catch (error) {
-      this.reactToTrigger(input, '❌')
+      if (!reactionsSuppressed) this.reactToTrigger(input, '❌')
       throw error
     } finally {
       clearTimeout(deadlineTimer)
@@ -4240,6 +4266,43 @@ export class AllysseaAgentService implements Service {
     ) => {
       const activeProvider = useFallbackProvider ? fallbackProvider : provider
       const scratchpad = new TurnScratchpad()
+      // Streaming parsial (audit latensi Fase 2): akumulasi teks langkah
+      // model saat ini dari onChunk streamText, diteruskan ke pemanggil
+      // (plugin ai) untuk ditampilkan bertahap via edit pesan. Hanya
+      // chunk text-delta yang diambil — argumen tool-call, reasoning,
+      // dan hasil tool TIDAK PERNAH diteruskan. Langkah baru memulai
+      // akumulasi dari awal (teks sebelum tool call adalah pembuka,
+      // jawaban final berasal dari langkah terakhir). Attempt baru
+      // (retry 429/fallback/anti-menyerah) juga mulai dari awal karena
+      // state ini per-panggilan runWithModel. Tanpa onPartialText,
+      // perilaku persis seperti sebelumnya (tanpa onChunk).
+      const onPartialText = input.onPartialText
+      let partialStepText = ''
+      let partialLastEmitAt = 0
+      let partialLastEmitted = ''
+      const emitPartialText = (): void => {
+        if (!onPartialText) return
+        let cleaned = stripTurnScratchpad(partialStepText)
+        if (resolvedMentions.size > 0) {
+          cleaned = rewriteMentionOpaqueTokens(cleaned, [...resolvedMentions.values()])
+          cleaned = rewriteMentionNameTokens(cleaned, [...resolvedMentions.values()])
+        }
+        cleaned = cleaned.trimStart()
+        if (!cleaned.trim() || cleaned === partialLastEmitted) return
+        partialLastEmitted = cleaned
+        partialLastEmitAt = Date.now()
+        const partialMentions = [...pendingMentions]
+          .filter((jid) => {
+            const bare = jid.split('@')[0]?.split(':')[0] ?? ''
+            return bare && cleaned.includes(`@${bare}`)
+          })
+          .slice(0, 5)
+        try {
+          onPartialText(cleaned, partialMentions)
+        } catch {
+          // Callback parsial tidak pernah menggagalkan turn.
+        }
+      }
       try {
         const result = streamText({
           model: activeProvider(targetModelId),
@@ -4253,6 +4316,22 @@ export class AllysseaAgentService implements Service {
           ...(routerEnabled ? { activeTools: [...activeToolNames] } : {}),
           ...(forceMentionTool ? { toolChoice: { type: 'tool', toolName: 'who_mentioned' } } : {}),
           stopWhen: stepCountIs(MAX_AGENT_STEPS),
+          // Streaming parsial: lihat catatan di atas runWithModel.
+          // Dikoalesensi maks ~8x/detik; throttle tampilan (edit pesan)
+          // diatur pemanggil, bukan di sini.
+          ...(onPartialText
+            ? {
+                onChunk: ({ chunk }: { chunk: { type: string; text?: string } }) => {
+                  if (chunk.type === 'start-step') {
+                    partialStepText = ''
+                    return
+                  }
+                  if (chunk.type !== 'text-delta' || typeof chunk.text !== 'string') return
+                  partialStepText += chunk.text
+                  if (Date.now() - partialLastEmitAt >= 120) emitPartialText()
+                },
+              }
+            : {}),
           // A-H4: sinyal attempt (60 dtk) digabung dengan deadline turn
           // (90 dtk provisional) — mana yang lebih dulu tercapai, itulah
           // yang meng-abort attempt.
