@@ -146,33 +146,29 @@ describe('VisualCardService Suite (Satori + Resvg)', () => {
     await assert.rejects(async () => VisualCardService.renderBrat('   '), /tidak boleh kosong/)
   })
 
-  it('renders Welcome and Leave Avatar Card v2 (1024x611 PNG) with fallback and custom avatar', async () => {
-    // 1. Welcome card with fallback avatar
-    const welcomePng = await VisualCardService.renderWelcomeCard({
-      type: 'welcome',
-      userName: '@alice',
-      groupName: 'Allyssea Roleplay',
-    })
-    assert.ok(Buffer.isBuffer(welcomePng))
-    const welcomeMeta = await sharp(welcomePng).metadata()
-    assert.equal(welcomeMeta.width, 1024)
-    assert.equal(welcomeMeta.height, 611)
+  it('renders Welcome and Leave banner (1920x1080 JPEG) with empty circle and custom avatar', async () => {
+    // 1. Welcome banner without photo: template as-is, empty circle
+    const welcomeJpg = await VisualCardService.renderWelcomeCard({ type: 'welcome' })
+    assert.ok(Buffer.isBuffer(welcomeJpg))
+    const welcomeMeta = await sharp(welcomeJpg).metadata()
+    assert.equal(welcomeMeta.width, 1920)
+    assert.equal(welcomeMeta.height, 1080)
+    assert.equal(welcomeMeta.format, 'jpeg')
 
-    // 2. Leave card with custom avatar buffer
+    // 2. Leave banner with custom avatar buffer
     const mockAvatar = await sharp({
       create: { width: 100, height: 100, channels: 4, background: { r: 255, g: 0, b: 0, alpha: 1 } },
     }).png().toBuffer()
 
-    const leavePng = await VisualCardService.renderWelcomeCard({
+    const leaveJpg = await VisualCardService.renderWelcomeCard({
       type: 'leave',
-      userName: '@bob',
-      groupName: 'Allyssea Roleplay',
       avatarBuffer: mockAvatar,
     })
-    assert.ok(Buffer.isBuffer(leavePng))
-    const leaveMeta = await sharp(leavePng).metadata()
-    assert.equal(leaveMeta.width, 1024)
-    assert.equal(leaveMeta.height, 611)
+    assert.ok(Buffer.isBuffer(leaveJpg))
+    const leaveMeta = await sharp(leaveJpg).metadata()
+    assert.equal(leaveMeta.width, 1920)
+    assert.equal(leaveMeta.height, 1080)
+    assert.equal(leaveMeta.format, 'jpeg')
   })
 
   it('renders native TypeScript Smeme static WebP sticker and builds in-memory .wastickers ZIP archive', async () => {
