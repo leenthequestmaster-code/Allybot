@@ -9,9 +9,11 @@ import {
   WEREWOLF_AWARD_DEFINITIONS,
   computeWerewolfAwards,
   createInitialWerewolfTelemetry,
+  formatWerewolfRoleLabel,
   type WerewolfAwardPlayerInput,
   type WerewolfAwardResult,
 } from '../src/services/arcade/werewolf-awards.js';
+import { WEREWOLF_ROLE_LABELS } from '../src/services/arcade/werewolf.js';
 import {
   WEREWOLF_AWARD_CARD_HEIGHT,
   WEREWOLF_AWARD_CARD_WIDTH,
@@ -184,7 +186,7 @@ test('Plot Twist triggers for executioner-turned-jester win and excludes Master 
   assert.equal(awards[2]!.tier, 'bronze');
 });
 
-test('Master of Chaos includes "Speedrun Hari 1!" when Jester wins on Day 1', () => {
+test('Master of Chaos includes "tuntas kilat Hari 1!" when Badut wins on Day 1', () => {
   const players = [
     makePlayer(1, 'Joko', 'jester', { isEliminated: true }),
     makePlayer(2, 'Wati', 'werewolf'),
@@ -205,7 +207,7 @@ test('Master of Chaos includes "Speedrun Hari 1!" when Jester wins on Day 1', ()
 
   assert.equal(awards.length, 1);
   assert.equal(awards[0]!.awardId, 'master-of-chaos');
-  assert.match(awards[0]!.statLine, /Speedrun Hari 1!/);
+  assert.match(awards[0]!.statLine, /tuntas kilat Hari 1!/);
 });
 
 test('Covers remaining awards: lone-wolf, clean-paws, deadeye, puppet-master, midnight-butcher, master-detective, last-stand, unbreakable', () => {
@@ -321,7 +323,7 @@ test('Renderer produces valid 1024x576 PNG (>10KB) with shipped artwork for all 
       statLine: '2/2 tembakan tepat sasaran tanpa meleset',
       recipientJid: '62800000001@s.whatsapp.net',
       recipientName: 'Andi Pratama',
-      roleLabel: '🤠 Sheriff',
+      roleLabel: '🔫 Sherif',
       artworkAsset: 'werewolf/awards/double-tap.jpg',
     },
     {
@@ -332,7 +334,7 @@ test('Renderer produces valid 1024x576 PNG (>10KB) with shipped artwork for all 
       statLine: '2x menggagalkan pembunuhan malam',
       recipientJid: '62800000002@s.whatsapp.net',
       recipientName: 'Budi Santoso',
-      roleLabel: '🛡️ Guardian',
+      roleLabel: '🛡️ Penjaga',
       artworkAsset: 'werewolf/awards/miracle-shield.jpg',
     },
     {
@@ -343,7 +345,7 @@ test('Renderer produces valid 1024x576 PNG (>10KB) with shipped artwork for all 
       statLine: 'Salah tembak warga sendiri di malam hari',
       recipientJid: '62800000003@s.whatsapp.net',
       recipientName: 'Citra',
-      roleLabel: '🤠 Sheriff',
+      roleLabel: '🔫 Sherif',
       artworkAsset: 'werewolf/awards/friendly-fire.jpg',
     },
     {
@@ -354,7 +356,7 @@ test('Renderer produces valid 1024x576 PNG (>10KB) with shipped artwork for all 
       statLine: 'Korban pertama pada Malam 1',
       recipientJid: '62800000004@s.whatsapp.net',
       recipientName: 'Dina Kusuma Dengan Nama Sangat Panjang Sekali',
-      roleLabel: '🏡 Villager',
+      roleLabel: '🏡 Warga Desa',
       artworkAsset: 'werewolf/awards/first-blood.jpg',
     },
   ];
@@ -387,10 +389,10 @@ test('Resolver returns null for unknown award ids and renderer falls back to bla
         title: 'Double Tap',
         tier: 'mythic',
         description: 'Dua mangsa tumbang dalam satu malam.',
-        statLine: 'Double-kill dalam 1 malam',
+        statLine: 'Bunuh ganda dalam 1 malam',
         recipientJid: '62800000001@s.whatsapp.net',
         recipientName: 'Andi',
-        roleLabel: '🩸 Alpha Wolf',
+        roleLabel: '👑 Serigala Alfa',
         artworkAsset: 'werewolf/awards/double-tap.jpg',
       },
       { artworkBaseDirs: [tmpDir] },
@@ -433,11 +435,11 @@ test('Renderer loads custom artwork and custom avatar buffer when present', asyn
         awardId: 'apex-predator',
         title: 'Apex Predator',
         tier: 'mythic',
-        description: 'Menyelesaikan ritual Bloodlust dengan dua mangsa tumbang dalam satu malam.',
-        statLine: 'Double-kill Bloodlust sukses dalam 1 malam',
+        description: 'Menyelesaikan Amuk Darah (bunuh ganda) dengan dua mangsa tumbang dalam satu malam.',
+        statLine: 'Bunuh ganda Amuk Darah sukses dalam 1 malam',
         recipientJid: '62800000010@s.whatsapp.net',
-        recipientName: 'Alpha Wolf',
-        roleLabel: '🩸 Alpha Wolf',
+        recipientName: 'Serigala Alfa',
+        roleLabel: '👑 Serigala Alfa',
         artworkAsset: 'werewolf/awards/apex-predator.jpg',
       },
       {
@@ -450,4 +452,14 @@ test('Renderer loads custom artwork and custom avatar buffer when present', asyn
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
+});
+
+test('W-L17 PR-4: label peran penghargaan satu sumber dengan engine (emoji + bahasa sama)', () => {
+  for (const [role, label] of Object.entries(WEREWOLF_ROLE_LABELS)) {
+    assert.equal(formatWerewolfRoleLabel(role), label, `label ${role}`);
+  }
+  assert.equal(formatWerewolfRoleLabel('sheriff'), '🔫 Sherif');
+  assert.equal(formatWerewolfRoleLabel('alpha_wolf'), '👑 Serigala Alfa');
+  assert.equal(formatWerewolfRoleLabel(undefined), '❓ Tidak Dikenal');
+  assert.equal(formatWerewolfRoleLabel('peran-aneh'), '❓ Tidak Dikenal');
 });

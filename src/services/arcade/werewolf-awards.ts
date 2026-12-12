@@ -3,6 +3,8 @@
 // Pure TypeScript ESM (zero runtime dependencies, 100% deterministic)
 // ============================================================================
 
+import { WEREWOLF_ROLE_LABELS, type WerewolfRole } from './werewolf.js';
+
 export interface WerewolfMatchTelemetry {
   totalVotesReceivedByJid: Record<string, number>;
   correctEnemyVotesByJid: Record<string, number>;
@@ -131,7 +133,7 @@ export const WEREWOLF_AWARD_DEFINITIONS: Record<WerewolfAwardId, WerewolfAwardDe
     awardId: 'apex-predator',
     title: 'Apex Predator',
     tier: 'mythic',
-    description: 'Menyelesaikan ritual Bloodlust dengan dua mangsa tumbang dalam satu malam.',
+    description: 'Menyelesaikan Amuk Darah (bunuh ganda) dengan dua mangsa tumbang dalam satu malam.',
     artworkAsset: 'werewolf/awards/apex-predator.jpg',
     priority: 1,
   },
@@ -147,7 +149,7 @@ export const WEREWOLF_AWARD_DEFINITIONS: Record<WerewolfAwardId, WerewolfAwardDe
     awardId: 'plot-twist',
     title: 'Plot Twist',
     tier: 'mythic',
-    description: 'Target gugur sebelum sidang, bangkit sebagai Jester dan membalikkan seluruh desa.',
+    description: 'Target gugur sebelum sidang, bangkit sebagai Badut dan membalikkan seluruh desa.',
     artworkAsset: 'werewolf/awards/plot-twist.jpg',
     priority: 3,
   },
@@ -235,7 +237,7 @@ export const WEREWOLF_AWARD_DEFINITIONS: Record<WerewolfAwardId, WerewolfAwardDe
     awardId: 'iron-gavel',
     title: 'Iron Gavel',
     tier: 'silver',
-    description: 'Menggetok palu penentu dengan suara ganda Mayor yang mengubah nasib sidang.',
+    description: 'Menggetok palu penentu dengan suara ganda Wali Kota yang mengubah nasib sidang.',
     artworkAsset: 'werewolf/awards/iron-gavel.jpg',
     priority: 14,
   },
@@ -285,34 +287,6 @@ export const ALL_WEREWOLF_AWARD_IDS: readonly WerewolfAwardId[] = Object.keys(
   WEREWOLF_AWARD_DEFINITIONS,
 ) as WerewolfAwardId[];
 
-const ROLE_LABELS: Record<string, string> = {
-  villager: '🏡 Villager',
-  seer: '🔮 Seer',
-  guardian: '🛡️ Guardian',
-  sheriff: '🤠 Sheriff',
-  mayor: '🎩 Mayor',
-  tracker: '🧭 Tracker',
-  werewolf: '🐺 Werewolf',
-  alpha_wolf: '🩸 Alpha Wolf',
-  infected: '🦠 Infected',
-  mad_wolf: '🌕 Serigala Gila',
-  jester: '🃏 Jester',
-  executioner: '🪓 Executioner',
-  serial_killer: '🔪 Serial Killer',
-  hunter: '🏹 Pemburu',
-  apprentice_seer: '🔮 Murid Seer',
-  jailer: '🔒 Sipir',
-  judge: '⚖️ Hakim',
-  survivor: '🌿 Penyintas',
-  knight: '⚔️ Ksatria',
-  servant: '🧹 Pelayan',
-  trapper: '🪤 Penjebak',
-  bait: '🪱 Umpan',
-  fisherman: '🎣 Nelayan',
-  gambler: '🎲 Penjudi',
-  lone_wolf: '🌑 Serigala Tunggal',
-};
-
 const VILLAGER_BASE_ROLES = new Set<string>([
   'villager',
   'seer',
@@ -354,8 +328,10 @@ export function createInitialWerewolfTelemetry(initialWolfCount = 0): WerewolfMa
 }
 
 export function formatWerewolfRoleLabel(role?: string): string {
-  if (!role) return '❓ Unknown';
-  return ROLE_LABELS[role] ?? role;
+  // Satu sumber label dengan engine (W-L17): emoji + bahasa selalu sama
+  // antara DM kartu peran dan teks penghargaan.
+  if (!role || !(role in WEREWOLF_ROLE_LABELS)) return '❓ Tidak Dikenal';
+  return WEREWOLF_ROLE_LABELS[role as WerewolfRole];
 }
 
 function isWerewolfFaction(
@@ -508,7 +484,7 @@ export function computeWerewolfAwards(
         buildCandidate(
           'apex-predator',
           player,
-          'Double-kill Bloodlust sukses dalam 1 malam',
+          'Bunuh ganda Amuk Darah sukses dalam 1 malam',
           20,
         ),
       );
@@ -663,7 +639,7 @@ export function computeWerewolfAwards(
     ) {
       const isDay1Speedrun = telemetry.jesterWinDay === 1;
       const statLine = isDay1Speedrun
-        ? 'Tergantung di Hari 1 — Speedrun Hari 1!'
+        ? 'Tergantung di Hari 1 — tuntas kilat Hari 1!'
         : telemetry.jesterWinDay
           ? `Berhasil memancing eksekusi desa di Hari ${telemetry.jesterWinDay}`
           : 'Berhasil memancing desa untuk mengeksekusinya';
@@ -699,7 +675,7 @@ export function computeWerewolfAwards(
         buildCandidate(
           'plot-twist',
           player,
-          'Target gugur di malam hari, bangkit jadi Jester & menang!',
+          'Target gugur di malam hari, bangkit jadi Badut & menang!',
           26,
         ),
       );

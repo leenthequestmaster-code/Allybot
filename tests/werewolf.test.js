@@ -270,7 +270,7 @@ test('2. True Sleeper infected: Villager card pre-N3, scans clean, Sheriff misfi
   assert.ok(infectedFromStart);
   const infectedDm = distRes.directMessages.find((d) => d.recipientJid === infectedFromStart.jid);
   assert.ok(infectedDm);
-  assert.match(infectedDm.text, /VILLAGER/i);
+  assert.match(infectedDm.text, /WARGA DESA/i);
   assert.doesNotMatch(infectedDm.text, /INFECTED/i);
   assert.equal(infectedDm.imageAsset, WEREWOLF_BANNERS.roles.villager);
 
@@ -423,7 +423,7 @@ test('2. True Sleeper infected: Villager card pre-N3, scans clean, Sheriff misfi
     (d) => d.recipientJid === seer.jid && /Hasil Terawangan/i.test(d.text),
   );
   assert.ok(seerDmN3);
-  assert.match(seerDmN3.text, /WEREWOLF/i);
+  assert.match(seerDmN3.text, /SERIGALA/i);
   assert.equal(n3End.state.telemetry.seerEnemyHitsByJid[seer.jid], 1);
   assert.equal(n3End.state.players.find((p) => p.jid === infected.jid).isEliminated, true);
   assert.equal(n3End.state.players.find((p) => p.jid === sheriff.jid).isEliminated, false);
@@ -524,7 +524,7 @@ test('3. Alpha Wolf Bloodlust: N1 lock, distinct target validation, Guardian blo
     payload: { targetNumber: seer.seat, secondTargetNumber: jester.seat, bloodlust: true },
   });
   assert.equal(cd3.success, false);
-  assert.match(cd3.error, /cooldown/i);
+  assert.match(cd3.error, /Amuk Darah masih harus menunggu/i);
 
   // Night 4: Still blocked by cooldown
   n3 = engine.processAction(n3, { type: 'RESOLVE_NIGHT', playerJid: n3.hostJid }).state;
@@ -727,7 +727,7 @@ test('5. Mayor: reveal gives permanent 2x vote, records mayorDecisiveVoteJids, b
     payload: { targetNumber: mayor.seat },
   });
   assert.equal(guardMayor.success, false);
-  assert.match(guardMayor.error, /Mayor/i);
+  assert.match(guardMayor.error, /Wali Kota/i);
 });
 
 // ============================================================================
@@ -788,7 +788,7 @@ test('6. Executioner wins on target lynch; transforms to Jester on target night 
   assert.equal(dawnB.state.telemetry.firstNightVictimJid, villager.jid);
   const transformDm = dawnB.directMessages.find((d) => d.recipientJid === exec.jid);
   assert.ok(transformDm);
-  assert.match(transformDm.text, /JESTER/i);
+  assert.match(transformDm.text, /BADUT/i);
 
   let voteB = engine.processAction(dawnB.state, { type: 'OPEN_VOTE', playerJid: dawnB.state.hostJid }).state;
   voteB = engine.processAction(voteB, {
@@ -1012,7 +1012,7 @@ test('8. Anonymous DM voting, locked ballot, READY_TO_VOTE min discussion gate, 
 
   const tieRes = engine.processAction(state, { type: 'RESOLVE_VOTES', playerJid: state.hostJid });
   assert.equal(tieRes.state.status, 'vote_resolution');
-  assert.match(tieRes.broadcastMessage, /NO LYNCH/i);
+  assert.match(tieRes.broadcastMessage, /TIDAK ADA EKSEKUSI/i);
   // Strict anonymity: voter names p1/p3/p5 must NOT appear in tally!
   assert.doesNotMatch(tieRes.broadcastMessage, new RegExp(p1.name));
   assert.doesNotMatch(tieRes.broadcastMessage, new RegExp(p3.name));
@@ -1179,14 +1179,14 @@ test('10. Non-host OPEN_VOTE is rejected (directed to siap vote) & pre-N3 infect
   const dawnRes = engine.processAction(state, { type: 'RESOLVE_NIGHT', playerJid: state.hostJid });
   assert.equal(dawnRes.state.status, 'day_investigation');
   assert.equal(dawnRes.state.players.find((p) => p.jid === infected.jid).isEliminated, true);
-  assert.match(dawnRes.broadcastMessage, /Villager/i);
-  assert.doesNotMatch(dawnRes.broadcastMessage, /Infected/i);
+  assert.match(dawnRes.broadcastMessage, /Warga Desa/i);
+  assert.doesNotMatch(dawnRes.broadcastMessage, /Terinfeksi/i);
 
   // STATUS dead roster must also conceal untransformed Infected as Villager
   const statusRes = engine.processAction(dawnRes.state, { type: 'STATUS', playerJid: seer.jid });
   assert.equal(statusRes.success, true);
-  assert.match(statusRes.broadcastMessage, /Villager/i);
-  assert.doesNotMatch(statusRes.broadcastMessage, /Infected/i);
+  assert.match(statusRes.broadcastMessage, /Warga Desa/i);
+  assert.doesNotMatch(statusRes.broadcastMessage, /Terinfeksi/i);
 
   // Non-host OPEN_VOTE is rejected and directed to `siap vote`
   const nonHostOpen = engine.processAction(dawnRes.state, {
@@ -1215,7 +1215,7 @@ test('10. Non-host OPEN_VOTE is rejected (directed to siap vote) & pre-N3 infect
     type: 'FINISH_CEREMONY',
     playerJid: modEnd.state.hostJid,
   });
-  assert.match(fin.broadcastMessage, /Infected \(True Sleeper/i);
+  assert.match(fin.broadcastMessage, /Terinfeksi \(Tidur Lelap/i);
 });
 
 // ============================================================================
@@ -1680,7 +1680,7 @@ test('14. Hunter post-death shot: night kill queues hunter_shot, shot kills wolf
 
 test('15. Apprentice Seer inherits Seer checks the night after Seer dies; cannot act while Seer lives', () => {
   const engine = new WerewolfEngine();
-  assert.match(WEREWOLF_ROLE_LABELS.apprentice_seer, /Murid Seer/);
+  assert.match(WEREWOLF_ROLE_LABELS.apprentice_seer, /Murid Penerawang/);
   const { state: base } = startToNight1(engine, 8, { seed: 611 });
   let state = assignExplicitRoles(base, {
     1: 'werewolf', 2: 'seer', 3: 'apprentice_seer', 4: 'guardian',
@@ -1715,7 +1715,7 @@ test('15. Apprentice Seer inherits Seer checks the night after Seer dies; cannot
     (d) => d.recipientJid === apprentice.jid && /Hasil Terawangan/i.test(d.text),
   );
   assert.ok(dm);
-  assert.match(dm.text, /WEREWOLF/i);
+  assert.match(dm.text, /SERIGALA/i);
   assert.equal(check.state.telemetry.seerEnemyHitsByJid[apprentice.jid], 1);
   assert.equal(check.state.telemetry.seerEnemyHitsByJid[seer.jid], 1); // Seer's own N1 check before dying
 });
@@ -1753,7 +1753,7 @@ test('16. Jailer blocks pack kill on jailed target, 1-night cooldown, 2x-same-ta
     payload: { targetNumber: seer.seat },
   });
   assert.equal(cd.success, false);
-  assert.match(cd.error, /cooldown/i);
+  assert.match(cd.error, /Sipir masih harus menunggu/i);
   state = resolveNight(engine, state).state;
 
   // Night 3: jail Seer again (2nd consecutive) — allowed
@@ -2443,7 +2443,7 @@ test('25. Lone Wolf reads as wolf to Seer, kills pack wolves, is excluded from p
       (d) => d.recipientJid === seer.jid && /Hasil Terawangan/i.test(d.text),
     );
     assert.ok(dm);
-    assert.match(dm.text, /WEREWOLF/i);
+    assert.match(dm.text, /SERIGALA/i);
     assert.equal(res.state.telemetry.seerEnemyHitsByJid[seer.jid], 1);
   }
 
@@ -2587,7 +2587,7 @@ test('27. All 25 roles have banner entries and role-specific distribution DMs; m
   // deterministically until the role is allocated at N=12.
   const NEW_ROLES = [
     ['hunter', 'Pemburu'],
-    ['apprentice_seer', 'Murid Seer'],
+    ['apprentice_seer', 'Murid Penerawang'],
     ['jailer', 'Sipir'],
     ['judge', 'Hakim'],
     ['survivor', 'Penyintas'],
@@ -3064,7 +3064,113 @@ test('35. PR-1 W-L14: Suara untuk target yang dieliminasi moderasi di tengah vot
   });
   assert.equal(res.success, true, res.error);
   assert.equal(res.state.status, 'vote_resolution');
-  assert.match(res.broadcastMessage, /NO LYNCH/i);
+  assert.match(res.broadcastMessage, /TIDAK ADA EKSEKUSI/i);
   assert.equal(res.state.players.find((p) => p.jid === v5.jid).isEliminated, false);
   assert.doesNotMatch(res.broadcastMessage, /mengeksekusi #4/);
+});
+
+// ============================================================================
+// 36. PR-4 W-M7/W-M10/W-M11 + T9: LABEL INDONESIA SATU BAHASA, ALIAS INDONESIA
+//     PERAN LAMA DITERIMA PENJUDI/NELAYAN, ALIAS INGGRIS LAMA TETAP DITERIMA
+// ============================================================================
+
+test('36. PR-4 W-M7/W-M10/W-M11+T9: label Indonesia, alias peran lama Indonesia diterima Penjudi/Nelayan, alias Inggris lama tetap jalan', () => {
+  const engine = new WerewolfEngine();
+
+  // W-M7: label peran lama + Murid Penerawang berbahasa Indonesia.
+  assert.equal(WEREWOLF_ROLE_LABELS.villager, '🏡 Warga Desa');
+  assert.equal(WEREWOLF_ROLE_LABELS.seer, '🔮 Penerawang');
+  assert.equal(WEREWOLF_ROLE_LABELS.guardian, '🛡️ Penjaga');
+  assert.equal(WEREWOLF_ROLE_LABELS.sheriff, '🔫 Sherif');
+  assert.equal(WEREWOLF_ROLE_LABELS.mayor, '🎖️ Wali Kota');
+  assert.equal(WEREWOLF_ROLE_LABELS.tracker, '🔍 Pelacak');
+  assert.equal(WEREWOLF_ROLE_LABELS.werewolf, '🐺 Serigala Biasa');
+  assert.equal(WEREWOLF_ROLE_LABELS.alpha_wolf, '👑 Serigala Alfa');
+  assert.equal(WEREWOLF_ROLE_LABELS.infected, '🧬 Terinfeksi');
+  assert.equal(WEREWOLF_ROLE_LABELS.jester, '🃏 Badut');
+  assert.equal(WEREWOLF_ROLE_LABELS.executioner, '🪓 Algojo');
+  assert.equal(WEREWOLF_ROLE_LABELS.serial_killer, '🔪 Pembunuh Berantai');
+  assert.equal(WEREWOLF_ROLE_LABELS.apprentice_seer, '🔮 Murid Penerawang');
+
+  // W-M10: alias Indonesia peran lama (termasuk multi-kata & tanda hubung).
+  const ID_ALIASES = [
+    ['warga desa', 'villager'], ['penerawang', 'seer'], ['penjaga', 'guardian'],
+    ['sherif', 'sheriff'], ['wali kota', 'mayor'], ['pelacak', 'tracker'],
+    ['serigala biasa', 'werewolf'], ['serigala alfa', 'alpha_wolf'],
+    ['terinfeksi', 'infected'], ['badut', 'jester'], ['algojo', 'executioner'],
+    ['pembunuh berantai', 'serial_killer'], ['murid penerawang', 'apprentice_seer'],
+    ['pembunuh-berantai', 'serial_killer'],
+  ];
+  for (const [alias, role] of ID_ALIASES) {
+    assert.equal(normalizeWerewolfRoleAlias(alias), role, `alias Indonesia ${alias}`);
+    assert.deepEqual(parseWerewolfClaim(alias), { kind: 'role', role }, `klaim ${alias}`);
+  }
+  // Alias Inggris lama TETAP diterima (kebiasaan pemain tidak pecah).
+  const EN_ALIASES = [
+    ['villager', 'villager'], ['seer', 'seer'], ['guardian', 'guardian'],
+    ['sheriff', 'sheriff'], ['mayor', 'mayor'], ['tracker', 'tracker'],
+    ['werewolf', 'werewolf'], ['alpha wolf', 'alpha_wolf'], ['infected', 'infected'],
+    ['jester', 'jester'], ['executioner', 'executioner'],
+    ['serial killer', 'serial_killer'], ['murid seer', 'apprentice_seer'],
+  ];
+  for (const [alias, role] of EN_ALIASES) {
+    assert.equal(normalizeWerewolfRoleAlias(alias), role, `alias Inggris lama ${alias}`);
+  }
+  // Klaim faksi tidak tertukar peran persis.
+  assert.deepEqual(parseWerewolfClaim('serigala'), { kind: 'faction', faction: 'werewolves' });
+  assert.deepEqual(parseWerewolfClaim('warga'), { kind: 'faction', faction: 'villagers' });
+
+  // T9 Penjudi: tebakan nama Indonesia peran lama menang langsung.
+  {
+    const { state: base } = startToNight1(engine, 8, { seed: 3601 });
+    let state = assignExplicitRoles(base, {
+      1: 'werewolf', 2: 'gambler', 3: 'seer', 4: 'guardian',
+      5: 'villager', 6: 'villager', 7: 'villager', 8: 'villager',
+    });
+    const [, gambler, seer] = state.players;
+    const act = nightAct(engine, state, gambler.jid, {
+      targetNumber: seer.seat, guessedRole: 'penerawang',
+    });
+    assert.match(act.directMessages[0].text, /Penerawang/);
+    const res = resolveNight(engine, act.state);
+    assert.equal(res.state.status, 'epilogue_win');
+    assert.equal(res.state.winnerRole, 'gambler');
+  }
+
+  // T9 Nelayan: pertanyaan nama Indonesia peran lama dijawab YA + label Indonesia.
+  {
+    const { state: base } = startToNight1(engine, 8, { seed: 3602 });
+    let state = assignExplicitRoles(base, {
+      1: 'werewolf', 2: 'fisherman', 3: 'seer', 4: 'guardian',
+      5: 'villager', 6: 'villager', 7: 'villager', 8: 'villager',
+    });
+    const [, fisher, , guard] = state.players;
+    state = resolveNight(engine, state).state;
+    assert.equal(state.status, 'day_investigation');
+    const ans = engine.processAction(state, {
+      type: 'FISHERMAN_ASK',
+      playerJid: fisher.jid,
+      isDirectMessage: true,
+      payload: { questionTargetJid: guard.jid, questionClaim: 'penjaga' },
+    });
+    assert.equal(ans.success, true, ans.error);
+    assert.match(ans.directMessages[0].text, /Penjaga/);
+    assert.match(ans.directMessages[0].text, /✅ YA/);
+  }
+
+  // W-M11 hasil terawangan: bahasa Indonesia, tanpa jargon Inggris.
+  {
+    const { state: base } = startToNight1(engine, 8, { seed: 3603 });
+    let state = assignExplicitRoles(base, {
+      1: 'werewolf', 2: 'seer', 3: 'guardian', 4: 'villager',
+      5: 'villager', 6: 'villager', 7: 'villager', 8: 'villager',
+    });
+    const [wolf, seer] = state.players;
+    state = nightAct(engine, state, seer.jid, { targetNumber: wolf.seat }).state;
+    const res = resolveNight(engine, state);
+    const dm = res.directMessages.find((d) => d.recipientJid === seer.jid);
+    assert.ok(dm, 'Penerawang harus menerima hasil terawangan');
+    assert.match(dm.text, /SERIGALA \/ MENCURIGAKAN/);
+    assert.doesNotMatch(dm.text, /WEREWOLF|SERIAL KILLER/);
+  }
 });
