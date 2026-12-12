@@ -1966,110 +1966,53 @@ export class VisualCardService {
   }
 
   /**
-   * Render dynamic Welcome / Leave Avatar Card (1024x611 Polaroid/Instagram pop-art)
+   * Render banner Welcome / Goodbye 1920x1080 dari template aset.
+   * Teks WELCOME/GOODBYE sudah menyatu di template; caption teks
+   * (termasuk setwelcome/setleave kustom per grup) ditangani pemanggil.
+   * Foto profil di-crop lingkaran (cover) di pusat terukur template:
+   * cx 49,95% lebar, cy 35,2% tinggi, radius render 7,0% lebar
+   * (ring putih dalam di radius 7,15% lebar tetap terlihat).
+   * Tanpa foto, atau foto gagal dimuat: template dikembalikan apa
+   * adanya sehingga lingkaran kosong bawaan yang tampil, tanpa
+   * placeholder.
    */
   static async renderWelcomeCard(options: WelcomeCardOptions): Promise<Buffer> {
-    const isWelcome = options.type === 'welcome'
-    const templateFileName = isWelcome ? 'welcome-template.png' : 'leave-template.png'
+    const templateFileName = options.type === 'welcome' ? 'welcome-template.jpg' : 'leave-template.jpg'
     const rootPath = join(process.cwd(), 'assets', templateFileName)
     const distPath = join(process.cwd(), 'dist', 'assets', templateFileName)
     const templatePath = existsSync(rootPath) ? rootPath : distPath
+    const baseBuffer = readFileSync(templatePath)
 
-    let baseBuffer: Buffer
+    if (!options.avatarBuffer || options.avatarBuffer.length === 0) {
+      return baseBuffer
+    }
+
+    const meta = await sharp(baseBuffer).metadata()
+    const width = meta.width ?? 1920
+    const height = meta.height ?? 1080
+    const diameter = Math.round(width * 0.14)
+    const left = Math.round(width * 0.4995 - diameter / 2)
+    const top = Math.round(height * 0.352 - diameter / 2)
+
+    let avatarCircle: Buffer
     try {
-      baseBuffer = readFileSync(templatePath)
+      const avatar = await sharp(Buffer.from(options.avatarBuffer))
+        .rotate()
+        .resize(diameter, diameter, { fit: 'cover' })
+        .png()
+        .toBuffer()
+      const maskSvg = `<svg width="${diameter}" height="${diameter}" xmlns="http://www.w3.org/2000/svg"><circle cx="${diameter / 2}" cy="${diameter / 2}" r="${diameter / 2}" fill="#ffffff"/></svg>`
+      avatarCircle = await sharp(avatar)
+        .composite([{ input: Buffer.from(maskSvg), blend: 'dest-in' }])
+        .png()
+        .toBuffer()
     } catch {
-      baseBuffer = readFileSync(join(process.cwd(), 'assets', 'welcome-template.png'))
+      return baseBuffer
     }
 
-    // Sanitize display name
-    let cleanName = options.userName.trim()
-    if (!cleanName || cleanName === '@' || /^[+0-9@:._-]+$/.test(cleanName)) {
-      cleanName = isWelcome ? 'New Commoner' : 'Commoner'
-    } else if (!cleanName.startsWith('@')) {
-      cleanName = `@${cleanName}`
-    }
-
-    // 1. Process Avatar
-    // Dashed photo box polygon mask (matching the 8° tilted polaroid frame):
-    const maskSvg = `<svg width="1024" height="611" xmlns="http://www.w3.org/2000/svg">
-      <polygon points="427,146 720,184 680,488 387,450" fill="#ffffff"/>
-    </svg>`
-
-    let avatarSource: Buffer
-    if (options.avatarBuffer && options.avatarBuffer.length > 0) {
-      try {
-        avatarSource = await sharp(Buffer.from(options.avatarBuffer))
-          .rotate()
-          .resize(300, 310, { fit: 'cover' })
-          .png()
-          .toBuffer()
-      } catch {
-        avatarSource = await VisualCardService.createDefaultAvatar(300, 310, isWelcome)
-      }
-    } else {
-      avatarSource = await VisualCardService.createDefaultAvatar(300, 310, isWelcome)
-    }
-
-    // Rotate around the measured slot centre; the mask protects the footer.
-    const rotatedAvatar = await sharp(avatarSource)
-      .rotate(7.5, { background: { r: 0, g: 0, b: 0, alpha: 0 } })
-      .png()
-      .toBuffer()
-
-    const avMeta = await sharp(rotatedAvatar).metadata()
-    const avLeft = Math.round(554 - (avMeta.width ?? 300) / 2)
-    const avTop = Math.round(317 - (avMeta.height ?? 310) / 2)
-
-    // Place avatar on transparent 1024x611 canvas and apply polygon mask
-    const avatarCanvas = await sharp({
-      create: {
-        width: 1024,
-        height: 611,
-        channels: 4,
-        background: { r: 0, g: 0, b: 0, alpha: 0 },
-      },
-    })
-      .composite([{ input: rotatedAvatar, left: avLeft, top: avTop }])
-      .png()
-      .toBuffer()
-
-    const maskedAvatar = await sharp(avatarCanvas)
-      .composite([{ input: Buffer.from(maskSvg), blend: 'dest-in' }])
-      .png()
-      .toBuffer()
-
-    // 2. Process Username Overlay
-    const safeUsername = cleanName
-      .replaceAll('&', '&amp;')
-      .replaceAll('<', '&lt;')
-      .replaceAll('>', '&gt;')
-      .replaceAll('"', '&quot;')
-      .replaceAll("'", '&apos;')
-
-    const fontSize = safeUsername.length > 18 ? 16 : safeUsername.length > 14 ? 18 : 21
-    const usernameSvg = `<svg width="240" height="40" xmlns="http://www.w3.org/2000/svg">
-      <text x="120" y="27" font-family="Inter, -apple-system, BlinkMacSystemFont, sans-serif" font-weight="700" font-size="${fontSize}" fill="#1e293b" text-anchor="middle">
-        ${safeUsername}
-      </text>
-    </svg>`
-
-    const rotUsername = await sharp(Buffer.from(usernameSvg))
-      .rotate(8.0, { background: { r: 0, g: 0, b: 0, alpha: 0 } })
-      .png()
-      .toBuffer()
-
-    const userMeta = await sharp(rotUsername).metadata()
-    const userLeft = Math.round(568 - (userMeta.width ?? 240) / 2)
-    const userTop = Math.round(110 - (userMeta.height ?? 40) / 2)
-
-    // 3. Composite everything onto the base template
     return sharp(baseBuffer)
-      .composite([
-        { input: maskedAvatar, left: 0, top: 0 },
-        { input: rotUsername, left: userLeft, top: userTop },
-      ])
-      .png()
+      .composite([{ input: avatarCircle, left, top }])
+      .jpeg({ quality: 90, mozjpeg: true })
       .toBuffer()
   }
 
@@ -2457,37 +2400,11 @@ export class VisualCardService {
       .toBuffer()
   }
 
-  private static async createDefaultAvatar(width: number, height: number, isWelcome: boolean): Promise<Buffer> {
-    const bgColor = isWelcome ? '#3b82f6' : '#64748b'
-    return sharp({
-      create: {
-        width,
-        height,
-        channels: 4,
-        background: { r: 241, g: 245, b: 249, alpha: 1 },
-      },
-    })
-      .composite([
-        {
-          input: Buffer.from(`<svg width="${width}" height="${height}" xmlns="http://www.w3.org/2000/svg">
-            <circle cx="${width / 2}" cy="${height * 0.42}" r="${width * 0.22}" fill="${bgColor}"/>
-            <path d="M ${width * 0.15} ${height * 0.95} C ${width * 0.15} ${height * 0.65}, ${width * 0.85} ${height * 0.65}, ${width * 0.85} ${height * 0.95} Z" fill="${bgColor}"/>
-          </svg>`),
-          left: 0,
-          top: 0,
-        },
-      ])
-      .png()
-      .toBuffer()
-  }
 }
 
 export interface WelcomeCardOptions {
   readonly type: 'welcome' | 'leave'
-  readonly userName: string
-  readonly groupName: string
   readonly avatarBuffer?: Buffer | Uint8Array
-  readonly memberCount?: number
 }
 
 export const brat = VisualCardService.renderBrat

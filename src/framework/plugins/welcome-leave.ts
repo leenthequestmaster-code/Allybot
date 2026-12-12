@@ -174,15 +174,11 @@ export function createWelcomeLeavePlugin(whatsapp: WhatsAppPort): Plugin {
               }
             }
 
-            const firstJidName = firstJid && (event.participantNames?.get(firstJid) ?? whatsapp.getDisplayName?.(firstJid))
-            const primaryName = firstJidName || (firstJid ? userLabel(firstJid) : (event.action === 'add' ? 'New Adventurer' : 'Adventurer'))
             const releaseRender = await welcomeRenderSemaphore.acquire(8000)
             let cardBuffer: Buffer
             try {
               cardBuffer = await VisualCardService.renderWelcomeCard({
                 type: event.action === 'add' ? 'welcome' : 'leave',
-                userName: primaryName,
-                groupName: event.groupName ?? 'Allyssea Roleplay Community',
                 avatarBuffer,
               })
             } finally {
@@ -192,7 +188,7 @@ export function createWelcomeLeavePlugin(whatsapp: WhatsAppPort): Plugin {
             await whatsapp.sendMedia(event.groupJid, {
               kind: 'image',
               data: new Uint8Array(cardBuffer),
-              mimeType: 'image/png',
+              mimeType: 'image/jpeg',
               caption: text,
             })
             return
