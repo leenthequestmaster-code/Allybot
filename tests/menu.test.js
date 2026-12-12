@@ -11,8 +11,10 @@ import {
   MENU_GREETING_COOLDOWN_MS,
   MENU_GREETING_PLAIN_TEXT,
   MENU_GREETING_SCRIPT,
+  MENU_LOADING_PROGRESS_INTERVAL_MS,
   MENU_LOADING_TEXT,
   MENU_READY_TEXT,
+  menuLoadingProgressText,
 } from '../dist/framework/plugins/menu.js'
 
 const logger = pino({ level: 'silent' })
@@ -365,7 +367,7 @@ test('naskah sambutan menu persis yang disetujui, tag Fish tidak mengubah kata',
   assert.equal(MENU_GREETING_SCRIPT.replace(/\[[^\]]*\]\s*/g, ''), MENU_GREETING_PLAIN_TEXT)
 })
 
-test('menu utama: loading -> menu thumbnail -> loading diedit siap -> VN sambutan', async () => {
+test('menu utama: loading 0% -> bar 100% + menu thumbnail -> loading diedit siap -> VN sambutan', async () => {
   const whatsapp = loadingWhatsapp()
   let synthCalls = 0
   const plugin = createMenuPlugin({
@@ -380,16 +382,20 @@ test('menu utama: loading -> menu thumbnail -> loading diedit siap -> VN sambuta
 
   await registry.dispatch(message('menu-loading-main', '120363012345678910@g.us', '!menu'))
 
+  // Render cepat: tidak ada langkah antara, bar langsung lompat 100%
+  // (edit konkuren dengan kirim menu, jadi urutan relatifnya bebas),
+  // lalu penanda siap sesudah menu, VN terakhir.
+  assert.equal(whatsapp.events[0].text, MENU_LOADING_TEXT)
   assert.deepEqual(
-    whatsapp.events.map((e) => (e.type === 'media' ? `media:${e.payload.kind}` : `${e.type}:${e.text}`)),
-    [
-      `text:${MENU_LOADING_TEXT}`,
-      'media:image',
-      `edit:${MENU_READY_TEXT}`,
-      'media:audio',
-    ],
+    whatsapp.events.filter((e) => e.type === 'edit').map((e) => e.text),
+    [menuLoadingProgressText(100), MENU_READY_TEXT],
   )
-  assert.equal(whatsapp.events[2].key.id, 'loading-1')
+  assert.deepEqual(whatsapp.media.map((m) => m.payload.kind), ['image', 'audio'])
+  const imageAt = whatsapp.events.findIndex((e) => e.type === 'media' && e.payload.kind === 'image')
+  const readyAt = whatsapp.events.findIndex((e) => e.type === 'edit' && e.text === MENU_READY_TEXT)
+  assert.ok(imageAt < readyAt, 'menu terkirim sebelum penanda siap')
+  assert.equal(whatsapp.events.at(-1).payload.kind, 'audio')
+  assert.equal(whatsapp.events.find((e) => e.type === 'edit').key.id, 'loading-1')
   const vn = whatsapp.media.at(-1).payload
   assert.equal(vn.ptt, true)
   assert.equal(vn.mimeType, 'audio/ogg; codecs=opus')
@@ -397,7 +403,7 @@ test('menu utama: loading -> menu thumbnail -> loading diedit siap -> VN sambuta
   assert.equal(synthCalls, 1)
 })
 
-test('submenu: loading -> submenu -> loading diedit siap, tanpa VN sambutan', async () => {
+test('submenu: loading 0% -> bar 100% + submenu -> loading diedit siap, tanpa VN sambutan', async () => {
   const whatsapp = loadingWhatsapp()
   let synthCalls = 0
   const plugin = createMenuPlugin({
@@ -409,10 +415,10 @@ test('submenu: loading -> submenu -> loading diedit siap, tanpa VN sambutan', as
   await registry.dispatch(message('menu-loading-sub', '120363012345678911@g.us', '!menu 1'))
 
   assert.equal(whatsapp.events[0].text, MENU_LOADING_TEXT)
-  assert.match(whatsapp.events[1].text, /TOOLS/)
+  assert.ok(whatsapp.events.some((e) => e.type === 'text' && /TOOLS/.test(e.text)), 'submenu terkirim')
   assert.deepEqual(
-    [whatsapp.events[2].type, whatsapp.events[2].text],
-    ['edit', MENU_READY_TEXT],
+    whatsapp.events.filter((e) => e.type === 'edit').map((e) => e.text),
+    [menuLoadingProgressText(100), MENU_READY_TEXT],
   )
   assert.equal(whatsapp.media.length, 0)
   assert.equal(synthCalls, 0)
@@ -472,4 +478,139 @@ test('gagal kirim loading tidak menggagalkan menu dan VN', async () => {
 
   assert.deepEqual(whatsapp.media.map((m) => m.payload.kind), ['image', 'audio'])
   assert.equal(whatsapp.events.filter((e) => e.type === 'edit').length, 0)
+})
+
+// --- Progress bar loading menu ---
+
+test('bentuk progress bar persis di tiap langkah, interval dalam 300-500ms', () => {
+  assert.deepEqual(
+    [0, 20, 40, 60, 80, 100].map((percent) => menuLoadingProgressText(percent)),
+    [
+      '⏳ Memuat menu… ▱▱▱▱▱ 0%',
+      '⏳ Memuat menu… ▰▱▱▱▱ 20%',
+      '⏳ Memuat menu… ▰▰▱▱▱ 40%',
+      '⏳ Memuat menu… ▰▰▰▱▱ 60%',
+      '⏳ Memuat menu… ▰▰▰▰▱ 80%',
+      '⏳ Memuat menu… ▰▰▰▰▰ 100%',
+    ],
+  )
+  assert.equal(MENU_LOADING_TEXT, menuLoadingProgressText(0))
+  assert.ok(MENU_LOADING_PROGRESS_INTERVAL_MS >= 300 && MENU_LOADING_PROGRESS_INTERVAL_MS <= 500)
+})
+
+// Render diperlambat hermetik lewat cek kategori moderation yang menunggu
+// metadata grup; animasi harus bergerak konkuren selama penantian itu.
+function slowRenderWhatsapp({ progressEditFails = false } = {}) {
+  const whatsapp = loadingWhatsapp()
+  whatsapp.getGroupMetadata = async (jid) => {
+    await new Promise((resolve) => setTimeout(resolve, 90))
+    return {
+      jid,
+      ownerJid: 'owner@s.whatsapp.net',
+      participants: [{ jid: 'member@s.whatsapp.net', role: 'member' }],
+    }
+  }
+  if (progressEditFails) {
+    whatsapp.editText = async (remoteJid, key, text) => {
+      whatsapp.events.push({ type: 'edit', remoteJid, key, text })
+      if (text.startsWith('⏳')) throw new Error('edit rate limited')
+    }
+  }
+  return whatsapp
+}
+
+function slowRenderRegistry(whatsapp) {
+  const plugin = createMenuPlugin({
+    loadingProgressIntervalMs: 10,
+    synthesizeGreeting: async () => greetingSpeech(),
+  })
+  const { registry } = createRegistry(whatsapp, undefined, {}, plugin)
+  registerCommand(registry, 'ping', 'general', 'Check bot latency')
+  registerCommand(registry, 'kick', 'moderation', 'Keluarkan member')
+  return registry
+}
+
+test('render lambat: bar naik 20->80 selama render, lompat 100% saat selesai, final siap', async () => {
+  const whatsapp = slowRenderWhatsapp()
+  const registry = slowRenderRegistry(whatsapp)
+
+  await registry.dispatch(message('menu-progress-slow', '120363012345678930@g.us', '!menu 1', {
+    senderJid: 'member@s.whatsapp.net',
+  }))
+
+  assert.equal(whatsapp.events[0].text, menuLoadingProgressText(0))
+  assert.deepEqual(
+    whatsapp.events.filter((e) => e.type === 'edit').map((e) => e.text),
+    [
+      menuLoadingProgressText(20),
+      menuLoadingProgressText(40),
+      menuLoadingProgressText(60),
+      menuLoadingProgressText(80),
+      menuLoadingProgressText(100),
+      MENU_READY_TEXT,
+    ],
+  )
+  assert.ok(
+    whatsapp.events.some((e) => e.type === 'text' && e.text !== MENU_LOADING_TEXT),
+    'submenu tetap terkirim',
+  )
+})
+
+test('animasi berhenti begitu render selesai: render cepat tanpa langkah antara sesudahnya', async () => {
+  const whatsapp = loadingWhatsapp()
+  const plugin = createMenuPlugin({
+    loadingProgressIntervalMs: 5,
+    synthesizeGreeting: async () => greetingSpeech(),
+  })
+  const { registry } = createRegistry(whatsapp, undefined, {}, plugin)
+  registerCommand(registry, 'ping', 'general', 'Check bot latency')
+
+  await registry.dispatch(message('menu-progress-fast', '120363012345678931@g.us', '!menu 1'))
+  await new Promise((resolve) => setTimeout(resolve, 40))
+
+  assert.deepEqual(
+    whatsapp.events.filter((e) => e.type === 'edit').map((e) => e.text),
+    [menuLoadingProgressText(100), MENU_READY_TEXT],
+  )
+})
+
+test('gagal edit progress menghentikan animasi, menu dan penanda final tetap terkirim', async () => {
+  const whatsapp = slowRenderWhatsapp({ progressEditFails: true })
+  const registry = slowRenderRegistry(whatsapp)
+
+  await registry.dispatch(message('menu-progress-edit-fail', '120363012345678932@g.us', '!menu 1', {
+    senderJid: 'member@s.whatsapp.net',
+  }))
+
+  // Satu percobaan edit progress saja (20%), tidak dihajar lagi; 100% pun
+  // dilewati, tetapi penanda final tetap dicoba dan berhasil.
+  assert.deepEqual(
+    whatsapp.events.filter((e) => e.type === 'edit').map((e) => e.text),
+    [menuLoadingProgressText(20), MENU_READY_TEXT],
+  )
+  assert.ok(
+    whatsapp.events.some((e) => e.type === 'text' && e.text !== MENU_LOADING_TEXT),
+    'submenu tetap terkirim',
+  )
+})
+
+test('jalur help dan pencarian juga memakai progress bar loading', async () => {
+  const whatsapp = loadingWhatsapp()
+  const plugin = createMenuPlugin({ synthesizeGreeting: async () => greetingSpeech() })
+  const { registry } = createRegistry(whatsapp, undefined, {}, plugin)
+  registerCommand(registry, 'ping', 'general', 'Check bot latency')
+
+  await registry.dispatch(message('menu-progress-help', '120363012345678933@g.us', '!menu ping'))
+  await registry.dispatch(message('menu-progress-search', '120363012345678933@g.us', '!menu pin'))
+
+  assert.deepEqual(
+    whatsapp.events.filter((e) => e.type === 'edit').map((e) => e.text),
+    [
+      menuLoadingProgressText(100), MENU_READY_TEXT,
+      menuLoadingProgressText(100), MENU_READY_TEXT,
+    ],
+  )
+  const bodies = whatsapp.sent.filter((entry) => entry.text !== MENU_LOADING_TEXT)
+  assert.equal(bodies.length, 2)
+  assert.ok(bodies.every((entry) => /ping/i.test(entry.text)))
 })
