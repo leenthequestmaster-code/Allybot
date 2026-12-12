@@ -290,7 +290,7 @@ test('[RUN_CMD:] manual-only: diblokir + marker (blocked: manual-only) tercatat,
       fromMe: false,
     })
     assert.deepEqual(executedCommands, [])
-    assert.match(wa.sent.at(-1).text, /wajib diketik manual/)
+    assert.match(wa.sent.at(-1).text, /tidak bisa kujalankan otomatis/)
     const history = await memory.getHistory(GROUP_JID, SENDER_BLOCKED)
     assert.equal(history.length, 2)
     assert.equal(history[1].role, 'assistant')

@@ -160,7 +160,7 @@ export const downloaderPlugin: Plugin = {
         const senderJid = ctx.message.senderJid ?? ctx.message.remoteJid
         const reservation = quotaService?.reserveQuota(senderJid, 'downloader')
         if (reservation && !reservation.ok) {
-          await ctx.reply(`Limit harian download kamu sudah habis (0/${reservation.limit}). Donasi seikhlasnya via !donasi untuk menaikkan limit hingga 50x/hari seumur hidup!`)
+          await ctx.reply(`Limit harian download kamu sudah habis (0/${reservation.limit}). Donasi seikhlasnya via !donasi untuk menaikkan limit menjadi tanpa batas seumur hidup!`)
           return
         }
 
@@ -352,7 +352,7 @@ export const downloaderPlugin: Plugin = {
           const senderJid = ctx.message.senderJid ?? ctx.message.remoteJid
           const reservation = quotaService?.reserveQuota(senderJid, 'downloader')
           if (reservation && !reservation.ok) {
-            await ctx.reply(`Limit harian download kamu sudah habis (0/${reservation.limit}). Donasi seikhlasnya via !donasi untuk menaikkan limit hingga 50x/hari seumur hidup!`)
+            await ctx.reply(`Limit harian download kamu sudah habis (0/${reservation.limit}). Donasi seikhlasnya via !donasi untuk menaikkan limit menjadi tanpa batas seumur hidup!`)
             return
           }
 

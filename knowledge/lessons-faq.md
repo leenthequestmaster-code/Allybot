@@ -4,7 +4,7 @@ Dokumen ini berisi ringkasan pertanyaan yang paling sering ditanyakan oleh membe
 
 ## 1. Cara Cek Karakter & Saldo Sona
 - Tanyakan langsung ke Chlona (misalnya *"Chlona cek karakterku"* atau *"Chlona cek saldo Sona aku"*), maka Chlona membaca data registrasi dan dompet/safe Sona milikmu secara *read-only* dari `Allyssea-RP`.
-- Untuk transfer Sona/Vela antar-member, deposit bank, atau bayar pajak, transaksi wajib dilakukan lewat command manual (`!pay`, `!bank`, `!taxbayar`) dan tidak bisa dieksekusi oleh AI demi keamanan saldo.
+- Transfer Sona antar-member, deposit bank, atau bayar pajak tidak bisa dieksekusi oleh AI demi keamanan saldo; Chlona hanya bisa membantu cek karakter & saldo Sona secara *read-only*.
 
 ## 2. Perbedaan Ruang OOC vs Voice & Bot Room
 - **Grup OOC (`Forsaken Land - OOC Talk` & `THE GATE - OOC TALK`):** Fokus obrolan santai, tanya jawab info dunia Allyssea, cuaca, sholat, reminder, kalkulasi dadu/tabel, serta moderasi OOC. Fitur media berat (stiker, `!brat`, `!qc`, musik, downloader) diarahkan ke **Voice & Bot Room**.
