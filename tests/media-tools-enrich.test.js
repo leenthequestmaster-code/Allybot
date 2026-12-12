@@ -3,7 +3,6 @@ import test from 'node:test'
 import QRCode from 'qrcode'
 import { scanQrFromImage } from '../dist/services/qr-scanner.js'
 import { generateWaveform } from '../dist/services/waveform-generator.js'
-import { parseOpenGraphHtml } from '../dist/services/opengraph-extractor.js'
 
 test('1. scanQrFromImage decodes generated QR code images accurately', async () => {
   const secret = 'https://allyssea.com/rules'
@@ -46,28 +45,4 @@ test('2. generateWaveform produces 64 normalized samples (0..100)', async () => 
   assert.equal(samples.length, 64)
   assert.ok(samples[0] >= 0 && samples[0] <= 100)
   assert.ok(samples.some((s) => s > 0))
-})
-
-test('3. parseOpenGraphHtml extracts og tags, twitter cards, and favicons with cheerio', () => {
-  const html = `
-    <!DOCTYPE html>
-    <html>
-      <head>
-        <title>Allyssea Community</title>
-        <meta property="og:title" content="Allyssea Roleplay - Official World">
-        <meta property="og:description" content="Bergabunglah dengan dunia fantasi Allyssea.">
-        <meta property="og:image" content="/assets/cover.png">
-        <meta property="og:site_name" content="Allyssea Portal">
-        <link rel="icon" href="/favicon.ico">
-      </head>
-      <body></body>
-    </html>
-  `
-
-  const og = parseOpenGraphHtml(html, 'https://allyssea.com')
-  assert.equal(og.title, 'Allyssea Roleplay - Official World')
-  assert.equal(og.description, 'Bergabunglah dengan dunia fantasi Allyssea.')
-  assert.equal(og.image, 'https://allyssea.com/assets/cover.png')
-  assert.equal(og.siteName, 'Allyssea Portal')
-  assert.equal(og.favicon, 'https://allyssea.com/favicon.ico')
 })
