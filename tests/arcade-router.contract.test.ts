@@ -1409,6 +1409,16 @@ describe('werewolf rebalance DM routing contract', () => {
     );
   });
 
+  test('T9 PR-4: DM Penjudi "<n> penerawang" (nama Indonesia peran lama) routes to the Gambler guess', async () => {
+    setRole('p2', 'gambler');
+    const target = state().players.find((p) => p.jid !== JID.p2)!;
+    const out = await dm('p2', `${target.seat} penerawang`);
+    assert.equal(out.handled, true);
+    assert.equal(out.result?.success, true, out.result?.error);
+    assert.equal(state().nightActions.gamblerTargetJid, target.jid);
+    assert.equal(state().nightActions.gamblerGuessedRole, 'seer');
+  });
+
   test('DM "<n> <peran-tidak-dikenal>" is handled with a hint and consumes nothing', async () => {
     setRole('p2', 'gambler');
     const out = await dm('p2', '3 xyz-tidak-ada');
@@ -1438,6 +1448,20 @@ describe('werewolf rebalance DM routing contract', () => {
     // (the plugin's dispatchOutput is what actually sends it as a DM).
     const answer = (out.result?.directMessages ?? []).find((d) => d.recipientJid === JID.p2);
     assert.ok(answer, 'expected a Fisherman answer DM in the result');
+    assert.match(answer.text, /✅ YA/);
+  });
+
+  test('T9 PR-4: DM Nelayan "tanya <pemain> penjaga" (nama Indonesia peran lama) answers YA', async () => {
+    setRole('p2', 'fisherman');
+    await skipNightToDay();
+    const guard = state().players.find((p) => p.role === 'guardian')!;
+    const out = await dm('p2', `tanya ${guard.seat} penjaga`);
+    assert.equal(out.handled, true);
+    assert.equal(out.result?.success, true, out.result?.error);
+    assert.equal(lastDispatchedAction(h).type, 'FISHERMAN_ASK');
+    const answer = (out.result?.directMessages ?? []).find((d) => d.recipientJid === JID.p2);
+    assert.ok(answer, 'expected a Fisherman answer DM in the result');
+    assert.match(answer.text, /Penjaga/);
     assert.match(answer.text, /✅ YA/);
   });
 
@@ -1522,6 +1546,9 @@ describe('werewolf rebalance DM routing contract', () => {
         { remoteJid: JID.p2, senderJid: JID.p2, text },
       );
     assert.equal(gate('night', '3 seer'), true);
+    assert.equal(gate('night', '3 penerawang'), true);
+    assert.equal(gate('night', 'amuk darah 3 5'), true);
+    assert.equal(gate('night', 'bloodlust 3 5'), true);
     assert.equal(gate('night', '3 xyz'), true); // gate matches shape; engine validates the role
     assert.equal(gate('night', 'halo bot'), false);
     assert.equal(gate('day_investigation', 'tanya 3 serigala'), true);

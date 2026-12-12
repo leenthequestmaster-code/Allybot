@@ -750,7 +750,7 @@ export async function renderWerewolfAwardPng(
 
   // Role Badge Pill
   ctx.font = 'bold 15px "Inter", "DejaVu Sans", "Noto Color Emoji", sans-serif';
-  const roleText = truncateText(ctx, award.roleLabel || 'Villager', infoMaxW - 28);
+  const roleText = truncateText(ctx, award.roleLabel || '🏡 Warga Desa', infoMaxW - 28);
   const roleW = Math.min(infoMaxW, Math.ceil(ctx.measureText(roleText).width + 28));
   const roleH = 32;
   const roleY = 476;

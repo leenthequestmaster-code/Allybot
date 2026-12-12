@@ -108,7 +108,7 @@ Nama-nama ini diklaim katalog lama (terakhir diubah 2026-10-10) tetapi tidak ter
 | `!uno` (kartuuno) | Member | BOT_PROFILE=general | Mainkan Uno 108 kartu resmi (Draw 2, Skip, Reverse, Wild) | Format: !uno start \| !uno join \| !uno mulai \| !uno play <id> [warna] |
 | `!cashguns` (cng) | Member | BOT_PROFILE=general | Cash & Guns: bidik rahasia via DM, gertak bertahan/menyerah, bagi jarahan | Format: !cashguns start \| !cng join \| !cng mulai \| !cng <stand\|duck> |
 | `!ludo` (ludoking) | Member | BOT_PROFILE=general | Ludo 4 warna (keluar base angka 6, makan pion lawan, jalur finish) | Format: !ludo start \| !ludo join \| !ludo mulai \| !ludo roll \| !ludo pion <1-4> |
-| `!werewolf` (ww) | Member | BOT_PROFILE=general | Werewolf v2: 25 peran, 3 faksi, investigasi siang, voting rahasia DM & Award Ceremony | Format: !ww start (buka/mulai) \| !ww join \| !ww reveal \| siap vote \| !ww status \| !ww stop |
+| `!werewolf` (ww) | Member | BOT_PROFILE=general | Werewolf v2: 25 peran, 3 faksi, investigasi siang, voting rahasia DM & Upacara Penghargaan | Format: !ww start (buka/mulai) \| !ww join \| !ww reveal \| siap vote \| !ww status \| !ww stop |
 | `!arcade` (arcadelb, arcadestats) | Member | BOT_PROFILE=general | Lihat leaderboard skor dan statistik 7 Minigames Arcade | Cukup ketik !arcade. |
 
 ## group (15)
