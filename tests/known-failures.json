@@ -28,7 +28,7 @@
         "skipped": 0,
         "at": "deploy PR #91, 2026-12-12"
       },
-      "reconciliation": "22 gagal deploy = 18 gagal inti worktree (20 dikurangi 2 potret yang lolos dengan visual/) + S9 + S9b (angka beku 163, diperbaiki di PR ini) + 2 kegagalan belum teridentifikasi. Koreksi 2026-12-12: entri [fallback] semula dihitung gagal dari log suite deploy 2026-12-07, tetapi AI_FALLBACK_ENABLED=true di produksi sejak keputusan 2026-12-09 (terverifikasi read-only 2026-12-12), jadi tes fallback seharusnya lolos di deploy dan kegagalan tak teridentifikasi berjumlah 2, bukan 1. Satu di antaranya muncul sejak deploy PR #86 (2026-12-11, hitungan 21 menjadi 22) tanpa perubahan tes node; identitas keduanya belum diketahui. Kandidat: tes bergantung env/data yang outcome deploy-nya unknown di bawah, atau flaky yang deterministik di bawah beban produksi. Tiket deploy berikutnya wajib menangkap TAP penuh untuk mengidentifikasinya — jangan menebak."
+      "reconciliation": "22 gagal deploy = 18 gagal inti worktree (20 dikurangi 2 potret yang lolos dengan visual/) + S9 + S9b (angka beku 163, diperbaiki di PR ini) + 2 kegagalan belum teridentifikasi. Koreksi 2026-12-12: entri [fallback] semula dihitung gagal dari log suite deploy 2026-12-07, tetapi AI_FALLBACK_ENABLED=true di produksi sejak keputusan 2026-12-09 (terverifikasi read-only 2026-12-12), jadi tes fallback seharusnya lolos di deploy dan kegagalan tak teridentifikasi berjumlah 2, bukan 1. Satu di antaranya muncul sejak deploy PR #86 (2026-12-11, hitungan 21 menjadi 22) tanpa perubahan tes node; identitas keduanya belum diketahui. Kandidat: tes bergantung env/data yang outcome deploy-nya unknown di bawah, atau flaky yang deterministik di bawah beban produksi. Tiket deploy berikutnya wajib menangkap TAP penuh untuk mengidentifikasinya — jangan menebak. DITUTUP 2026-12-12: kedua kegagalan teridentifikasi dari TAP deploy pertama script baru dan diklasifikasi+diperbaiki di branch chore/classify-2-deploy-tests — (1) archive-aggregate S13: tes basi terhadap pertumbuhan arsip (default topN=10, arsip >10 hari terpotong sehingga jumlah bucket != total); (2) image-gen 7: tes tidak hermetik + basi terhadap pesan error jujur invalid-reference (cookies ada di deploy, byte gambar palsu ditolak sniff mime sejak jalur gemini-image primary PR #86). Keduanya bukan bug produk. Sesudah perbaikan tidak ada kegagalan deploy tak teridentifikasi; verifikasi deploy berikutnya tetap wajib menangkap TAP penuh."
     }
   },
   "resolvedInThisChange": [
@@ -191,6 +191,22 @@
       "cause": "Perpustakaan visual/Chlona git-ignored tidak ada di worktree, command tidak bisa mengirim media",
       "evidence": "Lolos di lingkungan deploy yang punya visual/ (catatan pemetaan 2026-12-07)",
       "resolution": "Skip eksplisit bila direktori tidak ada; tetap wajib lolos bila ada"
+    },
+    {
+      "file": "tests/archive-aggregate.test.js",
+      "name": "S13 D2 tanpa tanggal groupBy day: seluruh arsip grup, from/to = cakupan sebenarnya",
+      "classification": "basi (pertumbuhan data)",
+      "cause": "Assertion jumlah bucket == total + bucket 30 Nov selalu ada mengasumsikan arsip <=10 hari; default topN=10 memotong bucket arsip tanpa tanggal yang lebih tua, truncated=true, jumlah bucket < total",
+      "evidence": "topN default 10 + flag truncated kontrak tool sejak 74b3891 (2026-12-04, commit yang sama dengan tes; skema tool topN default 10 maks 20). Simulasi hermetik fake-sql 17 hari: total 170, buckets 10, sum 100, truncated true — assertion lama gagal. Tes ditulis saat arsip Guide <=10 hari sehingga lolos waktu itu",
+      "resolution": "Assertion sadar-truncated (buckets<=10, sum<=total, truncated=>sum<total, tidak truncated=>sum==total+30 Nov ada); regresi hermetik S13b fake-sql 17 hari (default terpotong, topN 20 utuh); needDb kini benar-benar return saat skip"
+    },
+    {
+      "file": "tests/image-gen.test.js",
+      "name": "7. !i2i collects up to 4 staged/direct/quoted images and clears staging buffer after use",
+      "classification": "basi + tidak hermetik (lingkungan deploy)",
+      "cause": "Di deploy file cookies gemini/flow ada di ./data; byte gambar palsu harness ditolak sniff mime jalur gemini-image primary sebagai invalid-reference, balasan akhir pesan jujur invalid-reference yang tidak cocok regex lama. Di worktree tanpa cookies kegagalan jatuh ke kind unknown -> pesan generik -> lolos semu. Tes juga memicu attempt engine sungguhan di deploy",
+      "evidence": "Jalur gemini-image primary 0daf03b (PR #86, 2026-12-11, deploy hitungan gagal 21->22); pesan error jujur per kind 2ac6ebb; sniffImageMimeType menolak byte bukan PNG/JPEG/WebP. Reproduksi hermetik: GEMINI_IMAGE_COOKIES_PATH menunjuk file dummy (hanya existsSync) -> attempt gemini-image failure kind=invalid-reference refs=4, assertion lama gagal persis seperti deploy. Keberadaan kedua file cookies di checkout deploy terverifikasi (isi tidak dibaca)",
+      "resolution": "Tes 6+7 dibuat hermetik (cookies diarahkan ke path tidak ada, AI_API_KEY dicabut selama tes, env dikembalikan); assertion diperkuat: refs=4 di log attempt, staging kosong sesudah dipakai (hasFreshStagedImage), pesan proses+gagal generik deterministik di semua lingkungan"
     }
   ],
   "environmentDependent": [
@@ -221,10 +237,10 @@
     {
       "file": "tests/archive-aggregate.test.js",
       "name": "S13 D2 tanpa tanggal groupBy day: seluruh arsip grup, from/to = cakupan sebenarnya",
-      "classification": "lingkungan",
+      "classification": "lingkungan (tes basi terhadap pertumbuhan data, diperbaiki)",
       "worktree": "skip",
-      "deploy": "pass-historical",
-      "reason": "Butuh PostgreSQL arsip (POSTGRES_URL dari .env) — tidak tersedia di worktree bersih; skip di sana"
+      "deploy": "unknown",
+      "reason": "Butuh PostgreSQL arsip (POSTGRES_URL dari .env) — tidak tersedia di worktree bersih; skip di sana. Klasifikasi 2026-12-12: assertion lama (jumlah bucket == total, bucket 30 Nov selalu ada) gagal deterministik di deploy begitu arsip Guide melewati 10 hari karena default topN=10 memotong bucket (truncated). Tes diperbaiki sadar-truncated + regresi hermetik S13b (fake sql, 17 hari). Hasil deploy sesudah perbaikan belum terverifikasi terhadap DB nyata — TAP deploy berikutnya yang membuktikan; kegagalan di deploy adalah regresi, bukan baseline."
     },
     {
       "file": "tests/archive-aggregate.test.js",
@@ -427,9 +443,9 @@
     }
   ],
   "unidentifiedDeployFailure": {
-    "count": 2,
-    "since": "satu sejak deploy PR #86, 2026-12-11; satu lagi belum diketahui sejak kapan (sebelumnya tertutup hitungan fallback yang basi)",
-    "action": "Tangkap TAP node --test penuh pada deploy berikutnya dan cocokkan dengan scripts/check-node-test-baseline.mjs --env deploy; perbarui entri unknown menjadi pass/fail berdasarkan bukti itu"
+    "count": 0,
+    "since": "ditutup 2026-12-12: S13 (archive-aggregate) + image-gen 7, lihat resolvedInThisChange",
+    "action": "Tidak ada kegagalan tak teridentifikasi tersisa. Deploy berikutnya tetap menangkap TAP penuh dan menjalankan comparator --env deploy; kegagalan apa pun di luar flaky dikenal adalah regresi"
   },
   "rules": [
     "Gate membandingkan identitas (file + nama tes), bukan jumlah. Kegagalan di luar daftar yang diizinkan untuk lingkungan itu = gagal gate.",
@@ -437,5 +453,6 @@
     "Entri environmentDependent wajib skip atau lolos di worktree bersih; di deploy, hanya yang deploy=fail yang boleh gagal.",
     "Entri flakyKnown boleh gagal tetapi selalu dilaporkan; flaky yang gagal terus-menerus harus diklasifikasi ulang.",
     "Perbarui file ini dalam PR yang sama dengan perubahan perilaku/tes yang mengubah baseline, dengan bukti run."
-  ]
+  ],
+  "updatedAt": "2026-12-12 (klasifikasi 2 kegagalan deploy)"
 }
