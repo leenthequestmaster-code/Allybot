@@ -13,6 +13,7 @@ import {
   sendStructuredText,
   type StructuredOutput,
 } from '../../services/output-formatter.js'
+import { renderSuggestSuccessTemplate } from '../../services/output-templates.js'
 
 export interface SuggestPluginOptions {
   readonly jitterMs?: number
@@ -368,25 +369,7 @@ export function createSuggestPlugin(
 
           // 9. Reply to sender
           if (sendSuccess) {
-            await replyStructured(
-              commandContext,
-              {
-                kind: 'success',
-                title: 'Saranmu Berhasil Dikirim!',
-                emoji: '✅',
-                lines: [
-                  'Saranmu telah diteruskan ke pengurus secara anonim. Terima kasih atas masukanmu!',
-                ],
-                fields: [{ label: 'Nomor Tiket', value: `\`#${token}\`` }],
-                note: 'Kirim foto/video tambahan dalam 3 menit jika ingin melampirkan bukti pendukung.',
-              },
-              [
-                '✅ *Saranmu Berhasil Dikirim!*',
-                `Nomor Tiket: \`#${token}\``,
-                'Saranmu telah diteruskan ke pengurus secara anonim. Terima kasih atas masukanmu!',
-                '_(Kirim foto/video tambahan dalam 3 menit jika ingin melampirkan bukti pendukung)_',
-              ].join('\n'),
-            )
+            await commandContext.reply(renderSuggestSuccessTemplate(token))
           } else {
             await replyStructured(
               commandContext,
