@@ -151,8 +151,10 @@ test('AI config is default-off and can be explicitly enabled', () => {
 })
 
 test('AI system instructions prefer concise answers by default', () => {
-  assert.match(AI_SYSTEM_PROMPT, /jawaban ringkas/i)
-  assert.match(AI_SYSTEM_PROMPT, /1-3 paragraf/i)
+  // Persona padat P1 (token diet) mengganti frasa lama "jawaban ringkas /
+  // 1-3 paragraf" dengan instruksi seperlunya yang setara.
+  assert.match(AI_SYSTEM_PROMPT, /Jawab seperlunya: singkat bila cukup/i)
+  assert.match(AI_SYSTEM_PROMPT, /tidak bertele-tele/i)
   assert.match(AI_SYSTEM_PROMPT, /daftar panjang/i)
 })
 

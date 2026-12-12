@@ -92,6 +92,13 @@ test('Security Modules: banstc, antiraid, and detailed antispam', async (t) => {
     const d4 = suite.evaluateDetailedSpam(group, spammer, 'spam text', undefined, now + 1000)
     assert.equal(d4.violated, true)
     assert.equal(d4.tier, 2)
-    assert.equal(suite.isMuted(group, spammer, now + 1000), true)
+    // evaluateDetailedSpam hanya keputusan (mutedUntil in-memory); mute DB
+    // diterapkan caller (moderation-suite plugin) saat tier 2. Verifikasi
+    // kedua lapis: evaluasi berikutnya tetap tier 2, dan mute caller
+    // membuat isMuted true.
+    const d5 = suite.evaluateDetailedSpam(group, spammer, 'spam text', undefined, now + 2000)
+    assert.equal(d5.tier, 2)
+    suite.mute(group, spammer, 'system', 5 * 60 * 1000)
+    assert.equal(suite.isMuted(group, spammer, Date.now()), true)
   })
 })

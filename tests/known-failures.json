@@ -1,0 +1,441 @@
+{
+  "schemaVersion": 1,
+  "recordedAt": "2026-12-12",
+  "baseCommit": "1699f720de7d4750d3080d449cb6abe077e69507",
+  "suite": "node --test tests/*.test.js",
+  "environments": {
+    "worktree-clean": {
+      "description": "Worktree bersih dari main, build npm run build, node_modules symlink dari checkout produksi (deploy tidak npm ci), tanpa .env, tanpa data/, tanpa visual/",
+      "before": {
+        "tests": 872,
+        "pass": 828,
+        "fail": 20,
+        "skipped": 24
+      },
+      "afterThisChange": {
+        "tests": 872,
+        "pass": 846,
+        "fail": 0,
+        "skipped": 26
+      }
+    },
+    "deploy": {
+      "description": "Checkout produksi dengan .env, data/, visual/ dan PostgreSQL arsip; dijalankan deploy script persis node --test tests/*.test.js",
+      "lastKnownCounts": {
+        "tests": 872,
+        "pass": 850,
+        "fail": 22,
+        "skipped": 0,
+        "at": "deploy PR #91, 2026-12-12"
+      },
+      "reconciliation": "22 gagal deploy = 18 gagal inti worktree (20 dikurangi 2 potret yang lolos dengan visual/) + S9 + S9b (angka beku 163, diperbaiki di PR ini) + 2 kegagalan belum teridentifikasi. Koreksi 2026-12-12: entri [fallback] semula dihitung gagal dari log suite deploy 2026-12-07, tetapi AI_FALLBACK_ENABLED=true di produksi sejak keputusan 2026-12-09 (terverifikasi read-only 2026-12-12), jadi tes fallback seharusnya lolos di deploy dan kegagalan tak teridentifikasi berjumlah 2, bukan 1. Satu di antaranya muncul sejak deploy PR #86 (2026-12-11, hitungan 21 menjadi 22) tanpa perubahan tes node; identitas keduanya belum diketahui. Kandidat: tes bergantung env/data yang outcome deploy-nya unknown di bawah, atau flaky yang deterministik di bawah beban produksi. Tiket deploy berikutnya wajib menangkap TAP penuh untuk mengidentifikasinya — jangan menebak."
+    }
+  },
+  "resolvedInThisChange": [
+    {
+      "file": "tests/ai-handler.test.js",
+      "name": "AI system instructions prefer concise answers by default",
+      "classification": "basi",
+      "cause": "Regex frasa lama persona tidak ada lagi di prompt saat ini",
+      "evidence": "Persona padat token-diet mengganti frasa ringkas lama; frasa pengganti ada di src/services/ai-persona-engine.ts",
+      "resolution": "Assertion diperbarui ke frasa instruksi seperlunya yang berlaku"
+    },
+    {
+      "file": "tests/ai-tools.test.js",
+      "name": "AI summarize rejects oversized explicit text before provider call",
+      "classification": "basi",
+      "cause": "Tes memakai batas lama 1.200 karakter; batas berlaku 8.000",
+      "evidence": "MAX_AI_INPUT_LENGTH = 8_000 di src/ai-handler.ts sejak snapshot 5747647 (2026-12-03)",
+      "resolution": "Input oversized dinaikkan ke 8.001 karakter"
+    },
+    {
+      "file": "tests/ai-upgrade.test.js",
+      "name": "@Allybot mention triggers natural conversational AI with multi-turn memory and reply continuity",
+      "classification": "basi",
+      "cause": "userMessage kini diawali header [NOW_WIB] + tag nama pembicara; turn kedua dalam 3 detik ditahan cooldown mention",
+      "evidence": "Token diet 1c84cda8 memindah waktu live ke header pesan user; cooldown mention P1.3 di 60e2799",
+      "resolution": "Assertion header diperbarui; turn kedua menunggu lewat jendela cooldown"
+    },
+    {
+      "file": "tests/ai-upgrade.test.js",
+      "name": "@Allybot Smart Command Router executes public !menu commands via fast-path and natural language while blocking !pay and admin commands",
+      "classification": "basi",
+      "cause": "Semua pesan memakai chat+sender yang sama dengan tes sebelumnya sehingga ditahan cooldown mention 3 detik (state modul bersama)",
+      "evidence": "mentionCooldown per (chat, sender) sejak 60e2799; rerun terisolasi file tetap gagal deterministik sebelum perbaikan",
+      "resolution": "Sender berbeda per pesan mention"
+    },
+    {
+      "file": "tests/ai-upgrade.test.js",
+      "name": "@Chlona mention and plain Chlona trigger natural response with WhatsApp formatting and no robot headers",
+      "classification": "basi",
+      "cause": "Cooldown mention yang sama + userMessage berheader [NOW_WIB]",
+      "evidence": "60e2799 (cooldown) dan 1c84cda8 (header)",
+      "resolution": "Sender berbeda per pesan; assertion header diperbarui"
+    },
+    {
+      "file": "tests/chlona-visual.test.js",
+      "name": "perpustakaan nyata: 210 potret, semua dalam batas kirim",
+      "classification": "lingkungan",
+      "cause": "Direktori visual/Chlona git-ignored, tidak ada di checkout bersih/worktree",
+      "evidence": "ENOENT scandir visual/Chlona di worktree; tes lolos di lingkungan deploy yang punya visual/",
+      "resolution": "Skip eksplisit bila direktori tidak ada; tetap wajib lolos bila ada"
+    },
+    {
+      "file": "tests/menu.test.js",
+      "name": "!menu mengirim satu thumbnail dengan biodata dan ringkasan kategori menu",
+      "classification": "basi",
+      "cause": "Regex judul menu huruf dekoratif lama; header berlaku teks Allybot Menu dalam backtick",
+      "evidence": "Header src/framework/plugins/menu.ts berubah sejak snapshot 5747647 (2026-12-03), tes tidak ikut diperbarui",
+      "resolution": "Regex judul diperbarui"
+    },
+    {
+      "file": "tests/menu.test.js",
+      "name": "!menu fallback ke satu pesan teks jika thumbnail tidak tersedia atau gagal",
+      "classification": "basi",
+      "cause": "Regex judul menu huruf dekoratif lama; header berlaku teks Allybot Menu dalam backtick",
+      "evidence": "Header src/framework/plugins/menu.ts berubah sejak snapshot 5747647 (2026-12-03), tes tidak ikut diperbarui",
+      "resolution": "Regex judul diperbarui"
+    },
+    {
+      "file": "tests/menu.test.js",
+      "name": "menu mengikuti effective prefix tanpa mengandalkan nama kategori",
+      "classification": "basi",
+      "cause": "Regex judul menu huruf dekoratif lama; header berlaku teks Allybot Menu dalam backtick",
+      "evidence": "Header src/framework/plugins/menu.ts berubah sejak snapshot 5747647 (2026-12-03), tes tidak ikut diperbarui",
+      "resolution": "Regex judul diperbarui"
+    },
+    {
+      "file": "tests/menu.test.js",
+      "name": "!menu utama menampilkan bar berjejer: Daftar Menu, Chat Owner & Grup Official Allyssea",
+      "classification": "basi",
+      "cause": "Regex judul menu huruf dekoratif lama; header berlaku teks Allybot Menu dalam backtick",
+      "evidence": "Header src/framework/plugins/menu.ts berubah sejak snapshot 5747647 (2026-12-03), tes tidak ikut diperbarui",
+      "resolution": "Regex judul diperbarui"
+    },
+    {
+      "file": "tests/omni-ai.test.js",
+      "name": "Omni-AI handles empty prompt with usage guide",
+      "classification": "basi",
+      "cause": "Stub services di harness tidak punya has() yang kini dipanggil registerMediaToolCommands; satu assertion userMessage juga belum mengenal header [NOW_WIB]",
+      "evidence": "services.has di media-tools sejak snapshot 5747647; ServiceRegistry produksi menyediakan has(); header sejak 1c84cda8",
+      "resolution": "Stub services dilengkapi has: () => false; assertion header diperbarui"
+    },
+    {
+      "file": "tests/omni-ai.test.js",
+      "name": "Omni-AI dispatches plain text prompt to AI handler",
+      "classification": "basi",
+      "cause": "Stub services di harness tidak punya has() yang kini dipanggil registerMediaToolCommands; satu assertion userMessage juga belum mengenal header [NOW_WIB]",
+      "evidence": "services.has di media-tools sejak snapshot 5747647; ServiceRegistry produksi menyediakan has(); header sejak 1c84cda8",
+      "resolution": "Stub services dilengkapi has: () => false; assertion header diperbarui"
+    },
+    {
+      "file": "tests/omni-ai.test.js",
+      "name": "Omni-AI merges quotedText into context when user provides instructions",
+      "classification": "basi",
+      "cause": "Stub services di harness tidak punya has() yang kini dipanggil registerMediaToolCommands; satu assertion userMessage juga belum mengenal header [NOW_WIB]",
+      "evidence": "services.has di media-tools sejak snapshot 5747647; ServiceRegistry produksi menyediakan has(); header sejak 1c84cda8",
+      "resolution": "Stub services dilengkapi has: () => false; assertion header diperbarui"
+    },
+    {
+      "file": "tests/omni-ai.test.js",
+      "name": "Omni-AI summarizes quotedText when user calls !ai without additional args",
+      "classification": "basi",
+      "cause": "Stub services di harness tidak punya has() yang kini dipanggil registerMediaToolCommands; satu assertion userMessage juga belum mengenal header [NOW_WIB]",
+      "evidence": "services.has di media-tools sejak snapshot 5747647; ServiceRegistry produksi menyediakan has(); header sejak 1c84cda8",
+      "resolution": "Stub services dilengkapi has: () => false; assertion header diperbarui"
+    },
+    {
+      "file": "tests/omni-ai.test.js",
+      "name": "OCR command requires image attachment",
+      "classification": "basi",
+      "cause": "Stub services di harness tidak punya has() yang kini dipanggil registerMediaToolCommands; satu assertion userMessage juga belum mengenal header [NOW_WIB]",
+      "evidence": "services.has di media-tools sejak snapshot 5747647; ServiceRegistry produksi menyediakan has(); header sejak 1c84cda8",
+      "resolution": "Stub services dilengkapi has: () => false; assertion header diperbarui"
+    },
+    {
+      "file": "tests/omni-ai.test.js",
+      "name": "In-process QR code command produces image media without network",
+      "classification": "basi",
+      "cause": "Stub services di harness tidak punya has() yang kini dipanggil registerMediaToolCommands; satu assertion userMessage juga belum mengenal header [NOW_WIB]",
+      "evidence": "services.has di media-tools sejak snapshot 5747647; ServiceRegistry produksi menyediakan has(); header sejak 1c84cda8",
+      "resolution": "Stub services dilengkapi has: () => false; assertion header diperbarui"
+    },
+    {
+      "file": "tests/runtime-acceptance.test.js",
+      "name": "menu uses a text fallback with numeric navigation",
+      "classification": "basi",
+      "cause": "Regex judul menu huruf dekoratif lama, sama seperti tests/menu.test.js",
+      "evidence": "Header menu berubah sejak snapshot 5747647",
+      "resolution": "Regex judul diperbarui"
+    },
+    {
+      "file": "tests/security-modules.test.js",
+      "name": "antispam: sliding-window rate limit and duplicate hash detection",
+      "classification": "basi",
+      "cause": "Tes mengharapkan evaluateDetailedSpam menulis mute DB; fungsi itu hanya keputusan tier + mutedUntil in-memory, mute DB diterapkan caller plugin",
+      "evidence": "moderation-suite plugin memanggil suite.mute(...) saat tier 2; rerun terisolasi 3x gagal deterministik di assertion isMuted",
+      "resolution": "Assertion dipindah ke lapis yang benar: tier 2 berlanjut + mute caller membuat isMuted true"
+    },
+    {
+      "file": "tests/security-modules.test.js",
+      "name": "Security Modules: banstc, antiraid, and detailed antispam",
+      "classification": "basi",
+      "cause": "Rollup suite induk dari subtes antispam di atas (dihitung node --test sebagai satu gagal tambahan)",
+      "evidence": "failureType subtestsFailed, 1 subtest failed",
+      "resolution": "Selesai bersama subtes antispam"
+    },
+    {
+      "file": "tests/utility-fun.test.js",
+      "name": "potret mengirim satu potret kurasi dengan caption",
+      "classification": "lingkungan",
+      "cause": "Perpustakaan visual/Chlona git-ignored tidak ada di worktree, command tidak bisa mengirim media",
+      "evidence": "Lolos di lingkungan deploy yang punya visual/ (catatan pemetaan 2026-12-07)",
+      "resolution": "Skip eksplisit bila direktori tidak ada; tetap wajib lolos bila ada"
+    }
+  ],
+  "environmentDependent": [
+    {
+      "file": "tests/archive-aggregate.test.js",
+      "name": "S6 Guide 4 Des 2026 groupBy hour: jumlah bucket = total D1, kunci jam WIB, tanpa teks",
+      "classification": "lingkungan",
+      "worktree": "skip",
+      "deploy": "pass-historical",
+      "reason": "Butuh PostgreSQL arsip (POSTGRES_URL dari .env) — tidak tersedia di worktree bersih; skip di sana"
+    },
+    {
+      "file": "tests/archive-aggregate.test.js",
+      "name": "S7 Guide 30 Nov 2026 groupBy sender topN 10: total 1821, top 10 terurut",
+      "classification": "lingkungan",
+      "worktree": "skip",
+      "deploy": "pass-historical",
+      "reason": "Butuh PostgreSQL arsip (POSTGRES_URL dari .env) — tidak tersedia di worktree bersih; skip di sana"
+    },
+    {
+      "file": "tests/archive-aggregate.test.js",
+      "name": "S6b Guide 4 Des 2026 + keyword registrasi groupBy day: total sama dengan D1",
+      "classification": "lingkungan",
+      "worktree": "skip",
+      "deploy": "pass-historical",
+      "reason": "Butuh PostgreSQL arsip (POSTGRES_URL dari .env) — tidak tersedia di worktree bersih; skip di sana"
+    },
+    {
+      "file": "tests/archive-aggregate.test.js",
+      "name": "S13 D2 tanpa tanggal groupBy day: seluruh arsip grup, from/to = cakupan sebenarnya",
+      "classification": "lingkungan",
+      "worktree": "skip",
+      "deploy": "pass-historical",
+      "reason": "Butuh PostgreSQL arsip (POSTGRES_URL dari .env) — tidak tersedia di worktree bersih; skip di sana"
+    },
+    {
+      "file": "tests/archive-aggregate.test.js",
+      "name": "S6c Guide 4 Des groupBy sender topN 20: maks 20 bucket, kunci push_name",
+      "classification": "lingkungan",
+      "worktree": "skip",
+      "deploy": "pass-historical",
+      "reason": "Butuh PostgreSQL arsip (POSTGRES_URL dari .env) — tidak tersedia di worktree bersih; skip di sana"
+    },
+    {
+      "file": "tests/archive-query-date.test.js",
+      "name": "S1 Guide 4 Des 2026: total DB saat uji, semua baris 4 Des, kronologis ASC",
+      "classification": "lingkungan",
+      "worktree": "skip",
+      "deploy": "pass-historical",
+      "reason": "Butuh PostgreSQL arsip (POSTGRES_URL dari .env) — tidak tersedia di worktree bersih; skip di sana"
+    },
+    {
+      "file": "tests/archive-query-date.test.js",
+      "name": "S2 Guide 30 Nov 2026: total 1821, returned 50, partial",
+      "classification": "lingkungan",
+      "worktree": "skip",
+      "deploy": "pass-historical",
+      "reason": "Butuh PostgreSQL arsip (POSTGRES_URL dari .env) — tidak tersedia di worktree bersih; skip di sana"
+    },
+    {
+      "file": "tests/archive-query-date.test.js",
+      "name": "S3 Guide 20 Nov 2026: total 0, rows kosong",
+      "classification": "lingkungan",
+      "worktree": "skip",
+      "deploy": "pass-historical",
+      "reason": "Butuh PostgreSQL arsip (POSTGRES_URL dari .env) — tidak tersedia di worktree bersih; skip di sana"
+    },
+    {
+      "file": "tests/archive-query-date.test.js",
+      "name": "S4 Guide 4 Des 2026 + keyword registrasi: hanya baris 4 Des yang mengandung registrasi",
+      "classification": "lingkungan",
+      "worktree": "skip",
+      "deploy": "pass-historical",
+      "reason": "Butuh PostgreSQL arsip (POSTGRES_URL dari .env) — tidak tersedia di worktree bersih; skip di sana"
+    },
+    {
+      "file": "tests/archive-query-date.test.js",
+      "name": "S4b sort relevance tanpa keyword: terbaru dulu (timestamp DESC)",
+      "classification": "lingkungan",
+      "worktree": "skip",
+      "deploy": "pass-historical",
+      "reason": "Butuh PostgreSQL arsip (POSTGRES_URL dari .env) — tidak tersedia di worktree bersih; skip di sana"
+    },
+    {
+      "file": "tests/archive-query-date.test.js",
+      "name": "S5 pencarian relevansi lama tetap bekerja (tanpa tanggal)",
+      "classification": "lingkungan",
+      "worktree": "skip",
+      "deploy": "pass-historical",
+      "reason": "Butuh PostgreSQL arsip (POSTGRES_URL dari .env) — tidak tersedia di worktree bersih; skip di sana"
+    },
+    {
+      "file": "tests/archive-query-date.test.js",
+      "name": "S6 sender saito pada 4 Des: hanya pesan saito",
+      "classification": "lingkungan",
+      "worktree": "skip",
+      "deploy": "pass-historical",
+      "reason": "Butuh PostgreSQL arsip (POSTGRES_URL dari .env) — tidak tersedia di worktree bersih; skip di sana"
+    },
+    {
+      "file": "tests/eval-golden.test.js",
+      "name": "[arsip] pencarian \"oc baru\" mengembalikan baris (DB read-only)",
+      "classification": "lingkungan",
+      "worktree": "skip",
+      "deploy": "pass-historical",
+      "reason": "Butuh PostgreSQL arsip (POSTGRES_URL dari .env) — tidak tersedia di worktree bersih; skip di sana"
+    },
+    {
+      "file": "tests/eval-golden.test.js",
+      "name": "[arsip] pencarian dengan groupJid staff hanya menyentuh tabel tier itu (DB read-only)",
+      "classification": "lingkungan",
+      "worktree": "skip",
+      "deploy": "pass-historical",
+      "reason": "Butuh PostgreSQL arsip (POSTGRES_URL dari .env) — tidak tersedia di worktree bersih; skip di sana"
+    },
+    {
+      "file": "tests/eval-golden.test.js",
+      "name": "[arsip] getArchiveMessages tanggal 30 Nov hanya mengembalikan 30 Nov (DB read-only)",
+      "classification": "lingkungan",
+      "worktree": "skip",
+      "deploy": "pass-historical",
+      "reason": "Butuh PostgreSQL arsip (POSTGRES_URL dari .env) — tidak tersedia di worktree bersih; skip di sana"
+    },
+    {
+      "file": "tests/eval-golden.test.js",
+      "name": "[arsip] direktori member grup staff punya ratusan nama (DB read-only)",
+      "classification": "lingkungan",
+      "worktree": "skip",
+      "deploy": "pass-historical",
+      "reason": "Butuh PostgreSQL arsip (POSTGRES_URL dari .env) — tidak tersedia di worktree bersih; skip di sana"
+    },
+    {
+      "file": "tests/eval-golden.test.js",
+      "name": "[fallback] fallback diaktifkan di konfigurasi",
+      "classification": "lingkungan",
+      "worktree": "skip",
+      "deploy": "pass",
+      "reason": "AI_FALLBACK_ENABLED=true di produksi sejak keputusan 2026-12-09, terverifikasi read-only 2026-12-12. Catatan gagal sebelumnya bersumber log suite deploy 2026-12-07 (sebelum keputusan itu) dan sudah basi; tes ini wajib lolos di deploy, kegagalannya adalah regresi"
+    },
+    {
+      "file": "tests/eval-golden.test.js",
+      "name": "[fallback] model fallback ada dan berbeda dari primary",
+      "classification": "lingkungan",
+      "worktree": "skip",
+      "deploy": "pass-historical",
+      "reason": "Butuh AI_MODEL + AI_FALLBACK_MODEL dari .env; skip di worktree bersih"
+    },
+    {
+      "file": "tests/eval-golden.test.js",
+      "name": "[fallback] kunci fallback tersedia (hanya diperiksa keberadaannya)",
+      "classification": "lingkungan",
+      "worktree": "skip",
+      "deploy": "pass-historical",
+      "reason": "Butuh AI_FALLBACK_API_KEY dari .env (hanya keberadaan/panjang diperiksa); skip di worktree bersih"
+    },
+    {
+      "file": "tests/eval-golden.test.js",
+      "name": "[anggaran] model vision bukan kanal mati ag/gemini-3.8-flash",
+      "classification": "lingkungan",
+      "worktree": "skip",
+      "deploy": "unknown",
+      "reason": "Butuh AI_VISION_MODEL dari .env; skip di worktree bersih. Kandidat kegagalan deploy tak teridentifikasi — verifikasi dari TAP deploy berikutnya"
+    },
+    {
+      "file": "tests/list-directory.test.js",
+      "name": "S8 list_directory kind=groups: hanya grup publik, tanpa nama grup staff",
+      "classification": "lingkungan",
+      "worktree": "skip",
+      "deploy": "pass-historical",
+      "reason": "Butuh SQLite gatekeeper lokal data/allyssea.sqlite; tidak ada di worktree bersih"
+    },
+    {
+      "file": "tests/list-directory.test.js",
+      "name": "S9 list_directory kind=members Guide: total konsisten, tanpa JID mentah",
+      "classification": "lingkungan",
+      "worktree": "skip",
+      "deploy": "unknown",
+      "reason": "Butuh PostgreSQL arsip (POSTGRES_URL dari .env) — tidak tersedia di worktree bersih; skip di sana. Nama/assertion diganti di PR ini dari angka beku 163 member (data live, gagal permanen di deploy sejak 2026-12-07) ke konsistensi internal; hasil deploy sesudah perbaikan belum terverifikasi"
+    },
+    {
+      "file": "tests/list-directory.test.js",
+      "name": "S9b kind=members limit default 50: total konsisten, partial true",
+      "classification": "lingkungan",
+      "worktree": "skip",
+      "deploy": "unknown",
+      "reason": "Butuh PostgreSQL arsip (POSTGRES_URL dari .env) — tidak tersedia di worktree bersih; skip di sana. Sama seperti S9: angka beku 163 diganti konsistensi internal; hasil deploy belum terverifikasi"
+    },
+    {
+      "file": "tests/staff-directory.test.js",
+      "name": "listDirectoryMembersWithJids (DB): mengembalikan JID internal + total konsisten",
+      "classification": "lingkungan",
+      "worktree": "skip",
+      "deploy": "unknown",
+      "reason": "Butuh PostgreSQL arsip (POSTGRES_URL dari .env) — tidak tersedia di worktree bersih; skip di sana"
+    },
+    {
+      "file": "tests/chlona-visual.test.js",
+      "name": "perpustakaan nyata: 210 potret, semua dalam batas kirim",
+      "classification": "lingkungan",
+      "worktree": "skip",
+      "deploy": "pass",
+      "reason": "Butuh visual/Chlona (git-ignored); skip di worktree bersih, wajib lolos di deploy"
+    },
+    {
+      "file": "tests/utility-fun.test.js",
+      "name": "potret mengirim satu potret kurasi dengan caption",
+      "classification": "lingkungan",
+      "worktree": "skip",
+      "deploy": "pass",
+      "reason": "Butuh visual/Chlona (git-ignored); skip di worktree bersih, wajib lolos di deploy"
+    }
+  ],
+  "flakyKnown": [
+    {
+      "file": "tests/turn-deadline.test.js",
+      "name": "A-H4 §8.1/G2: semaphore penuh menolak jujur, slot bebas setelah turn selesai",
+      "classification": "flaky",
+      "evidence": "Muncul sebagai satu-satunya gagal ekstra pada run worktree 2026-12-11 (vision-after, 21 gagal) dan log deploy 2026-12-07; lolos pada run penuh 2026-12-12",
+      "scope": "node"
+    },
+    {
+      "file": "tests/arcade-router.contract.test.ts",
+      "name": "W-H2 PR-1: Fisherman Day 1/3/5 reminder DM is delivered exactly once by the dawn runner (useDawnTransition:true)",
+      "classification": "flaky",
+      "evidence": "Flaky dikenal W-H2 menurut audit total 2026-12-12; gagal pada run vitest penuh 2026-12-12 (551/552) di worktree ini, lolos rerun terisolasi. Suite vitest, bukan baseline node",
+      "scope": "vitest"
+    },
+    {
+      "file": "tests/blackjack-rules.test.ts",
+      "name": "(blackjack — suite vitest tests/blackjack-rules.test.ts, di luar cakupan node --test)",
+      "classification": "flaky",
+      "evidence": "Flaky blackjack menurut audit total 2026-12-12; suite vitest, bukan baseline node ini. Dicatat agar tidak tertukar dengan regresi node",
+      "scope": "vitest"
+    }
+  ],
+  "unidentifiedDeployFailure": {
+    "count": 2,
+    "since": "satu sejak deploy PR #86, 2026-12-11; satu lagi belum diketahui sejak kapan (sebelumnya tertutup hitungan fallback yang basi)",
+    "action": "Tangkap TAP node --test penuh pada deploy berikutnya dan cocokkan dengan scripts/check-node-test-baseline.mjs --env deploy; perbarui entri unknown menjadi pass/fail berdasarkan bukti itu"
+  },
+  "rules": [
+    "Gate membandingkan identitas (file + nama tes), bukan jumlah. Kegagalan di luar daftar yang diizinkan untuk lingkungan itu = gagal gate.",
+    "Entri resolvedInThisChange wajib lolos di worktree bersih; bila gagal lagi itu regresi baru, bukan baseline.",
+    "Entri environmentDependent wajib skip atau lolos di worktree bersih; di deploy, hanya yang deploy=fail yang boleh gagal.",
+    "Entri flakyKnown boleh gagal tetapi selalu dilaporkan; flaky yang gagal terus-menerus harus diklasifikasi ulang.",
+    "Perbarui file ini dalam PR yang sama dengan perubahan perilaku/tes yang mengubah baseline, dengan bukti run."
+  ]
+}

@@ -26,7 +26,8 @@ function createHarness() {
     async close() {},
   }
   const events = new EventBus(logger)
-  const commands = new CommandRegistry(config, logger, whatsapp, { get() { throw new Error('service unavailable') } }, events)
+  const services = { has: () => false, get() { throw new Error('service unavailable') } }
+  const commands = new CommandRegistry(config, logger, whatsapp, services, events)
 
   createAiPlugin({
     transport: async (request) => {
@@ -38,7 +39,7 @@ function createHarness() {
     config,
     events,
     commands,
-    services: { get() { throw new Error('service unavailable') } },
+    services,
   })
 
   mediaPlugin.load?.({
@@ -46,7 +47,7 @@ function createHarness() {
     config,
     events,
     commands,
-    services: { get() { throw new Error('service unavailable') } },
+    services,
   })
 
   return { commands, whatsapp, sent, prompts }
@@ -74,7 +75,7 @@ test('Omni-AI dispatches plain text prompt to AI handler', async () => {
   const harness = createHarness()
   await harness.commands.dispatch(message('!ai siapa penemu lampu?'))
   assert.equal(harness.prompts.length, 1)
-  assert.equal(harness.prompts[0].userMessage, 'siapa penemu lampu?')
+  assert.match(harness.prompts[0].userMessage, /^\[NOW_WIB: .*\] siapa penemu lampu\?$/s)
   assert.match(harness.sent.at(-1)?.text ?? '', /AI response for/)
   assert.equal(harness.sent.at(-1)?.text.includes('🤖 *Allybot AI*'), false)
 })

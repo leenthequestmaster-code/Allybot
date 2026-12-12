@@ -53,7 +53,9 @@ test('AI translate rejects missing separator without contacting provider', async
 test('AI summarize rejects oversized explicit text before provider call', async () => {
   const harness = createHarness()
 
-  await harness.commands.dispatch(message(`!summarize ${'x'.repeat(1_201)}`, '6281200000001@s.whatsapp.net'))
+  // Batas input AI sekarang MAX_AI_INPUT_LENGTH = 8_000 (src/ai-handler.ts);
+  // teks di atas batas harus ditolak sebelum provider dipanggil.
+  await harness.commands.dispatch(message(`!summarize ${'x'.repeat(8_001)}`, '6281200000001@s.whatsapp.net'))
 
   assert.equal(harness.prompts.length, 0)
   assert.match(harness.whatsapp.sent[0].text, /Format: !summarize <teks>/)
