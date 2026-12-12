@@ -24,8 +24,9 @@ di deploy mereka jalan sungguhan. Karena itu baseline dicatat per lingkungan,
 bukan satu angka.
 
 Rekonsiliasi 22 gagal deploy ada di `tests/known-failures.json`
-(`environments.deploy.reconciliation`), termasuk **1 kegagalan deploy yang
-belum teridentifikasi** sejak deploy PR #86. Jangan menebak identitasnya:
+(`environments.deploy.reconciliation`), termasuk **2 kegagalan deploy yang
+belum teridentifikasi** (satu sejak deploy PR #86; satu lagi sebelumnya
+tertutup hitungan fallback yang basi — lihat koreksi di bawah). Jangan menebak identitasnya:
 tangkap TAP penuh pada deploy berikutnya dan cocokkan.
 
 ## Klasifikasi hasil audit 2026-12-12
@@ -37,8 +38,11 @@ tangkap TAP penuh pada deploy berikutnya dan cocokkan.
 - **Lingkungan (2 potret + 24 skip)**: butuh `visual/`, `.env`, PostgreSQL,
   atau SQLite lokal. Potret kini skip eksplisit bila `visual/` tidak ada.
   S9/S9b memakai angka member beku 163 (data live) — diganti konsistensi
-  internal. `[fallback] fallback diaktifkan` tetap gagal di deploy karena
-  env produksi bukan `true`; itu keputusan konfigurasi, dicatat apa adanya.
+  internal. `[fallback] fallback diaktifkan` wajib lolos di deploy:
+  `AI_FALLBACK_ENABLED=true` sejak keputusan 2026-12-09, terverifikasi
+  read-only 2026-12-12. Catatan gagal dari log deploy 2026-12-07 sudah basi
+  dan dikoreksi; konsekuensinya kegagalan deploy tak teridentifikasi
+  berjumlah 2, bukan 1.
 - **Flaky dikenal**: semaphore A-H4, Fisherman W-H2, blackjack (vitest).
   Boleh gagal, selalu dilaporkan; gagal terus-menerus = klasifikasi ulang.
 - **Rusak sungguhan (bug nyata)**: tidak ditemukan di antara 20 kegagalan
@@ -68,7 +72,7 @@ Deploy script produksi **tidak diubah** oleh PR ini. Usulan untuk tiket
 deploy: simpan TAP `node --test` (jangan dibuang), jalankan pembanding
 `--env deploy` sebagai gate menggantikan toleransi jumlah, dan gagalkan
 deploy hanya pada kegagalan tak dikenal. Run pertama sesudah itu sekaligus
-mengidentifikasi kegagalan deploy ke-22 yang belum dikenal.
+mengidentifikasi 2 kegagalan deploy yang belum dikenal.
 
 ## Aturan memperbarui baseline
 

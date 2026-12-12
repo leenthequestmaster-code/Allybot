@@ -28,7 +28,7 @@
         "skipped": 0,
         "at": "deploy PR #91, 2026-12-12"
       },
-      "reconciliation": "22 gagal deploy = 18 gagal inti worktree (20 dikurangi 2 potret yang lolos dengan visual/) + [fallback] diaktifkan + S9 + S9b (angka beku 163, diperbaiki di PR ini) + 1 kegagalan belum teridentifikasi. Identitas 3 pertama dari log suite lingkungan deploy 2026-12-07; yang ke-22 muncul sejak deploy PR #86 (2026-12-11, hitungan 21 menjadi 22) tanpa perubahan tes node. Kandidat: tes bergantung env/data yang outcome deploy-nya unknown di bawah, atau flaky yang deterministik di bawah beban produksi. Tiket deploy berikutnya wajib menangkap TAP penuh untuk mengidentifikasinya — jangan menebak."
+      "reconciliation": "22 gagal deploy = 18 gagal inti worktree (20 dikurangi 2 potret yang lolos dengan visual/) + S9 + S9b (angka beku 163, diperbaiki di PR ini) + 2 kegagalan belum teridentifikasi. Koreksi 2026-12-12: entri [fallback] semula dihitung gagal dari log suite deploy 2026-12-07, tetapi AI_FALLBACK_ENABLED=true di produksi sejak keputusan 2026-12-09 (terverifikasi read-only 2026-12-12), jadi tes fallback seharusnya lolos di deploy dan kegagalan tak teridentifikasi berjumlah 2, bukan 1. Satu di antaranya muncul sejak deploy PR #86 (2026-12-11, hitungan 21 menjadi 22) tanpa perubahan tes node; identitas keduanya belum diketahui. Kandidat: tes bergantung env/data yang outcome deploy-nya unknown di bawah, atau flaky yang deterministik di bawah beban produksi. Tiket deploy berikutnya wajib menangkap TAP penuh untuk mengidentifikasinya — jangan menebak."
     }
   },
   "resolvedInThisChange": [
@@ -327,8 +327,8 @@
       "name": "[fallback] fallback diaktifkan di konfigurasi",
       "classification": "lingkungan",
       "worktree": "skip",
-      "deploy": "fail",
-      "reason": "Env produksi AI_FALLBACK_ENABLED ada tetapi bukan 'true' (gagal di log suite lingkungan deploy 2026-12-07). Apakah fallback bot harus aktif adalah keputusan konfigurasi — failover kini juga di lapis router/gateway. Tidak diubah di tiket ini"
+      "deploy": "pass",
+      "reason": "AI_FALLBACK_ENABLED=true di produksi sejak keputusan 2026-12-09, terverifikasi read-only 2026-12-12. Catatan gagal sebelumnya bersumber log suite deploy 2026-12-07 (sebelum keputusan itu) dan sudah basi; tes ini wajib lolos di deploy, kegagalannya adalah regresi"
     },
     {
       "file": "tests/eval-golden.test.js",
@@ -427,8 +427,8 @@
     }
   ],
   "unidentifiedDeployFailure": {
-    "count": 1,
-    "since": "deploy PR #86, 2026-12-11",
+    "count": 2,
+    "since": "satu sejak deploy PR #86, 2026-12-11; satu lagi belum diketahui sejak kapan (sebelumnya tertutup hitungan fallback yang basi)",
     "action": "Tangkap TAP node --test penuh pada deploy berikutnya dan cocokkan dengan scripts/check-node-test-baseline.mjs --env deploy; perbarui entri unknown menjadi pass/fail berdasarkan bukti itu"
   },
   "rules": [
