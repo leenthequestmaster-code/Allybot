@@ -55,6 +55,7 @@ import { AllybotMemoryService } from '../../services/allybot-memory-service.js'
 import { AllysseaAgentService, PerChatTurnConcurrencyError, PER_CHAT_BUSY_MESSAGE, TurnConcurrencyError, TURN_BUSY_MESSAGE, type DeferredAgentDispatch } from '../../services/allyssea-agent-service.js'
 import { detectChlonaWake } from '../../services/chlona-wake-gate.js'
 import { LivingModeratorService } from '../../services/living-moderator-service.js'
+import type { ProactiveReactionService } from '../../services/proactive-reaction-service.js'
 import {
   buildNowWibHeader,
   buildPersonaSystemPrompt,
@@ -1122,6 +1123,23 @@ export function createAiPlugin(options: AiPluginOptions = {}): Plugin {
         return undefined
       }
 
+      // Reaksi proaktif (Fase A): service di-resolve lazy + di-cache;
+      // lookup gagal = fitur diam, jalur turn tidak pernah terganggu.
+      let proactiveReactionService: ProactiveReactionService | undefined
+      const getProactiveReactionService = (): ProactiveReactionService | undefined => {
+        if (proactiveReactionService) return proactiveReactionService
+        if (typeof context.services?.has === 'function' && context.services.has('proactive-reactions')) {
+          try {
+            proactiveReactionService =
+              context.services.get<ProactiveReactionService>('proactive-reactions')
+            return proactiveReactionService
+          } catch {
+            return undefined
+          }
+        }
+        return undefined
+      }
+
       const resolvePrefix = (message: CoreMessage): string => {
         if (isGroupJid(message.remoteJid) && typeof context.services?.has === 'function' && context.services.has('group-configuration')) {
           try {
@@ -1619,7 +1637,25 @@ export function createAiPlugin(options: AiPluginOptions = {}): Plugin {
             detection.reason,
           )
         }
-        if (!detection.triggered) return
+        if (!detection.triggered) {
+          // Fase A reaksi proaktif: pesan grup yang tidak membangunkan
+          // Chlona boleh dipertimbangkan untuk satu reaksi emoji
+          // spontan. Fire-and-forget sesudah keputusan wake selesai:
+          // tidak menahan semaphore turn, tidak memperlambat balasan,
+          // dan pesan wake tidak pernah sampai sini (ack ⏳/✅ aman).
+          // Kill switch/opt-in/shadow semuanya di dalam service.
+          try {
+            if (isGroupJid(message.remoteJid)) void getProactiveReactionService()
+              ?.consider(message, {
+                mentionsBotToken: detection.mentionsBotToken,
+                commandPrefixes: [prefix, context.config.commandPrefix],
+              })
+              .catch(() => {})
+          } catch {
+            // Reaksi proaktif tidak pernah menggagalkan listener.
+          }
+          return
+        }
 
         const senderJid = message.senderJid ?? message.remoteJid
         // P1.3 (b) cooldown per (chat, sender) — samakan dengan !ai (3 detik).

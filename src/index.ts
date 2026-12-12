@@ -68,6 +68,7 @@ import { AllysseaRpBridgeService } from './services/allyssea-rp-bridge.js'
 import { SandboxComputeService } from './services/sandbox-compute-service.js'
 import { AllysseaAgentService } from './services/allyssea-agent-service.js'
 import { LivingModeratorService } from './services/living-moderator-service.js'
+import { ProactiveReactionService } from './services/proactive-reaction-service.js'
 import { SleepConsolidationService } from './services/sleep-consolidation-service.js'
 import { ReminderService } from './services/reminder-service.js'
 import { NoteService } from './services/note-service.js'
@@ -229,6 +230,17 @@ async function main(): Promise<void> {
       baseUrl: config.AI_BASE_URL,
       modelId: config.AI_MODEL,
       logger,
+    }),
+  )
+  // Reaksi proaktif Chlona (Fase A): selalu terdaftar supaya admin
+  // bisa opt-in grup kapan pun, tapi kill switch env
+  // PROACTIVE_REACTIONS default OFF dan shadow default ON di dalam
+  // service — terdaftar bukan berarti aktif/mengirim.
+  framework.registerService(
+    new ProactiveReactionService({
+      databasePath: config.DATABASE_PATH,
+      logger,
+      whatsapp,
     }),
   )
   framework.registerService(new RemoteOpsService(config.DATABASE_PATH, logger, config.BOT_OWNER_JID, whatsapp))
