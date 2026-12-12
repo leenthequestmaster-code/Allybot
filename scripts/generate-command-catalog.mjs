@@ -125,7 +125,7 @@ function isolateLegacyBoot() {
   return { hooks, replaced, expected: [...modules.keys()] }
 }
 
-const SERVICE_NAMES = ['afk', 'suggestion', 'group-configuration', 'developer-mode', 'platform-guardrails', 'group-moderation', 'redis', 'group-safety', 'group-moderation-suite', 'chat-history', 'downloader', 'quota', 'community', 'chess', 'minigames', 'arcade', 'reminder', 'note', 'aegis-queue', 'menfess', 'video']
+const SERVICE_NAMES = ['afk', 'suggestion', 'group-configuration', 'developer-mode', 'platform-guardrails', 'group-moderation', 'redis', 'group-safety', 'group-moderation-suite', 'chat-history', 'downloader', 'quota', 'roles', 'community', 'chess', 'minigames', 'arcade', 'reminder', 'note', 'aegis-queue', 'menfess', 'video']
 
 function stubService(name) {
   const target = () => undefined
@@ -211,6 +211,7 @@ async function pluginSteps(whatsapp, scenario, mods) {
   add('menu', mods.menuPlugin)
   add('group', mods.groupPlugin)
   add('community', mods.createCommunityPlugin(whatsapp))
+  add('roles', mods.rolesPlugin)
   add('remote-ops', mods.remoteOpsPlugin)
   add('welcome-leave', mods.createWelcomeLeavePlugin(whatsapp))
   add('group-safety', mods.createGroupSafetyPlugin(whatsapp))
@@ -263,6 +264,7 @@ async function importPluginModules() {
     { toolsSearchPlugin },
     { createAfkPlugin },
     { createCommunityPlugin },
+    { rolesPlugin },
     { remoteOpsPlugin },
     { createSuggestPlugin },
     { createMenfessPlugin },
@@ -302,6 +304,7 @@ async function importPluginModules() {
     import(dist('framework/plugins/tools-search.js')),
     import(dist('framework/plugins/afk.js')),
     import(dist('framework/plugins/community.js')),
+    import(dist('framework/plugins/roles.js')),
     import(dist('framework/plugins/remote-ops.js')),
     import(dist('framework/plugins/suggest.js')),
     import(dist('framework/plugins/menfess.js')),
@@ -327,7 +330,7 @@ async function importPluginModules() {
     createWelcomeLeavePlugin, createGroupSafetyPlugin, createGroupModerationPlugin,
     createModerationSuitePlugin, createGroupSetupMissionPlugin, utilityPlugin,
     userToolsPlugin, mediaPlugin, createMediaPlugin, toolsSearchPlugin,
-    createAfkPlugin, createCommunityPlugin, remoteOpsPlugin, createSuggestPlugin,
+    createAfkPlugin, createCommunityPlugin, rolesPlugin, remoteOpsPlugin, createSuggestPlugin,
     createMenfessPlugin, createRekapPlugin, createChessPlugin, createMinigamesPlugin,
     createArcadePlugin, reminderPlugin, certificatePlugin, exifPlugin,
     downloaderPlugin, quranPlugin, sholatPlugin, doaPlugin, createVideoPlugin,

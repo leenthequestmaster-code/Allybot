@@ -616,44 +616,8 @@ export const groupPlugin: Plugin = {
 
 
 
-    context.commands.register({
-      name: 'role',
-      description: 'Show your role or the role of a mentioned member',
-      category: 'group',
-      menuOrder: 9,
-      handler: async (commandContext) => {
-        if (!(await requireGroupStructured(commandContext))) return
-        const metadata = await commandContext.whatsapp.getGroupMetadata(commandContext.message.remoteJid)
-        const target = targetJid(commandContext)
-        const participant = findParticipant(metadata, target)
-        if (!participant) {
-          await replyStructured(
-            commandContext,
-            { kind: 'error', message: 'Role pengguna tidak ditemukan di metadata grup.' },
-            'Role pengguna tidak ditemukan di metadata grup.',
-          )
-          return
-        }
-        await replyStructured(
-          commandContext,
-          {
-            kind: 'info',
-            title: 'User Role',
-            fields: [
-              { label: 'User', value: userLabel(participant.jid) },
-              { label: 'Role', value: roleLabel(commandContext, participant) },
-            ],
-          },
-          [
-            '*User Role*',
-            `• *User* : ${userLabel(participant.jid)}`,
-            `• *Role* : ${roleLabel(commandContext, participant)}`,
-            '*© Allyssea Roleplay Community*',
-          ].join('\n'),
-          mentionOptions([participant.jid]),
-        )
-      },
-    })
+    // !role kini milik sistem roles & moderation (plugins/roles.ts):
+    // info role OOC/IC/capability menggantikan tampilan role WA lama.
 
     context.commands.register({
       name: 'permissions',
