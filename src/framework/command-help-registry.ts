@@ -442,43 +442,6 @@ export const COMMAND_HELP_MAP: Readonly<Record<string, CommandHelpEntry>> = {
     type: 'R',
   },
 
-  // --- KARAKTER CERITA & EKONOMI ---
-  character: {
-    summary: 'Lihat biodata dan status tokoh cerita milikmu',
-    description: 'Tampilkan lembar biodata tokoh ceritamu, nama peran, tingkat level, dan sisa poin kemampuan.',
-    usage: 'Cukup ketik !character di ruang obrolan.',
-    examples: ['!character'],
-    type: 'N',
-  },
-  stats: {
-    summary: 'Cek sebaran poin kekuatan dan ketahanan tokoh ceritamu',
-    description: 'Periksa statistik kekuatan fisik, kecerdasan, kelincahan, dan ketahanan tokoh milikmu secara rinci.',
-    usage: 'Cukup ketik !stats.',
-    examples: ['!stats'],
-    type: 'N',
-  },
-  daftar: {
-    summary: 'Buka formulir pembuatan tokoh cerita baru',
-    description: 'Mulai petualangan ceritamu dengan mendaftarkan nama, latar belakang, dan keahlian tokoh baru.',
-    usage: 'Cukup ketik !daftar lalu ikuti petunjuk yang diberikan oleh bot.',
-    examples: ['!daftar'],
-    type: 'N',
-  },
-  vela: {
-    summary: 'Periksa sisa uang Vela yang tersimpan di kantongmu',
-    description: 'Cek jumlah uang tunai Vela yang siap kamu belanjakan atau bagikan kepada teman di obrolan.',
-    usage: 'Cukup ketik !vela.',
-    examples: ['!vela'],
-    type: 'N',
-  },
-  bank: {
-    summary: 'Periksa tabungan aman milikmu di bank komunitas',
-    description: 'Lihat catatan saldo simpanan yang kamu tabung di perbankan agar aman dari pemotongan harian.',
-    usage: 'Cukup ketik !bank.',
-    examples: ['!bank'],
-    type: 'N',
-  },
-
   // --- HIBURAN & PERMAINAN (FUN) ---
   catur: {
     summary: 'Main catur FIDE melawan teman atau AI Stockfish',
@@ -637,8 +600,8 @@ export const COMMAND_HELP_MAP: Readonly<Record<string, CommandHelpEntry>> = {
     type: 'C',
   },
   werewolf: {
-    summary: 'Main Werewolf v2 (12 peran, 3 faksi) dengan voting rahasia DM & Award Ceremony',
-    description: 'Permainan deduksi sosial Werewolf v2 untuk 5–16 pemain dengan 12 peran (Villager, Seer, Guardian, Sheriff, Mayor, Tracker, Werewolf, Alpha Wolf, Infected, Jester, Executioner, Serial Killer) dan 3 faksi (Warga Desa, Serigala, Netral). Alur meliputi prolog, kartu peran & aksi malam via DM, investigasi siang di grup, voting anonim terkunci via DM, moderasi arena (penonton dibisukan, larangan media/stiker/forward 2× peringatan = eliminasi), serta upacara penghargaan (Award Ceremony) di akhir pertandingan.',
+    summary: 'Main Werewolf v2 (25 peran, 3 faksi) dengan voting rahasia DM & Award Ceremony',
+    description: 'Permainan deduksi sosial Werewolf v2 untuk 5–16 pemain dengan 25 peran (Villager, Seer, Guardian, Sheriff, Mayor, Tracker, Hunter, Apprentice Seer, Jailer, Judge, Knight, Trapper, Bait, Fisherman, Werewolf, Alpha Wolf, Infected, Mad Wolf, Jester, Executioner, Serial Killer, Survivor, Servant, Gambler, Lone Wolf) dan 3 faksi (Warga Desa, Serigala, Netral). Alur meliputi prolog, kartu peran & aksi malam via DM, investigasi siang di grup, voting anonim terkunci via DM, moderasi arena (penonton dibisukan, larangan media/stiker/forward 2× peringatan = eliminasi), serta upacara penghargaan (Award Ceremony) di akhir pertandingan.',
     usage: 'Format: !ww start (buka/mulai) | !ww join | !ww reveal | siap vote | !ww status | !ww stop',
     examples: ['!ww start', '!ww join', '!ww reveal', '!ww stop'],
     note: 'Bot wajib menjadi admin grup (5–16 pemain). Aksi malam dan surat suara voting dikirim secara rahasia lewat DM ke bot.',

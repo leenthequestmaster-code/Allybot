@@ -152,8 +152,8 @@ export function truncateSpeechText(text: string, maxLength = 500): string {
 
 
 /**
- * Economy mutation and sensitive commands that MUST be typed manually with a prefix
- * (e.g. `!pay`, `!bank`, `!taxbayar`) to prevent accidental transfers via natural language.
+ * Transaksi saldo dan command sensitif tidak boleh dieksekusi AI secara
+ * otomatis lewat bahasa natural demi keamanan saldo pengguna.
  */
 // Daftar manual-only: single source of truth di
 // `src/framework/agent-dispatch-policy.ts` (Fase 3 Wave 1 A-H1 / RC-1).
@@ -1249,10 +1249,10 @@ export function createAiPlugin(options: AiPluginOptions = {}): Plugin {
           return
         }
 
-        // Guardrail: Block automatic execution of Vela transfers / Bank / Tax mutations
+        // Guardrail: blokir eksekusi otomatis transaksi saldo (transfer/bank/pajak)
         if (isManualOnlyTransactionIntent(rawPrompt)) {
           await commandContext.reply(
-            `🛡️ Demi keamanan saldo Vela kamu, transaksi seperti transfer, bank, atau pembayaran pajak tetap wajib diketik manual pakai command ya (misalnya *${commandContext.prefix}pay @user nominal* atau *${commandContext.prefix}bank*)~`,
+            `🛡️ Demi keamanan saldo kamu, transaksi seperti transfer, bank, atau pembayaran pajak tidak bisa kujalankan otomatis ya~`,
           )
           return
         }
@@ -1475,7 +1475,7 @@ export function createAiPlugin(options: AiPluginOptions = {}): Plugin {
             const cmdArgs = (cmdMatch[2] ?? '').trim()
             if (isManualOnlyTransactionIntent(`${cmdName} ${cmdArgs}`)) {
               await commandContext.reply(
-                `🛡️ Demi keamanan saldo Vela kamu, transaksi seperti *${commandContext.prefix}${cmdName}* wajib diketik manual pakai command ya~`,
+                `🛡️ Demi keamanan saldo kamu, transaksi saldo tidak bisa kujalankan otomatis ya~`,
               )
               // Observabilitas STT (PR feat/stt-observability): turn
               // [RUN_CMD:] yang di-dispatch tidak pernah appendExchange —
@@ -1851,11 +1851,11 @@ export function createAiPlugin(options: AiPluginOptions = {}): Plugin {
           return
         }
 
-        // Guardrail: Block automatic execution of Vela transfers / Bank / Tax mutations
+        // Guardrail: blokir eksekusi otomatis transaksi saldo (transfer/bank/pajak)
         if (isManualOnlyTransactionIntent(instruction)) {
           await whatsapp.sendText(
             message.remoteJid,
-            `🛡️ Demi keamanan saldo Vela kamu, transaksi seperti transfer, bank, atau pembayaran pajak tetap wajib diketik manual pakai command ya (misalnya *${prefix}pay @user nominal* atau *${prefix}bank*)~`,
+            `🛡️ Demi keamanan saldo kamu, transaksi seperti transfer, bank, atau pembayaran pajak tidak bisa kujalankan otomatis ya~`,
           )
           return
         }
@@ -2038,7 +2038,7 @@ export function createAiPlugin(options: AiPluginOptions = {}): Plugin {
             if (isManualOnlyTransactionIntent(`${cmdName} ${cmdArgs}`)) {
               await whatsapp.sendText(
                 message.remoteJid,
-                `🛡️ Demi keamanan saldo Vela kamu, transaksi seperti *${prefix}${cmdName}* wajib diketik manual pakai command ya~`,
+                `🛡️ Demi keamanan saldo kamu, transaksi saldo tidak bisa kujalankan otomatis ya~`,
               )
               // Observabilitas STT (PR feat/stt-observability): turn
               // [RUN_CMD:] yang di-dispatch tidak pernah appendExchange —

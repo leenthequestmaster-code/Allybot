@@ -282,7 +282,7 @@ test('@Allybot Smart Command Router executes public !menu commands via fast-path
   assert.equal(executedCommands[1].name, 'play')
   assert.deepEqual(executedCommands[1].args, ['Duka', 'Last', 'Child'])
 
-  // 3. Economy mutation command (!pay) MUST be blocked from @Allybot router and require manual !pay
+  // 3. Transaksi saldo (!pay) MUST be blocked from @Allybot router (tidak dieksekusi otomatis)
   await wa.emitMessage({
     id: 'msg-nl-pay-blocked',
     remoteJid: '120363000000000001@g.us',
@@ -293,7 +293,7 @@ test('@Allybot Smart Command Router executes public !menu commands via fast-path
   })
 
   assert.equal(executedCommands.length, 2) // pay was NOT executed!
-  assert.match(wa.sent.at(-1).text, /wajib diketik manual pakai command/i)
+  assert.match(wa.sent.at(-1).text, /tidak bisa kujalankan otomatis/i)
 
   // 4. Admin command (!kick) is excluded by isAllowedPublicMenuCommand
   assert.equal(

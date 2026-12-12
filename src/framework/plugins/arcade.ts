@@ -675,12 +675,12 @@ export const ARCADE_GAME_GUIDES: Partial<Record<ArcadeGameType, (prefix: string)
   ].join('\n'),
 
   werewolf: (p) => [
-    '🐺 *WEREWOLF V2 — 12 PERAN & 3 FAKSI*',
+    '🐺 *WEREWOLF V2 — 25 PERAN & 3 FAKSI*',
     '',
     'Permainan deduksi sosial untuk *5–16 pemain* (bot wajib admin grup).',
-    '• *Warga Desa:* Villager, Seer, Guardian, Sheriff, Mayor, Tracker',
-    '• *Serigala:* Werewolf, Alpha Wolf (Bloodlust 2x), Infected (True Sleeper Malam 3)',
-    '• *Netral:* Jester, Executioner, Serial Killer',
+    '• *Warga Desa:* Villager, Seer, Guardian, Sheriff, Mayor, Tracker, Hunter, Apprentice Seer, Jailer, Judge, Knight, Trapper, Bait, Fisherman',
+    '• *Serigala:* Werewolf, Alpha Wolf (Bloodlust 2x), Infected (True Sleeper Malam 3), Mad Wolf',
+    '• *Netral:* Jester, Executioner, Serial Killer, Survivor, Servant, Gambler, Lone Wolf',
     '',
     '*Alur Permainan:*',
     `1. Buka lobi: \`${p}ww start\` | Gabung: \`${p}ww join\` (atau ketik \`join\`)`,
@@ -3036,7 +3036,7 @@ export function createArcadePlugin(
       context.commands.register({
         name: 'werewolf',
         aliases: ['ww'],
-        description: 'Werewolf v2: 12 peran, 3 faksi, investigasi siang, voting rahasia DM & Award Ceremony',
+        description: 'Werewolf v2: 25 peran, 3 faksi, investigasi siang, voting rahasia DM & Award Ceremony',
         category: 'fun',
         menuOrder: 26,
         cooldownMs: 1500,
