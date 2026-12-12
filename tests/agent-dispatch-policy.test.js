@@ -152,7 +152,7 @@ test('user-tools tidak terdaftar = tidak bisa di-dispatch; policy tidak mengkhus
   }
 })
 
-// ---------- matriks live: registry nyata (231 command, skenario test-parity) ----------
+// ---------- matriks live: registry nyata (236 command, skenario test-parity) ----------
 
 // Harness disalin dari tests/plugin-readiness.test.js (HEAD 8b74fa0).
 function isolateLegacyBoot() {
@@ -222,7 +222,7 @@ function fakeWhatsapp() {
   }
 }
 
-test('matriks 231 command: allowed vs blocked sesuai policy (registry live)', async (t) => {
+test('matriks 236 command: allowed vs blocked sesuai policy (registry live)', async (t) => {
   const isolation = isolateLegacyBoot()
   t.after(() => isolation.hooks.deregister())
   t.mock.method(globalThis, 'setInterval', () => ({ unref() {} }))
@@ -297,7 +297,7 @@ test('matriks 231 command: allowed vs blocked sesuai policy (registry live)', as
     await framework.start()
     assert.deepEqual(failures, [], 'every active plugin must load without collisions')
     const all = framework.commands.list()
-    assert.equal(all.length, 231, 'registry test-parity harus 231 command')
+    assert.equal(all.length, 236, 'registry test-parity harus 236 command')
     const byName = new Map(all.map((cmd) => [cmd.name, cmd]))
 
     // A-H1: 6 command sensitif + seluruh keluarga menfess/suggest/report.
@@ -310,6 +310,7 @@ test('matriks 231 command: allowed vs blocked sesuai policy (registry live)', as
       'replysaran', 'replyreport', 'blocksaran', 'blockreport',
       'kick', 'ban', 'mute', 'warn', 'modaction',
       'vps', 'restart', 'auth', 'broadcast', 'remoteleave', 'ai', 'vn', 'diag', 'health', 'reaksi',
+      'role', 'createrole', 'deleterole', 'tag', 'tagoptout', 'automod',
     ]
     for (const name of mustBlock) {
       const cmd = byName.get(name)
@@ -377,15 +378,15 @@ test('matriks 231 command: allowed vs blocked sesuai policy (registry live)', as
     }
     t.diagnostic(`dispatch matrix: ${allowed} allowed / ${blocked} blocked of ${all.length}`)
     t.diagnostic(`blocked: ${blockedNames.sort().join(', ')}`)
-    assert.equal(allowed + blocked, 231)
-    // Snapshot terukur dari registry live test-parity (231) + policy ini:
-    // 127 blocked dan 104 allowed. (Catatan: snapshot lama 230/126/104
-    // — +1 blocked dari !reaksi, command admin opt-in reaksi proaktif
-    // kategori moderation yang sengaja tidak bisa di-dispatch agent.)
+    assert.equal(allowed + blocked, 236)
+    // Snapshot terukur dari registry live test-parity (236) + policy ini:
+    // 133 blocked dan 103 allowed. (Catatan: +5 command moderasi/role
+    // kustom/tag/automod semua blocked, dan !role yang sebelumnya allowed
+    // kini blocked karena bisa grant/revoke role.)
     // Bila angka berubah, itu drift registry/policy yang harus diputuskan
     // sadar — bukan silent pass.
-    assert.equal(blocked, 127)
-    assert.equal(allowed, 104)
+    assert.equal(blocked, 133)
+    assert.equal(allowed, 103)
   } finally {
     await framework.stop()
     rmSync(root, { recursive: true, force: true })

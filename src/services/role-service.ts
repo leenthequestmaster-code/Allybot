@@ -17,6 +17,60 @@ export type GroupKind =
   | 'rp'
   | 'general';
 
+export interface CustomRoleDefinition {
+  readonly roleKey: string;
+  readonly displayName: string;
+  readonly description: string | null;
+  readonly color: string | null;
+  readonly emoji: string | null;
+  readonly realm: RoleRealm;
+  readonly scope: 'global';
+  readonly source: 'grant';
+  readonly oocRank: number;
+  readonly grantable: true;
+  readonly manageMinOocRank: 80;
+  readonly allowsCharacter: false;
+  readonly isMentionable: boolean;
+  readonly mentionMinOocRank: number;
+  readonly mentionCooldownSec: number;
+  readonly createdBy: string;
+  readonly createdAt: number;
+  readonly deletedAt: number | null;
+  readonly isCustom: true;
+}
+
+export type AnyRoleDefinition = RoleDefinition | CustomRoleDefinition;
+
+export interface CreateCustomRoleInput {
+  readonly name: string;
+  readonly emoji?: string | null;
+  readonly color?: string | null;
+  readonly description?: string | null;
+  readonly mentionable?: boolean;
+  readonly realm?: RoleRealm;
+  readonly rank?: number;
+}
+
+export const RESERVED_ROLE_KEYS: ReadonlySet<string> = new Set([
+  'owner', 'mod', 'moderator', 'admin', 'administrator', 'allystarian',
+  'citizens', 'citizen', 'donatur', 'donator', 'everyone', 'all', 'here',
+  'tag', 'tagall', 'hidetag', 'createrole', 'deleterole', 'role', 'roles',
+  'peran', 'tagoptout',
+]);
+
+export function slugifyRoleName(name: string): string {
+  return name
+    .normalize('NFKD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .trim()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/-+/g, '-')
+    .replace(/^-|-$/g, '')
+    .slice(0, 32)
+    .replace(/-$/g, '');
+}
+
 export interface RoleDefinition {
   readonly roleKey: RoleKey;
   readonly realm: RoleRealm;
@@ -181,6 +235,14 @@ export interface ResolvedCapability {
   expiresAt: number | null;
 }
 
+export interface ResolvedCustomRole {
+  key: string;
+  displayName: string;
+  emoji: string | null;
+  color: string | null;
+  realm: RoleRealm;
+}
+
 export interface ResolvedSubject {
   canonicalId: string | null;
   verified: boolean;
@@ -188,6 +250,7 @@ export interface ResolvedSubject {
   oocRank: number;
   oocRoles: ResolvedOocRole[];
   icRoles: ResolvedIcRole[];
+  customRoles: ResolvedCustomRole[];
   capabilities: ResolvedCapability[];
   realm: ContextRealm;
   groupKind: string | null;
@@ -202,9 +265,10 @@ export interface RoleMutationResult {
   ok: boolean;
   code: string;
   message: string;
+  roleKey?: string;
 }
 
-export type RoleAuditAction = 'grant' | 'revoke' | 'expire_cleanup' | 'denied';
+export type RoleAuditAction = 'grant' | 'revoke' | 'expire_cleanup' | 'denied' | 'create' | 'delete' | 'tag';
 
 export interface RoleAuditEntry {
   id: number;
@@ -423,6 +487,7 @@ export class RoleService implements Service {
   private readonly ownerJids: string[];
   private readonly now: () => number;
   private db: DatabaseInstance | null = null;
+  private customRoleCache: Map<string, CustomRoleDefinition> | null = null;
 
   constructor(databasePath: string, logger: Logger, options: RoleServiceOptions = {}) {
     this.databasePath = databasePath;
@@ -453,6 +518,7 @@ export class RoleService implements Service {
 
     const db = initSqliteDatabase(this.databasePath, { foreignKeys: true });
     db.exec(SCHEMA_SQL);
+    this.migrateCustomRoles(db);
     this.seedCoreRoles(db);
     this.db = db;
   }
@@ -472,6 +538,43 @@ export class RoleService implements Service {
       this.initialize();
     }
     return this.db!;
+  }
+
+  /** Migrasi guarded aditif untuk role kustom; tidak rebuild tabel lama. */
+  private migrateCustomRoles(db: DatabaseInstance): void {
+    const cols = db.prepare('PRAGMA table_info(role_definitions)').all() as Array<{ name: string }>;
+    const have = new Set(cols.map((c) => c.name));
+    const additions: Array<[string, string]> = [
+      ['display_name', 'TEXT'],
+      ['description', 'TEXT'],
+      ['color', 'TEXT'],
+      ['emoji', 'TEXT'],
+      ['is_custom', 'INTEGER NOT NULL DEFAULT 0'],
+      ['created_by', 'TEXT'],
+      ['deleted_at', 'INTEGER'],
+    ];
+    for (const [name, type] of additions) {
+      if (!have.has(name)) db.exec(`ALTER TABLE role_definitions ADD COLUMN ${name} ${type}`);
+    }
+    db.exec(`
+      CREATE TABLE IF NOT EXISTS role_admin_audit (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        ts INTEGER NOT NULL,
+        actor_id TEXT NOT NULL,
+        target_id TEXT NULL,
+        action TEXT NOT NULL,
+        role_key TEXT NOT NULL,
+        scope_group_id TEXT NOT NULL DEFAULT '',
+        character_id TEXT NULL,
+        context_group_id TEXT NULL,
+        reason TEXT NULL
+      );
+      CREATE TABLE IF NOT EXISTS role_mention_optout (
+        user_id TEXT PRIMARY KEY,
+        opted_out INTEGER NOT NULL DEFAULT 0,
+        updated_at INTEGER NOT NULL
+      );
+    `);
   }
 
   private seedCoreRoles(db: DatabaseInstance): void {
@@ -682,6 +785,7 @@ export class RoleService implements Service {
 
     const oocRoles: ResolvedOocRole[] = [];
     const icRoles: ResolvedIcRole[] = [];
+    const customRoles: ResolvedCustomRole[] = [];
 
     if (identity.isOwner) {
       oocRoles.push({ key: 'owner', source: 'config', scopeGroupId: '' });
@@ -702,6 +806,18 @@ export class RoleService implements Service {
 
       for (const grant of grants) {
         if (!isCoreRoleKey(grant.role_key)) {
+          // Role kustom: label/mention saja, TIDAK menyumbang oocRank
+          // (anti-eskalasi: rank kustom dibatasi <60 dan tak pernah staff).
+          const custom = this.getCustomRole(grant.role_key);
+          if (custom && !customRoles.some((r) => r.key === custom.roleKey)) {
+            customRoles.push({
+              key: custom.roleKey,
+              displayName: custom.displayName,
+              emoji: custom.emoji,
+              color: custom.color,
+              realm: custom.realm,
+            });
+          }
           continue;
         }
         const def = CORE_ROLES[grant.role_key];
@@ -763,6 +879,7 @@ export class RoleService implements Service {
       oocRank,
       oocRoles,
       icRoles,
+      customRoles,
       capabilities,
       realm,
       groupKind,
@@ -879,7 +996,7 @@ export class RoleService implements Service {
   ):
     | {
         ok: true;
-        roleDef: RoleDefinition;
+        roleDef: AnyRoleDefinition;
         actorId: string;
         targetId: string;
         contextGroupId: string | null;
@@ -906,16 +1023,21 @@ export class RoleService implements Service {
       return { ok: false, result: { ok: false, code, message } };
     };
 
-    // 1. Role harus grantable=1 (termasuk penolakan terarah untuk role virtual & donatur).
-    if (!isCoreRoleKey(roleKey)) {
-      const nonGrantableMsg = NON_GRANTABLE_MESSAGES[roleKey];
-      if (nonGrantableMsg) {
-        return deny('not_grantable', nonGrantableMsg, 'role_not_grantable');
+    // 1. Role harus grantable=1: core (moderator/citizens) atau kustom aktif.
+    let roleDef: AnyRoleDefinition;
+    if (isCoreRoleKey(roleKey)) {
+      roleDef = CORE_ROLES[roleKey];
+    } else {
+      const custom = this.getCustomRole(roleKey);
+      if (!custom) {
+        const nonGrantableMsg = NON_GRANTABLE_MESSAGES[roleKey];
+        if (nonGrantableMsg) {
+          return deny('not_grantable', nonGrantableMsg, 'role_not_grantable');
+        }
+        return deny('unknown_role', `Role '${roleKey}' tidak dikenal.`, 'unknown_role');
       }
-      return deny('unknown_role', `Role '${roleKey}' tidak dikenal.`, 'unknown_role');
+      roleDef = custom;
     }
-
-    const roleDef = CORE_ROLES[roleKey];
     if (!roleDef.grantable) {
       const message =
         NON_GRANTABLE_MESSAGES[roleDef.roleKey] ??
@@ -929,6 +1051,15 @@ export class RoleService implements Service {
         'insufficient_rank',
         `Rank OOC Anda (${actor.oocRank}) tidak mencukupi untuk mengelola role '${roleDef.roleKey}' (minimal ${roleDef.manageMinOocRank}).`,
         'insufficient_rank',
+      );
+    }
+
+    // 2b. Anti-eskalasi role kustom: rank aktor harus > rank role.
+    if ('isCustom' in roleDef && roleDef.isCustom && !actor.isOwner && actor.oocRank <= roleDef.oocRank) {
+      return deny(
+        'insufficient_rank',
+        `Rank OOC Anda (${actor.oocRank}) harus lebih tinggi dari rank role '${roleDef.roleKey}' (${roleDef.oocRank}).`,
+        'anti_escalation',
       );
     }
 
@@ -1171,6 +1302,232 @@ export class RoleService implements Service {
     return tx();
   }
 
+  // ── Role kustom ──────────────────────────────────────────────────────────
+
+  private rowToCustomRole(row: Record<string, unknown>): CustomRoleDefinition {
+    return {
+      roleKey: String(row.role_key),
+      displayName: String(row.display_name ?? row.role_key),
+      description: (row.description as string | null) ?? null,
+      color: (row.color as string | null) ?? null,
+      emoji: (row.emoji as string | null) ?? null,
+      realm: row.realm === 'ic' ? 'ic' : 'ooc',
+      scope: 'global',
+      source: 'grant',
+      oocRank: Math.max(0, Math.min(59, Number(row.ooc_rank ?? 30))),
+      grantable: true,
+      manageMinOocRank: 80,
+      allowsCharacter: false,
+      isMentionable: Number(row.is_mentionable ?? 0) === 1,
+      mentionMinOocRank: Number(row.mention_min_ooc_rank ?? 60),
+      mentionCooldownSec: Number(row.mention_cooldown_sec ?? 600),
+      createdBy: String(row.created_by ?? ''),
+      createdAt: Number(row.created_at ?? 0),
+      deletedAt: (row.deleted_at as number | null) ?? null,
+      isCustom: true,
+    };
+  }
+
+  private loadCustomRoles(): Map<string, CustomRoleDefinition> {
+    if (this.customRoleCache) return this.customRoleCache;
+    const db = this.requireDb();
+    const map = new Map<string, CustomRoleDefinition>();
+    try {
+      const rows = db
+        .prepare('SELECT * FROM role_definitions WHERE is_custom = 1 AND deleted_at IS NULL')
+        .all() as Array<Record<string, unknown>>;
+      for (const row of rows) {
+        const def = this.rowToCustomRole(row);
+        map.set(def.roleKey, def);
+      }
+    } catch (err) {
+      this.logger.warn({ err }, 'Gagal memuat role kustom');
+    }
+    this.customRoleCache = map;
+    return map;
+  }
+
+  getCustomRole(roleKey: string): CustomRoleDefinition | undefined {
+    return this.loadCustomRoles().get(roleKey.trim().toLowerCase());
+  }
+
+  getRoleDefinition(roleKey: string): AnyRoleDefinition | undefined {
+    const key = roleKey.trim().toLowerCase();
+    if (isCoreRoleKey(key)) return CORE_ROLES[key];
+    return this.getCustomRole(key);
+  }
+
+  findRoleByNameOrSlug(input: string): AnyRoleDefinition | undefined {
+    const slug = slugifyRoleName(input);
+    const direct = this.getRoleDefinition(slug) ?? this.getRoleDefinition(input.trim().toLowerCase());
+    if (direct) return direct;
+    for (const def of this.loadCustomRoles().values()) {
+      if (def.displayName.toLowerCase() === input.trim().toLowerCase()) return def;
+    }
+    return undefined;
+  }
+
+  listRoleDefinitions(): AnyRoleDefinition[] {
+    const core = Object.values(CORE_ROLES) as AnyRoleDefinition[];
+    const custom = [...this.loadCustomRoles().values()].sort((a, b) => b.oocRank - a.oocRank);
+    return [...core, ...custom];
+  }
+
+  private writeAdminAudit(entry: {
+    ts: number; actorId: string; targetId: string | null; action: string;
+    roleKey: string; contextGroupId: string | null; reason: string | null;
+  }): void {
+    try {
+      this.requireDb()
+        .prepare(
+          `INSERT INTO role_admin_audit (ts, actor_id, target_id, action, role_key, scope_group_id, character_id, context_group_id, reason)
+           VALUES (?, ?, ?, ?, ?, '', NULL, ?, ?)`,
+        )
+        .run(entry.ts, entry.actorId, entry.targetId, entry.action, entry.roleKey, entry.contextGroupId, entry.reason);
+    } catch (err) {
+      this.logger.warn({ err }, 'Gagal menulis audit admin role');
+    }
+  }
+
+  recordRoleAdminAudit(actorJid: string, action: string, roleKey: string, ctx: RoleMutationContext = {}, targetJid?: string): void {
+    const actor = this.resolveIdentity(actorJid);
+    this.writeAdminAudit({
+      ts: this.now(),
+      actorId: actor.canonicalId ?? normalizeJid(actorJid) ?? actorJid,
+      targetId: targetJid ? (this.resolveIdentity(targetJid).canonicalId ?? normalizeJid(targetJid)) : null,
+      action,
+      roleKey,
+      contextGroupId: normalizeJid(ctx.groupJid) || null,
+      reason: ctx.reason ?? null,
+    });
+  }
+
+  createCustomRole(actorJid: string, input: CreateCustomRoleInput, ctx: RoleMutationContext = {}): RoleMutationResult {
+    const db = this.requireDb();
+    const now = this.now();
+    const actor = this.resolveSubject(actorJid, ctx);
+    const actorId = actor.canonicalId ?? normalizeJid(actorJid) ?? actorJid;
+    const contextGroupId = normalizeJid(ctx.groupJid) || null;
+    const name = (input.name ?? '').trim().replace(/\s+/g, ' ');
+    const slug = slugifyRoleName(name);
+    const deny = (code: string, message: string): RoleMutationResult => {
+      this.writeAdminAudit({ ts: now, actorId, targetId: null, action: 'denied', roleKey: slug || name, contextGroupId, reason: code });
+      return { ok: false, code, message };
+    };
+    if (!actor.isOwner && actor.oocRank < 80) {
+      return deny('insufficient_rank', 'Hanya Moderator atau Owner yang dapat membuat role kustom.');
+    }
+    if (name.length < 2 || name.length > 40) return deny('invalid_name', 'Nama role harus 2-40 karakter.');
+    if (slug.length < 2 || slug.length > 32 || !/^[a-z0-9-]+$/.test(slug)) {
+      return deny('invalid_name', 'Nama role tidak menghasilkan slug yang valid (huruf/angka).');
+    }
+    if (RESERVED_ROLE_KEYS.has(slug) || isCoreRoleKey(slug)) {
+      return deny('reserved_name', `Nama role '${slug}' dicadangkan untuk role bawaan/sistem.`);
+    }
+    const rank = input.rank ?? 30;
+    if (!Number.isInteger(rank) || rank < 0 || rank > 59) {
+      return deny('invalid_rank', 'Rank role kustom harus bilangan bulat 0-59 (tidak pernah setara staff).');
+    }
+    if (!actor.isOwner && rank >= actor.oocRank) {
+      return deny('anti_escalation', `Rank role (${rank}) harus di bawah rank Anda (${actor.oocRank}).`);
+    }
+    const realm: RoleRealm = input.realm === 'ic' ? 'ic' : 'ooc';
+    const mentionable = input.mentionable === true;
+    const existing = db
+      .prepare('SELECT role_key, is_custom, deleted_at FROM role_definitions WHERE role_key = ?')
+      .get(slug) as { role_key: string; is_custom: number; deleted_at: number | null } | undefined;
+    if (existing && existing.deleted_at === null) {
+      return deny('already_exists', `Role '${slug}' sudah terdaftar.`);
+    }
+    const emoji = input.emoji?.trim().slice(0, 8) || null;
+    const color = input.color?.trim().slice(0, 32) || null;
+    const description = input.description?.trim().slice(0, 200) || null;
+    const tx = db.transaction(() => {
+      if (existing) {
+        // Hidupkan kembali role yang pernah dihapus (key sama, grant lama
+        // sudah di-revoke saat delete).
+        db.prepare(
+          `UPDATE role_definitions SET realm = ?, scope = 'global', source = 'grant', ooc_rank = ?,
+             grantable = 1, manage_min_ooc_rank = 80, allows_character = 0, is_mentionable = ?,
+             mention_min_ooc_rank = ?, mention_cooldown_sec = 600, display_name = ?, description = ?,
+             color = ?, emoji = ?, is_custom = 1, created_by = ?, deleted_at = NULL, created_at = ?
+           WHERE role_key = ?`,
+        ).run(realm, rank, mentionable ? 1 : 0, mentionable ? 20 : 60, name, description, color, emoji, actorId, now, slug);
+      } else {
+        db.prepare(
+          `INSERT INTO role_definitions (
+             role_key, realm, scope, source, ooc_rank, grantable, manage_min_ooc_rank,
+             allows_character, is_mentionable, mention_min_ooc_rank, mention_cooldown_sec,
+             created_at, display_name, description, color, emoji, is_custom, created_by, deleted_at
+           ) VALUES (?, ?, 'global', 'grant', ?, 1, 80, 0, ?, ?, 600, ?, ?, ?, ?, ?, 1, ?, NULL)`,
+        ).run(slug, realm, rank, mentionable ? 1 : 0, mentionable ? 20 : 60, now, name, description, color, emoji, actorId);
+      }
+    });
+    tx();
+    this.customRoleCache = null;
+    this.writeAdminAudit({ ts: now, actorId, targetId: null, action: 'create', roleKey: slug, contextGroupId, reason: ctx.reason ?? null });
+    return { ok: true, code: 'created', message: `Role kustom '${name}' (${slug}) berhasil dibuat.`, roleKey: slug };
+  }
+
+  deleteCustomRole(actorJid: string, roleKeyInput: string, ctx: RoleMutationContext = {}): RoleMutationResult {
+    const db = this.requireDb();
+    const now = this.now();
+    const actor = this.resolveSubject(actorJid, ctx);
+    const actorId = actor.canonicalId ?? normalizeJid(actorJid) ?? actorJid;
+    const contextGroupId = normalizeJid(ctx.groupJid) || null;
+    const def = this.findRoleByNameOrSlug(roleKeyInput);
+    const deny = (code: string, message: string): RoleMutationResult => {
+      this.writeAdminAudit({ ts: now, actorId, targetId: null, action: 'denied', roleKey: def?.roleKey ?? slugifyRoleName(roleKeyInput), contextGroupId, reason: code });
+      return { ok: false, code, message };
+    };
+    if (!actor.isOwner && actor.oocRank < 80) {
+      return deny('insufficient_rank', 'Hanya Moderator atau Owner yang dapat menghapus role kustom.');
+    }
+    if (!def) return deny('unknown_role', `Role '${roleKeyInput}' tidak dikenal.`);
+    if (!('isCustom' in def && def.isCustom)) {
+      return deny('not_custom', `Role bawaan '${def.roleKey}' tidak dapat dihapus.`);
+    }
+    const tx = db.transaction(() => {
+      db.prepare('UPDATE role_definitions SET deleted_at = ? WHERE role_key = ?').run(now, def.roleKey);
+      db.prepare(
+        `UPDATE role_grants SET revoked_at = ?, revoked_by = ?, revoke_reason = 'role_deleted'
+         WHERE role_key = ? AND revoked_at IS NULL`,
+      ).run(now, actorId, def.roleKey);
+    });
+    tx();
+    this.customRoleCache = null;
+    this.writeAdminAudit({ ts: now, actorId, targetId: null, action: 'delete', roleKey: def.roleKey, contextGroupId, reason: ctx.reason ?? null });
+    return { ok: true, code: 'deleted', message: `Role kustom '${def.roleKey}' dihapus dan semua grant-nya dicabut.`, roleKey: def.roleKey };
+  }
+
+  isMentionOptedOut(jid: string): boolean {
+    const identity = this.resolveIdentity(jid);
+    const keys = [identity.canonicalId, ...identity.aliases, normalizeJid(jid)].filter(Boolean) as string[];
+    if (keys.length === 0) return false;
+    try {
+      const placeholders = keys.map(() => '?').join(',');
+      const row = this.requireDb()
+        .prepare(`SELECT opted_out FROM role_mention_optout WHERE user_id IN (${placeholders}) AND opted_out = 1 LIMIT 1`)
+        .get(...keys) as { opted_out: number } | undefined;
+      return Boolean(row);
+    } catch {
+      return false;
+    }
+  }
+
+  setMentionOptOut(jid: string, optedOut: boolean): boolean {
+    const identity = this.resolveIdentity(jid);
+    const userId = identity.canonicalId ?? normalizeJid(jid);
+    if (!userId) return false;
+    this.requireDb()
+      .prepare(
+        `INSERT INTO role_mention_optout (user_id, opted_out, updated_at) VALUES (?, ?, ?)
+         ON CONFLICT(user_id) DO UPDATE SET opted_out = excluded.opted_out, updated_at = excluded.updated_at`,
+      )
+      .run(userId, optedOut ? 1 : 0, this.now());
+    return true;
+  }
+
   /**
    * Mengembalikan daftar canonical ID yang memiliki grant aktif untuk `roleKey`.
    */
@@ -1199,6 +1556,11 @@ export class RoleService implements Service {
     const safeLimit = Math.max(1, Math.min(200, Math.floor(limit)));
 
     let rows: RoleAuditRow[];
+    const auditUnion = `SELECT id, ts, actor_id, target_id, action, role_key,
+                  scope_group_id, character_id, context_group_id, reason FROM role_audit_log
+           UNION ALL
+           SELECT id, ts, actor_id, target_id, action, role_key,
+                  scope_group_id, character_id, context_group_id, reason FROM role_admin_audit`;
     if (targetJid) {
       const identity = this.resolveIdentity(targetJid);
       const candidates = new Set<string>(identity.aliases);
@@ -1216,10 +1578,7 @@ export class RoleService implements Service {
       const placeholders = list.map(() => '?').join(', ');
       rows = db
         .prepare(
-          `SELECT id, ts, actor_id, target_id, action, role_key,
-                  scope_group_id, character_id, context_group_id, reason
-           FROM role_audit_log
-           WHERE target_id IN (${placeholders})
+          `SELECT * FROM (${auditUnion}) WHERE target_id IN (${placeholders})
            ORDER BY ts DESC, id DESC
            LIMIT ?`,
         )
@@ -1227,9 +1586,7 @@ export class RoleService implements Service {
     } else {
       rows = db
         .prepare(
-          `SELECT id, ts, actor_id, target_id, action, role_key,
-                  scope_group_id, character_id, context_group_id, reason
-           FROM role_audit_log
+          `SELECT * FROM (${auditUnion})
            ORDER BY ts DESC, id DESC
            LIMIT ?`,
         )

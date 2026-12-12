@@ -53,15 +53,81 @@ import type { RedisService } from './redis.js'
 import { isGroupJid } from './framework/validation.js'
 import { decideOutputText } from './services/output-formatter.js'
 
+function isEditedWrapper(content: unknown): boolean {
+  const c = content as Record<string, any> | null | undefined
+  return Boolean(c?.editedMessage || c?.protocolMessage?.editedMessage)
+}
+
 function extractMessageText(message: WAMessage['message'] | null | undefined): string | undefined {
+  // Pesan hasil edit tidak boleh memicu ulang command/AI; isinya hanya
+  // masuk permukaan moderasi (extractModerationText).
+  if (isEditedWrapper(message)) return undefined
+  const unwrapped = deepUnwrapMessageContent(message) as Record<string, any> | null
   const text = (
-    message?.conversation ??
-    message?.extendedTextMessage?.text ??
-    message?.imageMessage?.caption ??
-    message?.videoMessage?.caption ??
-    message?.documentMessage?.caption
+    unwrapped?.conversation ??
+    unwrapped?.extendedTextMessage?.text ??
+    unwrapped?.imageMessage?.caption ??
+    unwrapped?.videoMessage?.caption ??
+    unwrapped?.documentMessage?.caption
   )
-  return text ?? undefined
+  return typeof text === 'string' ? text : undefined
+}
+
+function collectModerationStrings(value: unknown, out: string[], depth = 0): void {
+  if (!value || depth > 4 || out.join(' ').length > 8000) return
+  if (typeof value === 'string') {
+    if (value.trim()) out.push(value.trim())
+    return
+  }
+  if (Array.isArray(value)) {
+    for (const item of value.slice(0, 30)) collectModerationStrings(item, out, depth + 1)
+    return
+  }
+  if (typeof value === 'object') {
+    const rec = value as Record<string, unknown>
+    for (const key of ['name', 'displayName', 'title', 'description', 'desc', 'caption', 'text', 'body', 'footer', 'address', 'optionName', 'selectedDisplayText']) {
+      if (typeof rec[key] === 'string') collectModerationStrings(rec[key], out, depth + 1)
+    }
+    if (typeof rec.vcard === 'string') {
+      // Hanya FN/ORG/URL dari vCard; baris TEL bukan link.
+      const kept = rec.vcard.split(/\r?\n/).filter((line) => /^(FN|ORG|URL)[;:]/i.test(line.trim()))
+      if (kept.length > 0) out.push(kept.join('\n'))
+    }
+    for (const key of ['options', 'contacts', 'buttons', 'sections', 'rows', 'hydratedButtons', 'nativeFlowMessage']) {
+      if (rec[key]) collectModerationStrings(rec[key], out, depth + 1)
+    }
+  }
+}
+
+/**
+ * Teks permukaan moderasi: semua vektor penyelundupan link/kata kasar
+ * (caption terbungkus ephemeral/viewOnce, poll, kontak, lokasi, event,
+ * interaktif, hasil edit). Terpisah dari text utama agar poll/contact
+ * tidak memicu command.
+ */
+export function extractModerationText(message: WAMessage): string | undefined {
+  const unwrapped = deepUnwrapMessageContent(message.message) as Record<string, any> | null
+  if (!unwrapped) return undefined
+  const parts: string[] = []
+  const main = (
+    unwrapped.conversation ??
+    unwrapped.extendedTextMessage?.text ??
+    unwrapped.imageMessage?.caption ??
+    unwrapped.videoMessage?.caption ??
+    unwrapped.documentMessage?.caption ??
+    unwrapped.audioMessage?.caption
+  )
+  if (typeof main === 'string' && main.trim()) parts.push(main.trim())
+  for (const key of [
+    'pollCreationMessage', 'pollCreationMessageV2', 'pollCreationMessageV3',
+    'contactMessage', 'contactsArrayMessage', 'locationMessage', 'liveLocationMessage',
+    'eventMessage', 'albumMessage', 'orderMessage', 'interactiveMessage',
+    'buttonsMessage', 'listMessage', 'templateMessage', 'ptvMessage',
+  ]) {
+    if (unwrapped[key]) collectModerationStrings(unwrapped[key], parts)
+  }
+  const joined = [...new Set(parts)].join('\n').trim()
+  return joined ? joined.slice(0, 8000) : undefined
 }
 
 const MEDIA_DESCRIPTOR_KEYS: readonly [CoreMediaKind, string][] = [
@@ -1766,6 +1832,7 @@ export class WhatsAppConnection implements WhatsAppPort, NativeQuickReplyTranspo
         extractMentionedJids(message).map((jid) => normalizeContactJid(jid, this.resolvePnForLid)),
       ))]
       const text = extractText(message)
+      const moderationText = extractModerationText(message)
       const buttonId = extractButtonId(message)
       const quotedText = extractMessageText(contextInfo?.quotedMessage)
       const quotedMessageId = contextInfo?.stanzaId
@@ -1801,6 +1868,7 @@ export class WhatsAppConnection implements WhatsAppPort, NativeQuickReplyTranspo
         ...(senderJid ? { senderJid } : {}),
         ...(mentionedJids.length > 0 ? { mentionedJids } : {}),
         ...(text ? { text } : {}),
+        ...(moderationText && moderationText !== text ? { moderationText } : {}),
         ...(buttonId ? { buttonId } : {}),
         ...(quotedText ? { quotedText } : {}),
         ...(typeof quotedMessageId === 'string' && quotedMessageId.length > 0 ? { quotedMessageId } : {}),
