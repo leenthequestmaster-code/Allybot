@@ -2574,6 +2574,9 @@ export function createArcadePlugin(
           wasClosedBefore,
           originalAdminJids,
           demotedAdminJids: [],
+          // W-H4: fase awal tercatat; dispatch berikutnya memperbaruinya
+          // tiap transisi agar restart bisa diumumkan jujur.
+          lastPhase: startedState.status,
         });
 
         const spectatorOrdinaryAdmins = ordinaryAdmins.filter(
@@ -2718,7 +2721,31 @@ export function createArcadePlugin(
 
       svcForWiring.setTimeoutBroadcastHandler(async (groupJid, out) => {
         if (out.gameType === 'werewolf') {
-          await handleWerewolfActionResult(null, groupJid, undefined, out, activeWhatsapp, groupJid);
+          // W-M3: teruskan fase sebelum timeout agar transisi penyelamatan
+          // watchdog menjalankan sequence runner fase berikutnya (unlock,
+          // DM, sub-timer), bukan hanya broadcast.
+          await handleWerewolfActionResult(
+            null,
+            groupJid,
+            out.previousStatus as WerewolfPhase | undefined,
+            out,
+            activeWhatsapp,
+            groupJid,
+          );
+          // Game berakhir lewat timeout/watchdog (mis. award_ceremony
+          // macet): sequence epilogue tidak berjalan, jadi restore grup
+          // (unlock + re-promote) dilakukan di sini. Lobi timeout tidak
+          // punya recovery record dan tidak disentuh.
+          if (
+            out.result?.isGameOver &&
+            out.previousStatus !== 'lobby' &&
+            svcForWiring.getWerewolfRecovery(groupJid)
+          ) {
+            resetArenaTracker(groupJid, out.gameId);
+            await svcForWiring.restoreWerewolfGroup(groupJid, activeWhatsapp, {
+              expectedGameId: out.gameId,
+            });
+          }
           return;
         }
         await dispatchOutput(null, out, activeWhatsapp, groupJid);
