@@ -9,8 +9,14 @@
 //
 // Catatan angka: arsip tumbuh live — S6 memakai konsistensi internal
 // (total D2 vs total D1, jumlah bucket vs total); S7 memakai 1821 karena
-// 30 Nov sudah lewat dan stabil; S13 memakai konsistensi internal
-// (jumlah bucket vs total, from/to = cakupan arsip sebenarnya).
+// 30 Nov sudah lewat dan stabil; S13 memakai konsistensi internal yang
+// sadar-truncated (default topN=10: arsip >10 hari terpotong, jumlah
+// bucket < total) + from/to = cakupan arsip sebenarnya. Klasifikasi
+// 2026-12-12: S13 lama mengasumsikan jumlah bucket == total dan bucket
+// 30 Nov selalu ada — benar saat ditulis 4 Des (arsip Guide <=10 hari),
+// gagal deterministik di deploy begitu arsip melewati 10 hari. Itu tes
+// basi terhadap pertumbuhan data, bukan bug getArchiveAggregate:
+// topN default 10 + flag truncated memang kontrak tool sejak 74b3891.
 import assert from 'node:assert/strict'
 import test, { after, before } from 'node:test'
 import postgres from 'postgres'
@@ -70,7 +76,11 @@ after(async () => {
 })
 
 function needDb(t) {
-  if (!dbAvailable) t.skip('PostgreSQL tidak tersedia — kasus DB dilewati')
+  if (!dbAvailable) {
+    t.skip('PostgreSQL tidak tersedia — kasus DB dilewati')
+    return false
+  }
+  return true
 }
 
 // Label tanggal bertahun eksplisit supaya deterministik (referensi hanya
@@ -103,7 +113,7 @@ function assertNoText(buckets) {
 }
 
 test('S6 Guide 4 Des 2026 groupBy hour: jumlah bucket = total D1, kunci jam WIB, tanpa teks', async (t) => {
-  needDb(t)
+  if (!needDb(t)) return
   const { startMs, endMs } = dayRange('4 Des 2026')
   const agg = await db.getArchiveAggregate(GUIDE_JID, { startMs, endMs, groupBy: 'hour' })
   const d1 = await db.getArchiveMessagesInRange(GUIDE_JID, startMs, endMs, 1)
@@ -126,7 +136,7 @@ test('S6 Guide 4 Des 2026 groupBy hour: jumlah bucket = total D1, kunci jam WIB,
 })
 
 test('S7 Guide 30 Nov 2026 groupBy sender topN 10: total 1821, top 10 terurut', async (t) => {
-  needDb(t)
+  if (!needDb(t)) return
   const { startMs, endMs } = dayRange('30 Nov 2026')
   const agg = await db.getArchiveAggregate(GUIDE_JID, { startMs, endMs, groupBy: 'sender', topN: 10 })
   assert.equal(agg.total, 1821)
@@ -140,7 +150,7 @@ test('S7 Guide 30 Nov 2026 groupBy sender topN 10: total 1821, top 10 terurut', 
 })
 
 test('S6b Guide 4 Des 2026 + keyword registrasi groupBy day: total sama dengan D1', async (t) => {
-  needDb(t)
+  if (!needDb(t)) return
   const { startMs, endMs } = dayRange('4 Des 2026')
   const tokens = normalizeArchiveTokens('registrasi')
   const agg = await db.getArchiveAggregate(GUIDE_JID, { startMs, endMs, groupBy: 'day', keywordTokens: tokens })
@@ -152,12 +162,23 @@ test('S6b Guide 4 Des 2026 + keyword registrasi groupBy day: total sama dengan D
 })
 
 test('S13 D2 tanpa tanggal groupBy day: seluruh arsip grup, from/to = cakupan sebenarnya', async (t) => {
-  needDb(t)
+  if (!needDb(t)) return
   const agg = await db.getArchiveAggregate(GUIDE_JID, { groupBy: 'day' })
   assert.ok(agg.total > 0, 'arsip Guide harus punya pesan')
   assert.ok(agg.fromMs !== null && agg.toMs !== null, 'from/to harus terisi tanpa tanggal')
   assert.ok(agg.fromMs < agg.toMs, 'from harus < to')
-  assert.equal(agg.buckets.reduce((n, b) => n + b.count, 0), agg.total, 'jumlah bucket harian harus sama dengan total')
+  // Default topN=10 (kontrak tool): arsip tanpa tanggal yang lebih tua
+  // dari 10 hari terpotong — jumlah bucket TIDAK sama dengan total.
+  const bucketSum = agg.buckets.reduce((n, b) => n + b.count, 0)
+  assert.ok(agg.buckets.length <= 10, 'default topN=10: maks 10 bucket harian')
+  assert.ok(bucketSum <= agg.total, 'jumlah bucket tidak boleh melebihi total')
+  if (agg.truncated) {
+    assert.equal(agg.buckets.length, 10, 'truncated = tepat topN bucket dikembalikan')
+    assert.ok(bucketSum < agg.total, 'truncated = sebagian hari tidak terwakili bucket')
+  } else {
+    assert.equal(bucketSum, agg.total, 'tanpa truncated jumlah bucket harus sama dengan total')
+    assert.equal(agg.buckets.some((b) => b.key === '2026-11-30'), true, 'bucket 30 Nov harus ada bila tidak truncated')
+  }
   assert.ok(agg.buckets.every((b) => /^\d{4}-\d{2}-\d{2}$/.test(b.key)), 'kunci hari harus YYYY-MM-DD')
   assertBucketsSortedDescThenKeyAsc(agg.buckets)
   assertNoText(agg.buckets)
@@ -165,7 +186,39 @@ test('S13 D2 tanpa tanggal groupBy day: seluruh arsip grup, from/to = cakupan se
   const toDay = new Date(agg.toMs).toISOString().slice(0, 10)
   assert.ok(fromDay >= '2026-11-26', `arsip mulai ${fromDay}, tidak boleh sebelum 2026-11-26`)
   assert.ok(toDay >= '2026-12-04', `arsip terakhir ${toDay}, harus mencapai 4 Des 2026`)
-  assert.equal(agg.buckets.some((b) => b.key === '2026-11-30'), true, 'bucket 30 Nov harus ada')
+})
+
+test('S13b groupBy day tanpa tanggal: arsip 17 hari terpotong topN default, utuh di topN 20 (fake sql, tanpa DB)', async () => {
+  // Regresi S13 (klasifikasi 2026-12-12) dalam bentuk hermetik: semantik
+  // truncated harus terlihat di worktree bersih, bukan hanya di deploy.
+  const days = Array.from({ length: 17 }, (_, i) => ({
+    bucket_key: i < 5 ? `2026-11-${26 + i}` : `2026-12-${String(i - 4).padStart(2, '0')}`,
+    bucket_count: 10,
+  }))
+  const fake = new AllybotMemoryService({})
+  fake.sql = (strings, ...vals) => {
+    if (typeof strings === 'string') return { ident: strings }
+    const q = strings.join('?')
+    // Query bucket juga memuat COUNT(*) — cek bucket_key lebih dulu.
+    if (q.includes('bucket_key')) return Promise.resolve(days.slice(0, vals[vals.length - 1]))
+    if (q.includes('COUNT(*)')) {
+      return Promise.resolve([{
+        total: 170,
+        from_ms: Date.parse('2026-11-26T00:00:00.000Z'),
+        to_ms: Date.parse('2026-12-12T00:00:00.000Z'),
+      }])
+    }
+    return { fragment: q }
+  }
+  const agg = await fake.getArchiveAggregate(GUIDE_JID, { groupBy: 'day' })
+  assert.equal(agg.total, 170)
+  assert.equal(agg.buckets.length, 10, 'default topN=10')
+  assert.equal(agg.buckets.reduce((n, b) => n + b.count, 0), 100, 'jumlah bucket < total saat truncated')
+  assert.equal(agg.truncated, true)
+  const full = await fake.getArchiveAggregate(GUIDE_JID, { groupBy: 'day', topN: 20 })
+  assert.equal(full.buckets.length, 17)
+  assert.equal(full.buckets.reduce((n, b) => n + b.count, 0), full.total)
+  assert.equal(full.truncated, false)
 })
 
 test('S10 grup staff Gaia Room dari luar: isStaffGroup (tier pillar); dari dalam: own_group', () => {
@@ -206,7 +259,7 @@ test('S12 rentang > 7 hari ditolak (validasi yang dipakai D2); rentang valid dit
 })
 
 test('S6c Guide 4 Des groupBy sender topN 20: maks 20 bucket, kunci push_name', async (t) => {
-  needDb(t)
+  if (!needDb(t)) return
   const { startMs, endMs } = dayRange('4 Des 2026')
   const agg = await db.getArchiveAggregate(GUIDE_JID, { startMs, endMs, groupBy: 'sender', topN: 20 })
   assert.ok(agg.total > 0)

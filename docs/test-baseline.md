@@ -24,10 +24,9 @@ di deploy mereka jalan sungguhan. Karena itu baseline dicatat per lingkungan,
 bukan satu angka.
 
 Rekonsiliasi 22 gagal deploy ada di `tests/known-failures.json`
-(`environments.deploy.reconciliation`), termasuk **2 kegagalan deploy yang
-belum teridentifikasi** (satu sejak deploy PR #86; satu lagi sebelumnya
-tertutup hitungan fallback yang basi — lihat koreksi di bawah). Jangan menebak identitasnya:
-tangkap TAP penuh pada deploy berikutnya dan cocokkan.
+(`environments.deploy.reconciliation`). **2 kegagalan deploy yang semula
+belum teridentifikasi DITUTUP 2026-12-12** (TAP deploy pertama script baru):
+archive-aggregate S13 + image-gen 7 — klasifikasi di bawah.
 
 ## Klasifikasi hasil audit 2026-12-12
 
@@ -46,7 +45,40 @@ tangkap TAP penuh pada deploy berikutnya dan cocokkan.
 - **Flaky dikenal**: semaphore A-H4, Fisherman W-H2, blackjack (vitest).
   Boleh gagal, selalu dilaporkan; gagal terus-menerus = klasifikasi ulang.
 - **Rusak sungguhan (bug nyata)**: tidak ditemukan di antara 20 kegagalan
-  worktree. Yang belum teridentifikasi di deploy belum bisa diklasifikasi.
+  worktree.
+
+## Klasifikasi 2 kegagalan deploy (2026-12-12, branch chore/classify-2-deploy-tests)
+
+Keduanya **bukan bug produk**; keduanya tereproduksi hermetik di worktree
+tanpa menyentuh `.env`/DB produksi:
+
+1. **`tests/archive-aggregate.test.js` S13 — tes basi terhadap pertumbuhan
+   data.** Assertion lama (jumlah bucket == total, bucket 30 Nov selalu ada)
+   mengasumsikan arsip ≤10 hari. `getArchiveAggregate` default `topN=10`
+   (kontrak tool sejak `74b3891`, 4 Des — commit yang sama dengan tesnya;
+   skema tool: default 10, maks 20) memotong bucket arsip tanpa tanggal yang
+   lebih tua dari 10 hari dan menandai `truncated=true`, sehingga jumlah
+   bucket < total secara deterministik begitu arsip Guide melewati 10 hari.
+   Bukti simulasi fake-sql 17 hari: total 170, 10 bucket, jumlah 100,
+   `truncated=true`. Perbaikan: assertion sadar-truncated + regresi hermetik
+   S13b (fake sql; default terpotong, `topN:20` utuh) supaya semantiknya
+   terlihat di worktree bersih, bukan hanya deploy. Hasil S13 terhadap DB
+   nyata sesudah perbaikan belum terverifikasi — TAP deploy berikutnya yang
+   membuktikan.
+2. **`tests/image-gen.test.js` 7 — tes tidak hermetik + basi terhadap pesan
+   error jujur.** Di worktree tanpa cookies, kegagalan engine jatuh ke kind
+   `unknown` → pesan generik "Gagal memproses gambar" → regex lama lolos.
+   Di deploy file cookies gemini/flow ada di `./data`, byte gambar palsu
+   harness ditolak sniff mime jalur gemini-image primary
+   (`invalid-reference`, primary sejak `0daf03b`/PR #86 — deploy yang
+   menaikkan hitungan gagal 21→22; pesan jujur per kind sejak `2ac6ebb`),
+   sehingga balasan akhir tidak cocok regex lama. Tes ini juga memicu
+   attempt engine sungguhan di deploy (sidecar/Flow/gateway: lambat, risiko
+   kredit/sesi). Reproduksi: `GEMINI_IMAGE_COOKIES_PATH` ke file dummy
+   (hanya `existsSync` yang dicek sebelum sniff) menghasilkan kegagalan
+   persis seperti deploy. Perbaikan: tes 6+7 hermetik (cookies ke path tidak
+   ada, `AI_API_KEY` dicabut selama tes, env dikembalikan) + assertion
+   `refs=4` di log attempt dan staging kosong sesudah dipakai.
 
 Sesudah perbaikan, worktree bersih diharapkan **0 gagal** (872 tes,
 846 lolos / 0 gagal / 26 skip). Kegagalan apa pun di worktree bersih sesudah

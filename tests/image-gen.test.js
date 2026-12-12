@@ -3,7 +3,7 @@ import test from 'node:test'
 import pino from 'pino'
 import { AiHandlerError } from '../dist/ai-handler.js'
 import { generateImageWithAi } from '../dist/services/image-generation-service.js'
-import { matchNaturalLanguageCommand, createAiPlugin } from '../dist/framework/plugins/ai.js'
+import { matchNaturalLanguageCommand, createAiPlugin, hasFreshStagedImage } from '../dist/framework/plugins/ai.js'
 import {
   buildAnimePrompt,
   buildLogoPrompt,
@@ -174,7 +174,28 @@ test('5. Image commands enforce standardized Status response on missing inputs',
   assert.match(whatsapp.sent[3].text, /Status: Gagal/i)
 })
 
+// Hermetik terhadap lingkungan deploy (klasifikasi 2026-12-12): di
+// checkout produksi file cookies gemini/flow ADA di ./data, jadi tanpa
+// pagar ini tes 6/7 memicu attempt engine sungguhan (sidecar/Flow/
+// gateway) — lambat, bisa membakar kredit, dan hasilnya bergantung
+// sesi provider. Arahkan cookies ke path yang tidak ada + cabut
+// AI_API_KEY selama tes; kembalikan env sesudahnya.
+const IMAGE_ENV_KEYS = ['GEMINI_IMAGE_COOKIES_PATH', 'FLOW_COOKIES_PATH', 'AI_API_KEY']
+function disableRealImageEngines() {
+  const saved = Object.fromEntries(IMAGE_ENV_KEYS.map((k) => [k, process.env[k]]))
+  process.env.GEMINI_IMAGE_COOKIES_PATH = './data/__test_no_gemini_cookies__.json'
+  process.env.FLOW_COOKIES_PATH = './data/__test_no_flow_cookies__.json'
+  delete process.env.AI_API_KEY
+  return () => {
+    for (const k of IMAGE_ENV_KEYS) {
+      if (saved[k] === undefined) delete process.env[k]
+      else process.env[k] = saved[k]
+    }
+  }
+}
+
 test('6. generateImageWithAi falls back to 9router-gemini when Flow is disabled/unavailable and never calls Pollinations', async () => {
+  const restoreEnv = disableRealImageEngines()
   const originalFetch = globalThis.fetch
   const requestedUrls = []
   globalThis.fetch = async (url) => {
@@ -195,29 +216,64 @@ test('6. generateImageWithAi falls back to 9router-gemini when Flow is disabled/
     assert.equal(requestedUrls.some((u) => u.endsWith('/images/generations')), true)
   } finally {
     globalThis.fetch = originalFetch
+    restoreEnv()
   }
 })
 
 test('7. !i2i collects up to 4 staged/direct/quoted images and clears staging buffer after use', async () => {
-  const events = new EventBus(logger)
-  const services = new ServiceRegistry(logger)
-  const whatsapp = fakeWhatsapp()
-  const registry = new CommandRegistry(config, logger, whatsapp, services, events)
-  const plugin = createAiPlugin({ whatsapp })
-  plugin.load?.({ logger, config, events, commands: registry, services })
+  // Klasifikasi 2026-12-12 (gagal hanya di deploy, lolos di worktree):
+  // tes ini tidak hermetik. Di deploy file cookies ada, byte gambar
+  // palsu dari fakeWhatsapp ditolak sniff mime jalur gemini-image
+  // (invalid-reference, sejak 0daf03b/PR #86 + pesan jujur 2ac6ebb),
+  // sehingga balasan akhir = pesan invalid-reference yang tidak cocok
+  // regex lama /Gambar sedang diproses|Gagal memproses gambar/.
+  // Di worktree tanpa cookies kegagalan jatuh ke kind unknown ->
+  // pesan generik -> lolos semu. Perilaku produk benar (pesan jujur
+  // disengaja); tesnya yang basi + tidak hermetik.
+  const restoreEnv = disableRealImageEngines()
+  const attemptLines = []
+  const originalInfo = console.info
+  const originalWarn = console.warn
+  console.info = (...args) => attemptLines.push(args.join(' '))
+  console.warn = (...args) => attemptLines.push(args.join(' '))
+  try {
+    const events = new EventBus(logger)
+    const services = new ServiceRegistry(logger)
+    const whatsapp = fakeWhatsapp()
+    const registry = new CommandRegistry(config, logger, whatsapp, services, events)
+    const plugin = createAiPlugin({ whatsapp })
+    plugin.load?.({ logger, config, events, commands: registry, services })
 
-  // Send 5 standalone images (staging should keep last 4)
-  for (let i = 1; i <= 5; i++) {
-    await events.emit('message.received', message(`img-${i}`, '1203630123@g.us', '', {
+    // Send 5 standalone images (staging should keep last 4)
+    for (let i = 1; i <= 5; i++) {
+      await events.emit('message.received', message(`img-${i}`, '1203630123@g.us', '', {
+        senderJid: '628111@s.whatsapp.net',
+        media: { kind: 'image' },
+      }))
+    }
+    assert.equal(hasFreshStagedImage('1203630123@g.us::628111@s.whatsapp.net'), true)
+
+    // Dispatch !i2i without attaching image directly -> staging dipakai,
+    // tepat 4 referensi diteruskan ke engine (refs=4 di log attempt),
+    // lalu semua engine nonaktif secara hermetik -> gagal generik.
+    await registry.dispatch(message('cmd-i2i', '1203630123@g.us', '!i2i gabungkan jadi kolase', {
       senderJid: '628111@s.whatsapp.net',
-      media: { kind: 'image' },
     }))
+    assert.match(whatsapp.sent[0].text, /Gambar sedang diproses/i)
+    assert.match(whatsapp.sent.at(-1).text, /Gagal memproses gambar/i)
+    assert.doesNotMatch(whatsapp.sent.at(-1).text, /Format perintah/i)
+    assert.ok(
+      attemptLines.some((l) => l.includes('[image] attempt') && l.includes('refs=4')),
+      `attempt harus membawa refs=4, dapat: ${attemptLines.join(' | ')}`,
+    )
+    assert.equal(
+      hasFreshStagedImage('1203630123@g.us::628111@s.whatsapp.net'),
+      false,
+      'staging buffer harus kosong sesudah dipakai',
+    )
+  } finally {
+    console.info = originalInfo
+    console.warn = originalWarn
+    restoreEnv()
   }
-
-  // Dispatch !i2i without attaching image directly -> should fail only if staging wasn't used, so here it proceeds to processing
-  await registry.dispatch(message('cmd-i2i', '1203630123@g.us', '!i2i gabungkan jadi kolase', {
-    senderJid: '628111@s.whatsapp.net',
-  }))
-  assert.match(whatsapp.sent.at(-1).text, /Gambar sedang diproses|Gagal memproses gambar/i)
-  assert.doesNotMatch(whatsapp.sent.at(-1).text, /Format perintah/i)
 })
