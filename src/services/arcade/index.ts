@@ -1,6 +1,8 @@
 export * from './arcade-engines.js';
 export {
   WEREWOLF_BANNERS,
+  WEREWOLF_ELIMINATION_CAUSE_LABELS,
+  WEREWOLF_PHASE_LABELS,
   WEREWOLF_PHASE_TIMEOUTS_MS,
   WEREWOLF_ROLE_BASE_FACTION,
   WEREWOLF_ROLE_LABELS,
@@ -12,6 +14,7 @@ export {
   buildServantChoiceDm,
   buildWerewolfAwardInput,
   buildWerewolfLobbyBroadcast,
+  buildWerewolfPrologueSummary,
   buildWerewolfRoleRosterSummary,
   canPlayerActAtNight,
   createEmptyWerewolfTelemetry,
