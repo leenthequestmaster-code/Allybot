@@ -14,6 +14,7 @@ import {
   sendStructuredText,
   type StructuredOutput,
 } from '../../services/output-formatter.js'
+import { renderAfkEnabledTemplate } from '../../services/output-templates.js'
 
 const DEFAULT_REASON = 'Tidak ada alasan.'
 
@@ -78,13 +79,7 @@ function statusBlock(record: AfkRecord): string[] {
 }
 
 function formatAfkEnabled(record: AfkRecord): string {
-  return [
-    '😴 *AFK Aktif*',
-    `• ${userLabel(record.userJid)} sekarang AFK.`,
-    `↳ *Alasan* : ${record.reason}`,
-    '↳ Kirim pesan apa saja kalau sudah kembali aktif ya.',
-    '*© Allyssea Roleplay Community*',
-  ].join('\n')
+  return renderAfkEnabledTemplate(userLabel(record.userJid), record.reason)
 }
 
 function formatMentionNotice(record: AfkRecord, now: number): string {
@@ -177,17 +172,6 @@ function formatPrivateStatus(record: AfkRecord, mentions: readonly AfkMentionRec
 // --- Struktur formatter v0.1 (kategori group). Teks legacy di atas
 // tetap dikirim persis pada mode shadow/off; struktur ini hanya
 // diterapkan pada mode on. Footer © hanya daftar/info resmi. ---
-
-function structuredAfkEnabled(record: AfkRecord): StructuredOutput {
-  return {
-    kind: 'success',
-    title: 'AFK Aktif',
-    emoji: '😴',
-    lines: [`• ${userLabel(record.userJid)} sekarang AFK.`],
-    fields: [{ label: 'Alasan', value: record.reason }],
-    note: 'Kirim pesan apa saja kalau sudah kembali aktif ya.',
-  }
-}
 
 function structuredMentionNotice(record: AfkRecord, now: number): StructuredOutput {
   return {
@@ -396,9 +380,7 @@ export function createAfkPlugin(whatsapp: WhatsAppPort): Plugin {
 
           const reason = args.join(' ').trim() || DEFAULT_REASON
           const record = afk.start(userJid, reason, Date.now())
-          await replyStructured(
-            commandContext,
-            structuredAfkEnabled(record),
+          await commandContext.reply(
             formatAfkEnabled(record),
             isGroupJid(message.remoteJid) ? mentionOptions([record.userJid]) : undefined,
           )

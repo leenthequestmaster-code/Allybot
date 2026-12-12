@@ -172,7 +172,7 @@ test('group role and permissions identify the configured bot owner', async () =>
   assert.match(core.sent[0].text, /Owner/i)
 
   await core.emitMessage(message('owner-permissions', core.metadata.jid, ownerJid, '!permissions'))
-  assert.match(core.sent[1].text, /Role\*?\s*:\s*Bot Owner/i)
+  assert.match(core.sent[1].text, /Role\* :: Bot Owner/i)
   assert.match(core.sent[1].text, /Menggunakan command bot owner/)
 
   await app.stop()

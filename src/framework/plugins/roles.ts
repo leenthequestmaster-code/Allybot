@@ -3,6 +3,7 @@ import { bareJid, isSameJid } from '../../permissions.js';
 import { evaluateMessageLinks } from '../../utils/link-matcher.js';
 import { isToxicText } from '../../utils/toxic-matcher.js';
 import type { Plugin as FrameworkPlugin } from '../contracts.js';
+import { renderUserRoleTemplate } from '../../services/output-templates.js';
 
 type MaybePromise<T> = T | Promise<T>;
 
@@ -833,8 +834,13 @@ async function handleInfoCommand(
       : 'Grup'
     : 'Pesan Pribadi';
 
+  const primaryRole = targetSubject.isOwner
+    ? 'Bot Owner'
+    : targetSubject.oocRoles[0]
+      ? targetSubject.oocRoles[0].key.charAt(0).toUpperCase() +
+        targetSubject.oocRoles[0].key.slice(1)
+      : 'Allystarian';
   const lines: string[] = [
-    `• Pengguna : ${userMention}`,
     `• Verifikasi : ${targetSubject.verified ? 'Terverifikasi' : 'Belum terverifikasi'}`,
     `• Owner Bot : ${targetSubject.isOwner ? 'Ya' : 'Tidak'}`,
     `• Rank OOC : ${targetSubject.oocRank}`,
@@ -889,7 +895,7 @@ async function handleInfoCommand(
     }
   }
 
-  await ctx.reply(formatFooterMessage('Informasi Peran', lines), {
+  await ctx.reply(renderUserRoleTemplate(userMention, primaryRole, lines), {
     mentions: collector.mentions,
   });
 }
