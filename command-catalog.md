@@ -33,7 +33,7 @@ Total: **231 command** (163 terlihat di `!menu`, 68 hidden).
 
 ## Catatan penting
 
-- **Tidak ada command ekonomi / karakter / governance / knowledge / owner.** Katalog lama mengklaim 45 command semacam itu (seluruh seksi economy, governance, owner, your-character dan sebagian tools/group); semuanya tidak terdaftar di registry dan sudah dihapus — daftarnya di bawah sebagai jejak audit. Flag `ECONOMY_ENABLED`, `CHARACTER_GUIDE_ENABLED`, `GROUP_CONTEXT_ENABLED`, dan `WEB_COMPANION_ENABLED` hanya didefinisikan di `config.ts` dan tidak pernah dibaca di luar itu, jadi tidak menghidupkan fitur apa pun.
+- **Tidak ada command ekonomi / karakter / governance / knowledge / owner.** Katalog lama mengklaim 45 command semacam itu (seluruh seksi economy, governance, owner, your-character dan sebagian tools/group); semuanya tidak terdaftar di registry dan sudah dihapus — daftarnya di bawah sebagai jejak audit.
 
 ### Command yang dihapus dari katalog lama (45 phantom)
 

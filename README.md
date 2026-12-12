@@ -8,7 +8,7 @@ Yang bisa dilakukan:
 - Utilitas Islami: Al-Qur'an, jadwal sholat, doa harian, dan pengingat adzan
 - AI opsional (tanya jawab, terjemahan, ringkasan) lewat provider yang kompatibel dengan OpenAI
 
-> **Belum aktif:** Ekonomi Vela, Group Context (IC/OOC), dan Character Guide. Flag-nya ada, tapi backend-nya belum dipasang, jadi command-nya hanya membalas "belum tersedia". Aman diaktifkan, tapi jangan dijanjikan ke member.
+> **Belum aktif:** Ekonomi Vela, Group Context (IC/OOC), dan Character Guide di Allybot — tidak ada command-nya dan tidak ada flag untuk mengaktifkannya. Jangan dijanjikan ke member.
 
 ## Mulai Cepat
 
