@@ -73,7 +73,3 @@ export function notifyOwner(
     }
   }
 }
-
-export function circuitStatus(): { state: string; consecutiveFails: number; openedAt: number | null } {
-  return { state, consecutiveFails, openedAt }
-}

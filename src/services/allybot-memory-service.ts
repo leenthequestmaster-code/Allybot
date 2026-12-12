@@ -155,7 +155,6 @@ export function hashMemoryKey(value: string): string {
  *   hanya jadi skema mati.
  */
 export const MEMORY_LINEAGE_STATUSES = ['active', 'superseded', 'contested', 'deleted'] as const
-export type MemoryLineageStatus = (typeof MEMORY_LINEAGE_STATUSES)[number]
 
 export const MEMORY_LINEAGE_TABLES = [
   'allybot_memory.user_memory_slots',

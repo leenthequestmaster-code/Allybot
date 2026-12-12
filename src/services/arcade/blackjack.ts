@@ -86,7 +86,6 @@ export function buildStandardDeck52(): PlayingCard[] {
 // di meja 7 kursi dan memaksa kocok ulang di tengah tangan (kartu yang sudah
 // keluar bisa muncul dua kali di tangan yang sama).
 export const BLACKJACK_SHOE_DECKS = 6;
-export const BLACKJACK_SHOE_CARDS = 312;
 // Cut-card: kocok shoe baru bila sisa di bawah jumlah ini — hanya antar tangan.
 export const BLACKJACK_SHOE_RESHUFFLE_AT = 52;
 

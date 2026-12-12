@@ -23,20 +23,11 @@ export interface FeedbackTicketRecord {
 // Backward-compatible alias for existing suggestion tests
 export type SuggestionRecord = FeedbackTicketRecord
 
-export interface FeedbackBoxConfig {
-  readonly type: FeedbackType
-  readonly botJid: string
-  readonly boxGroupJid: string
-  readonly updatedAt: number
-}
-
 export interface FeedbackRateLimitResult {
   readonly allowed: boolean
   readonly reason?: string
   readonly retryAfterSeconds?: number
 }
-
-export type SuggestionRateLimitResult = FeedbackRateLimitResult
 
 export interface ActiveEvidenceWindow {
   readonly ticketId: number

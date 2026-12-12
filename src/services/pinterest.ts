@@ -100,14 +100,6 @@ function putCachedPins(key: string, data: PinterestPin[], nextBookmark: string |
   _pinCache.set(key, { ts: Date.now(), data, nextBookmark })
 }
 
-export async function searchPinterest(
-  query: string,
-  options?: PinterestSearchOptions | number,
-): Promise<PinterestPin[]> {
-  const page = await searchPinterestPage(query, options)
-  return page.items
-}
-
 export async function searchPinterestPage(
   query: string,
   options?: PinterestSearchOptions | number,

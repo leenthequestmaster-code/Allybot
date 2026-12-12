@@ -330,7 +330,6 @@ export function parseProactiveReactionJudgeResponse(
   }
 }
 
-export const PROACTIVE_REACTION_JUDGE_MODEL = 'gemini-3.5-flash-lite'
 export const PROACTIVE_REACTION_JUDGE_API_URL =
   'https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent'
 

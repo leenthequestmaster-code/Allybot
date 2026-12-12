@@ -66,35 +66,12 @@ export function createConnect4State(): Connect4State {
   };
 }
 
-export function cloneConnect4State(state: Connect4State): Connect4State {
-  return {
-    kind: 'connect4',
-    board: state.board.map((row) => [...row]),
-    turn: state.turn,
-    moveCount: state.moveCount,
-    lastMove: state.lastMove ? { ...state.lastMove } : null,
-    winner: state.winner,
-    winningCells: state.winningCells.map((c) => ({ ...c })),
-    history: [...state.history],
-  };
-}
-
 export function parseConnect4MoveInput(raw: string): number | null {
   const cleaned = raw.trim().replace(/^[!./#]/, '').trim();
   if (!/^[1-7]$/.test(cleaned)) {
     return null;
   }
   return Number.parseInt(cleaned, 10);
-}
-
-export function getLegalConnect4Columns(board: Connect4Cell[][]): number[] {
-  const cols: number[] = [];
-  for (let c = 0; c < C4_COLS; c++) {
-    if (board[0][c] === 0) {
-      cols.push(c);
-    }
-  }
-  return cols;
 }
 
 export function checkConnect4Win(
@@ -470,19 +447,6 @@ export function createTicTacToeState(): TicTacToeState {
   };
 }
 
-export function cloneTicTacToeState(state: TicTacToeState): TicTacToeState {
-  return {
-    kind: 'tictactoe',
-    cells: [...state.cells],
-    turn: state.turn,
-    moveCount: state.moveCount,
-    lastMoveIndex: state.lastMoveIndex,
-    winner: state.winner,
-    winningCells: [...state.winningCells],
-    history: [...state.history],
-  };
-}
-
 export function indexToTicTacToeCoord(index: number): string {
   const row = Math.floor(index / 3);
   const col = index % 3;
@@ -764,10 +728,6 @@ export interface CheckersMoveResult {
 export function belongsToCheckersPlayer(cell: CheckersCell, player: PlayerSlot): boolean {
   if (player === 1) return cell === 1 || cell === 3;
   return cell === 2 || cell === 4;
-}
-
-export function isCheckersKing(cell: CheckersCell): boolean {
-  return cell === 3 || cell === 4;
 }
 
 export function coordToCheckersAlgebraic(coord: CheckersCoord): string {

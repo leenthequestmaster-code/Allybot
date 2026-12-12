@@ -280,9 +280,6 @@ export function createAiHandler(options: AiHandlerOptions = {}): (message: strin
   }
 }
 
-/** Default handler instance; configured lazily from env (AI_API_KEY, AI_MODEL, ...). */
-export const chatCompletion = createAiHandler()
-
 export interface DescribeImageOptions {
   apiKey?: string
   baseUrl?: string
@@ -444,7 +441,6 @@ export async function describeImageWithAi(
   }
 }
 
-export const VISION_GEMINI_MODEL = 'gemini-3.5-flash-lite'
 export const VISION_GEMINI_API_URL =
   'https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent'
 export const VISION_REQUEST_TIMEOUT_MS = 25_000

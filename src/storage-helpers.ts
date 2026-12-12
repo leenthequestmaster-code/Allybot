@@ -75,20 +75,6 @@ export function normalizeBoundedText(
 }
 
 /**
- * Validate and normalize text: trim, check non-empty, check length, check for secrets.
- */
-export function validateBoundedText(
-  value: string,
-  maxLength: number,
-  field: string,
-): string {
-  const normalized = value.trim()
-  if (!normalized) throw new Error(`${field} must not be empty`)
-  if (normalized.length > maxLength) throw new Error(`${field} is too long`)
-  return normalized
-}
-
-/**
  * Validate a positive integer option with fallback.
  */
 export function positiveIntegerOption(
@@ -99,23 +85,6 @@ export function positiveIntegerOption(
   const selected = value ?? fallback
   if (!Number.isSafeInteger(selected) || selected <= 0) {
     throw new Error(`${name} must be a positive safe integer`)
-  }
-  return selected
-}
-
-/**
- * Validate a bounded integer option.
- */
-export function boundedIntegerOption(
-  value: number | undefined,
-  fallback: number,
-  min: number,
-  max: number,
-  name: string,
-): number {
-  const selected = value ?? fallback
-  if (!Number.isInteger(selected) || selected < min || selected > max) {
-    throw new Error(`${name} must be between ${min} and ${max}`)
   }
   return selected
 }

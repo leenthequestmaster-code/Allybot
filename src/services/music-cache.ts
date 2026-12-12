@@ -142,17 +142,6 @@ export function setCachedById(
 
 // ─── Negative cache  (Layer C) ───────────────────────────────────────────────
 
-export function isNegative(rawQuery: string, config: Config): boolean {
-  const key = normalizeQuery(rawQuery)
-  const ts = state.negative[key]
-  if (!ts) return false
-  if (Date.now() - ts > config.cache_ttl_neg_ms) {
-    delete state.negative[key]
-    return false
-  }
-  return true
-}
-
 export function setNegative(rawQuery: string): void {
   const key = normalizeQuery(rawQuery)
   state.negative[key] = Date.now()

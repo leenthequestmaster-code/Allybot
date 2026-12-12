@@ -215,8 +215,6 @@ export const STT_SUSPICIOUS_MIN_MEAN_TOKEN_PROBABILITY = 0.7
  * TIDAK diperluas ke kata lain — hanya nama ini yang dinormalisasi, supaya
  * tidak ada kata user lain yang ikut berubah.
  */
-export const CHLONA_MISHEARD_VARIANTS = ['kelona', 'clona', 'kolona', 'chelona', 'celona'] as const
-
 /**
  * Normalisasi pasca-transkrip: varian salah-dengar di atas → "Chlona"
  * (case-insensitive, batas kata — "kelonanya" tidak ikut berubah).
