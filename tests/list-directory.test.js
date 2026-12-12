@@ -108,12 +108,15 @@ test('S8b filter grup publik pada daftar contoh (tanpa SQLite)', () => {
   assert.deepEqual([...pub].sort(), [GUIDE_NAME, '🗣️🔥| Forsaken Land - OOC Talk'].sort())
 })
 
-// Jumlah member Guide adalah data live (162 saat Fase 2, 163 sejak ~16:00 WIB 2026-12-04) — bump bila berubah.
-test('S9 list_directory kind=members Guide: 163 member, tanpa JID mentah', async (t) => {
+// Jumlah member Guide adalah data live yang tumbuh (162 saat Fase 2, 163
+// sejak 2026-12-04, terus berubah) — angka beku membuat tes ini gagal
+// permanen di lingkungan deploy. Yang diuji: konsistensi internal
+// total vs returned + bentuk entri, bukan snapshot jumlah.
+test('S9 list_directory kind=members Guide: total konsisten, tanpa JID mentah', async (t) => {
   needDb(t)
-  const { total, members } = await db.listDirectoryMembers(GUIDE_JID, 200)
-  assert.equal(total, 163, 'Guide harus punya 163 member saat uji')
-  assert.equal(members.length, 163, 'limit 200 harus mengembalikan semua 163')
+  const { total, members } = await db.listDirectoryMembers(GUIDE_JID, 1000)
+  assert.ok(total > 50, 'Guide harus punya banyak member saat uji')
+  assert.equal(members.length, total, 'limit besar harus mengembalikan semua member')
   assert.ok(!JSON.stringify(members).includes('@'), 'output member tidak boleh berisi JID mentah')
   for (const m of members) {
     assert.deepEqual(Object.keys(m).sort(), ['displayName', 'lastSeen'], 'entri member hanya displayName + lastSeen')
@@ -123,10 +126,10 @@ test('S9 list_directory kind=members Guide: 163 member, tanpa JID mentah', async
   }
 })
 
-test('S9b kind=members limit default 50: total tetap 163, partial true', async (t) => {
+test('S9b kind=members limit default 50: total konsisten, partial true', async (t) => {
   needDb(t)
   const { total, members } = await db.listDirectoryMembers(GUIDE_JID)
-  assert.equal(total, 163)
+  assert.ok(total > 50, 'total harus melebihi limit default agar partial')
   assert.equal(members.length, 50, 'limit default 50')
   assert.ok(members.length < total, 'partial: returned < total')
 })

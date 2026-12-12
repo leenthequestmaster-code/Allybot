@@ -83,7 +83,7 @@ test('!menu mengirim satu thumbnail dengan biodata dan ringkasan kategori menu',
   assert.equal(whatsapp.media[0].payload.kind, 'image')
   assert.equal(whatsapp.media[0].payload.mimeType, 'image/jpeg')
   assert.ok(whatsapp.media[0].payload.data.length > 1000)
-  assert.match(whatsapp.media[0].payload.caption, /𝐀𝗹𝗹𝘆𝗯𝗼𝘁 𝐌𝗲𝗻𝘂/)
+  assert.match(whatsapp.media[0].payload.caption, /`Allybot Menu`/)
   assert.match(whatsapp.media[0].payload.caption, /Nama : \*Allybot\*/)
   assert.match(whatsapp.media[0].payload.caption, /TOOLS/)
   assert.doesNotMatch(whatsapp.media[0].payload.caption, /DEVELOPER/)
@@ -95,7 +95,7 @@ test('!menu fallback ke satu pesan teks jika thumbnail tidak tersedia atau gagal
   registerCommand(unavailableRegistry, 'ping', 'general')
   await unavailableRegistry.dispatch(message('text-menu', '120363012345678902@g.us', '!menu'))
   assert.equal(unavailableWhatsapp.sent.length, 1)
-  assert.match(unavailableWhatsapp.sent[0].text, /𝐀𝗹𝗹𝘆𝗯𝗼𝘁 𝐌𝗲𝗻𝘂/)
+  assert.match(unavailableWhatsapp.sent[0].text, /`Allybot Menu`/)
   assert.match(unavailableWhatsapp.sent[0].text, /TOOLS/)
 
   const failedWhatsapp = fakeWhatsapp({ media: true, mediaFailure: true })
@@ -104,7 +104,7 @@ test('!menu fallback ke satu pesan teks jika thumbnail tidak tersedia atau gagal
   await failedRegistry.dispatch(message('failed-menu', '120363012345678903@g.us', '!menu'))
   assert.equal(failedWhatsapp.media.length, 1)
   assert.equal(failedWhatsapp.sent.length, 1)
-  assert.match(failedWhatsapp.sent[0].text, /𝐀𝗹𝗹𝘆𝗯𝗼𝘁 𝐌𝗲𝗻𝘂/)
+  assert.match(failedWhatsapp.sent[0].text, /`Allybot Menu`/)
 })
 
 test('navigasi kategori angka & nama menampilkan submenu dengan deskripsi dan info nomor tidak valid', async () => {
@@ -191,7 +191,7 @@ test('menu mengikuti effective prefix tanpa mengandalkan nama kategori', async (
   registerCommand(registry, 'ping', 'general')
 
   await registry.dispatch(message('custom-menu', '120363012345678906@g.us', '##menu'))
-  assert.match(whatsapp.sent[0].text, /𝐀𝗹𝗹𝘆𝗯𝗼𝘁 𝐌𝗲𝗻𝘂/)
+  assert.match(whatsapp.sent[0].text, /`Allybot Menu`/)
   assert.match(whatsapp.sent[0].text, /Nama : \*Allybot\*/)
 
   await registry.dispatch(message('custom-submenu', '120363012345678906@g.us', '##menu 1'))
@@ -209,7 +209,7 @@ test('!menu utama menampilkan bar berjejer: Daftar Menu, Chat Owner & Grup Offic
   assert.equal(relayed.length, 1)
   const im = relayed[0].msg.interactiveMessage
   assert.ok(im)
-  assert.match(im.body?.text, /𝐀𝗹𝗹𝘆𝗯𝗼𝘁 𝐌𝗲𝗻𝘂/)
+  assert.match(im.body?.text, /`Allybot Menu`/)
   assert.doesNotMatch(im.body?.text, /Daftar Kategori/)
   const buttons = im.nativeFlowMessage?.buttons ?? []
   assert.equal(buttons.length, 3)

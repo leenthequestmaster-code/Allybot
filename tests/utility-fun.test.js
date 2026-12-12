@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { existsSync } from 'node:fs'
 import { test } from 'node:test'
 import pino from 'pino'
 import { ApplicationFramework } from '../dist/framework/application.js'
@@ -500,7 +501,11 @@ test('choose and 8ball sanitize markdown asterisks and newlines and support dyna
   }
 })
 
-test('potret mengirim satu potret kurasi dengan caption', async () => {
+test('potret mengirim satu potret kurasi dengan caption', async (t) => {
+  // Perpustakaan visual/ git-ignored: tidak ada di checkout bersih/worktree.
+  if (!existsSync(new URL('../visual/Chlona', import.meta.url))) {
+    t.skip('visual/Chlona tidak tersedia di checkout ini — kasus potret dilewati')
+  }
   const harness = await createHarness()
   try {
     const [first] = await harness.send('potret-1', nextSender(), '120363200000000201@g.us', '!potret')

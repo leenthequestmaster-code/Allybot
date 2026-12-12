@@ -159,7 +159,7 @@ test('@Allybot mention triggers natural conversational AI with multi-turn memory
   })
 
   assert.equal(aiCalls.length, 1)
-  assert.equal(aiCalls[0].userMessage, 'Halo bot, hari ini hari apa?')
+  assert.match(aiCalls[0].userMessage, /^\[NOW_WIB: .*\] .*Halo bot, hari ini hari apa\?$/s)
   assert.match(wa.sent.at(-1).text, /Hari ini hari Rabu nih/)
   // Verify robotic headers are removed
   assert.equal(wa.sent.at(-1).text.includes('🤖 *Allybot AI*'), false)
@@ -168,6 +168,8 @@ test('@Allybot mention triggers natural conversational AI with multi-turn memory
   assert.equal(wa.presences.at(-1).type, 'paused')
 
   // Turn 2: User replies directly to Allybot's AI message without typing !ai or @Allybot
+  // Cooldown mention 3 detik per (chat, sender) — tunggu lewat jendelanya.
+  await new Promise((resolve) => setTimeout(resolve, 3_100))
   await wa.emitMessage({
     id: 'msg-reply-2',
     remoteJid: '120363000000000001@g.us',
@@ -181,7 +183,7 @@ test('@Allybot mention triggers natural conversational AI with multi-turn memory
   })
 
   assert.equal(aiCalls.length, 2)
-  assert.equal(aiCalls[1].userMessage, 'Kalau besok hari apa dong?')
+  assert.match(aiCalls[1].userMessage, /^\[NOW_WIB: .*\] .*Kalau besok hari apa dong\?$/s)
   assert.equal(aiCalls[1].history.length, 2)
   assert.equal(aiCalls[1].history[0].content, 'Halo bot, hari ini hari apa?')
 
@@ -255,7 +257,7 @@ test('@Allybot Smart Command Router executes public !menu commands via fast-path
   await wa.emitMessage({
     id: 'msg-nl-sticker',
     remoteJid: '120363000000000001@g.us',
-    senderJid: '6281200000001@s.whatsapp.net',
+    senderJid: '6281200000011@s.whatsapp.net',
     text: '@Allybot tolong ubah gambar ini jadi stiker',
     media: { kind: 'image', mimeType: 'image/jpeg' },
     timestamp: Date.now(),
@@ -270,7 +272,7 @@ test('@Allybot Smart Command Router executes public !menu commands via fast-path
   await wa.emitMessage({
     id: 'msg-nl-play',
     remoteJid: '120363000000000001@g.us',
-    senderJid: '6281200000001@s.whatsapp.net',
+    senderJid: '6281200000012@s.whatsapp.net',
     text: '@Allybot play Duka Last Child',
     timestamp: Date.now(),
     fromMe: false,
@@ -284,7 +286,7 @@ test('@Allybot Smart Command Router executes public !menu commands via fast-path
   await wa.emitMessage({
     id: 'msg-nl-pay-blocked',
     remoteJid: '120363000000000001@g.us',
-    senderJid: '6281200000001@s.whatsapp.net',
+    senderJid: '6281200000013@s.whatsapp.net',
     text: '@Allybot pay @628222222222 5000',
     timestamp: Date.now(),
     fromMe: false,
@@ -328,14 +330,14 @@ test('@Chlona mention and plain Chlona trigger natural response with WhatsApp fo
   await wa.emitMessage({
     id: 'msg-chlona-1',
     remoteJid: '120363000000000001@g.us',
-    senderJid: '6281200000001@s.whatsapp.net',
+    senderJid: '6281200000014@s.whatsapp.net',
     text: '@Chlona kamu siapa?',
     timestamp: Date.now(),
     fromMe: false,
   })
 
   assert.equal(aiCalls.length, 1)
-  assert.equal(aiCalls[0].userMessage, 'kamu siapa?')
+  assert.match(aiCalls[0].userMessage, /^\[NOW_WIB: .*\] .*kamu siapa\?$/s)
   // Output is formatted to WhatsApp bold and has no robotic headers
   assert.equal(wa.sent.at(-1).text, 'Halo juga! Aku *Chlona*, asisten buatan *Cyrus*.')
   assert.equal(wa.sent.at(-1).text.includes('🤖'), false)
@@ -344,14 +346,14 @@ test('@Chlona mention and plain Chlona trigger natural response with WhatsApp fo
   await wa.emitMessage({
     id: 'msg-chlona-2',
     remoteJid: '120363000000000001@g.us',
-    senderJid: '6281200000001@s.whatsapp.net',
+    senderJid: '6281200000015@s.whatsapp.net',
     text: 'Chlona tolong bantu jelaskan ini',
     timestamp: Date.now(),
     fromMe: false,
   })
 
   assert.equal(aiCalls.length, 2)
-  assert.equal(aiCalls[1].userMessage, 'tolong bantu jelaskan ini')
+  assert.match(aiCalls[1].userMessage, /^\[NOW_WIB: .*\] .*tolong bantu jelaskan ini$/s)
 
   await app.stop()
 })
