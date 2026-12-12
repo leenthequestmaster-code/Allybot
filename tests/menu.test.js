@@ -4,7 +4,16 @@ import pino from 'pino'
 import { CommandRegistry } from '../dist/framework/command-registry.js'
 import { EventBus } from '../dist/framework/event-bus.js'
 import { ServiceRegistry } from '../dist/framework/service-registry.js'
-import { menuPlugin } from '../dist/framework/plugins/menu.js'
+import { readFileSync } from 'node:fs'
+import {
+  createMenuPlugin,
+  menuPlugin,
+  MENU_GREETING_COOLDOWN_MS,
+  MENU_GREETING_PLAIN_TEXT,
+  MENU_GREETING_SCRIPT,
+  MENU_LOADING_TEXT,
+  MENU_READY_TEXT,
+} from '../dist/framework/plugins/menu.js'
 
 const logger = pino({ level: 'silent' })
 const config = { commandPrefix: '!', defaultCooldownMs: 0 }
@@ -58,12 +67,12 @@ function message(id, remoteJid, text, options = {}) {
   return { id, remoteJid, text, timestamp: Date.now(), fromMe: false, ...options }
 }
 
-function createRegistry(whatsapp, prefixResolver, configOverrides = {}) {
+function createRegistry(whatsapp, prefixResolver, configOverrides = {}, plugin = menuPlugin) {
   const events = new EventBus(logger)
   const services = new ServiceRegistry(logger)
   const effectiveConfig = { ...config, ...configOverrides }
   const registry = new CommandRegistry(effectiveConfig, logger, whatsapp, services, events, undefined, [], prefixResolver)
-  menuPlugin.load?.({ logger, config: effectiveConfig, events, commands: registry, services })
+  plugin.load?.({ logger, config: effectiveConfig, events, commands: registry, services })
   return { registry }
 }
 
@@ -276,4 +285,191 @@ test('!menu <kata kunci> mencari command sesuai deskripsi dan izin user dengan t
   const imBlocked = relayed[1].msg.interactiveMessage
   assert.match(imBlocked.body?.text, /tidak ditemukan/i)
   assert.doesNotMatch(imBlocked.body?.text, /!kick/)
+})
+
+
+// --- Paket menu: thumbnail CHLONA 1.0 + loading + sambutan suara ---
+
+function loadingWhatsapp({ loadingFails = false } = {}) {
+  const events = []
+  let seq = 0
+  const whatsapp = {
+    isConnected: true,
+    userJid: 'bot@s.whatsapp.net',
+    sent: [],
+    media: [],
+    events,
+    onMessage() { return () => {} },
+    onGroupParticipantUpdate() { return () => {} },
+    onConnectionState() { return () => {} },
+    async sendText(remoteJid, text) {
+      events.push({ type: 'text', remoteJid, text })
+      whatsapp.sent.push({ remoteJid, text })
+      if (loadingFails && text === MENU_LOADING_TEXT) throw new Error('loading send failed')
+      seq += 1
+      return { id: `loading-${seq}`, remoteJid, fromMe: true }
+    },
+    async editText(remoteJid, key, text) {
+      events.push({ type: 'edit', remoteJid, key, text })
+    },
+    async deleteMessage(remoteJid, key) {
+      events.push({ type: 'delete', remoteJid, key })
+    },
+    async sendMedia(remoteJid, payload) {
+      events.push({ type: 'media', remoteJid, payload })
+      whatsapp.media.push({ remoteJid, payload })
+    },
+    async start() {},
+    async close() {},
+  }
+  return whatsapp
+}
+
+function greetingSpeech() {
+  return {
+    audioData: new Uint8Array([1, 2, 3, 4]),
+    mimeType: 'audio/ogg; codecs=opus',
+    waveform: new Uint8Array(64),
+    fromCache: false,
+    provider: 'fish',
+    fallbackUsed: false,
+    durationSeconds: 9,
+  }
+}
+
+test('thumbnail menu adalah JPEG 1920x1080 yang ringan', () => {
+  const data = readFileSync(new URL('../assets/allybot-menu-thumbnail.jpg', import.meta.url))
+  assert.deepEqual([...data.subarray(0, 3)], [0xff, 0xd8, 0xff])
+  assert.ok(data.length > 100_000 && data.length < 1_000_000, `ukuran thumbnail wajar: ${data.length}`)
+  // Parse dimensi dari segmen SOF JPEG.
+  let offset = 2
+  let dims
+  while (offset < data.length - 9) {
+    assert.equal(data[offset], 0xff)
+    const marker = data[offset + 1]
+    const length = data.readUInt16BE(offset + 2)
+    if (marker >= 0xc0 && marker <= 0xcf && marker !== 0xc4 && marker !== 0xc8 && marker !== 0xcc) {
+      dims = { height: data.readUInt16BE(offset + 5), width: data.readUInt16BE(offset + 7) }
+      break
+    }
+    offset += 2 + length
+  }
+  assert.deepEqual(dims, { width: 1920, height: 1080 })
+})
+
+test('naskah sambutan menu persis yang disetujui, tag Fish tidak mengubah kata', () => {
+  assert.equal(
+    MENU_GREETING_PLAIN_TEXT,
+    'Halo, selamat datang di Allybot. Aku Chlona, asistenmu di Allyssea. Semua fiturnya sudah kubukakan di menu ini — tinggal pilih kategorinya, atau panggil aku langsung kalau butuh bantuan. Selamat menjelajah, ya.',
+  )
+  assert.equal(MENU_GREETING_SCRIPT.replace(/\[[^\]]*\]\s*/g, ''), MENU_GREETING_PLAIN_TEXT)
+})
+
+test('menu utama: loading -> menu thumbnail -> loading diedit siap -> VN sambutan', async () => {
+  const whatsapp = loadingWhatsapp()
+  let synthCalls = 0
+  const plugin = createMenuPlugin({
+    synthesizeGreeting: async (script) => {
+      synthCalls += 1
+      assert.equal(script, MENU_GREETING_SCRIPT)
+      return greetingSpeech()
+    },
+  })
+  const { registry } = createRegistry(whatsapp, undefined, {}, plugin)
+  registerCommand(registry, 'ping', 'general', 'Check bot latency')
+
+  await registry.dispatch(message('menu-loading-main', '120363012345678910@g.us', '!menu'))
+
+  assert.deepEqual(
+    whatsapp.events.map((e) => (e.type === 'media' ? `media:${e.payload.kind}` : `${e.type}:${e.text}`)),
+    [
+      `text:${MENU_LOADING_TEXT}`,
+      'media:image',
+      `edit:${MENU_READY_TEXT}`,
+      'media:audio',
+    ],
+  )
+  assert.equal(whatsapp.events[2].key.id, 'loading-1')
+  const vn = whatsapp.media.at(-1).payload
+  assert.equal(vn.ptt, true)
+  assert.equal(vn.mimeType, 'audio/ogg; codecs=opus')
+  assert.deepEqual([...vn.data], [1, 2, 3, 4])
+  assert.equal(synthCalls, 1)
+})
+
+test('submenu: loading -> submenu -> loading diedit siap, tanpa VN sambutan', async () => {
+  const whatsapp = loadingWhatsapp()
+  let synthCalls = 0
+  const plugin = createMenuPlugin({
+    synthesizeGreeting: async () => { synthCalls += 1; return greetingSpeech() },
+  })
+  const { registry } = createRegistry(whatsapp, undefined, {}, plugin)
+  registerCommand(registry, 'ping', 'general', 'Check bot latency')
+
+  await registry.dispatch(message('menu-loading-sub', '120363012345678911@g.us', '!menu 1'))
+
+  assert.equal(whatsapp.events[0].text, MENU_LOADING_TEXT)
+  assert.match(whatsapp.events[1].text, /TOOLS/)
+  assert.deepEqual(
+    [whatsapp.events[2].type, whatsapp.events[2].text],
+    ['edit', MENU_READY_TEXT],
+  )
+  assert.equal(whatsapp.media.length, 0)
+  assert.equal(synthCalls, 0)
+})
+
+test('sambutan: cache audio sekali generate + cooldown 10 menit per chat', async () => {
+  const whatsapp = loadingWhatsapp()
+  let synthCalls = 0
+  let clock = 1_000_000
+  const plugin = createMenuPlugin({
+    now: () => clock,
+    synthesizeGreeting: async () => { synthCalls += 1; return greetingSpeech() },
+  })
+  const { registry } = createRegistry(whatsapp, undefined, {}, plugin)
+  registerCommand(registry, 'ping', 'general')
+  const audioCount = () => whatsapp.media.filter((m) => m.payload.kind === 'audio').length
+
+  await registry.dispatch(message('greet-1', '120363012345678920@g.us', '!menu'))
+  assert.equal(audioCount(), 1)
+
+  // Chat sama dalam cooldown: menu tetap keluar, VN tidak diulang.
+  await registry.dispatch(message('greet-2', '120363012345678920@g.us', '!menu'))
+  assert.equal(audioCount(), 1)
+
+  // Chat lain tidak ikut cooldown chat pertama.
+  await registry.dispatch(message('greet-3', '120363012345678921@g.us', '!menu'))
+  assert.equal(audioCount(), 2)
+
+  // Lewat jendela cooldown: VN boleh lagi, audio tetap dari cache.
+  clock += MENU_GREETING_COOLDOWN_MS + 1
+  await registry.dispatch(message('greet-4', '120363012345678920@g.us', '!menu'))
+  assert.equal(audioCount(), 3)
+  assert.equal(synthCalls, 1)
+})
+
+test('gagal TTS sambutan tidak menggagalkan menu', async () => {
+  const whatsapp = loadingWhatsapp()
+  const plugin = createMenuPlugin({
+    synthesizeGreeting: async () => { throw new Error('fish down') },
+  })
+  const { registry } = createRegistry(whatsapp, undefined, {}, plugin)
+  registerCommand(registry, 'ping', 'general')
+
+  await registry.dispatch(message('greet-fail', '120363012345678912@g.us', '!menu'))
+
+  assert.deepEqual(whatsapp.media.map((m) => m.payload.kind), ['image'])
+  assert.equal(whatsapp.events.at(-1).text, MENU_READY_TEXT)
+})
+
+test('gagal kirim loading tidak menggagalkan menu dan VN', async () => {
+  const whatsapp = loadingWhatsapp({ loadingFails: true })
+  const plugin = createMenuPlugin({ synthesizeGreeting: async () => greetingSpeech() })
+  const { registry } = createRegistry(whatsapp, undefined, {}, plugin)
+  registerCommand(registry, 'ping', 'general')
+
+  await registry.dispatch(message('loading-fail', '120363012345678913@g.us', '!menu'))
+
+  assert.deepEqual(whatsapp.media.map((m) => m.payload.kind), ['image', 'audio'])
+  assert.equal(whatsapp.events.filter((e) => e.type === 'edit').length, 0)
 })
