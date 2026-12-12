@@ -35,13 +35,23 @@ export function menuLoadingProgressText(percent: number): string {
 /** Pesan loading awal (0%) yang dikirim seketika saat menu dipanggil. */
 export const MENU_LOADING_TEXT = menuLoadingProgressText(0)
 /**
- * Jeda antar-edit progress bar selama render. 400ms: cukup terlihat
- * bergerak, dan total edit animasi dibatasi langkah di bawah (maks 4 edit
- * antara + 100% + final) supaya tidak menghajar rate limit WhatsApp.
+ * Jeda antar-edit progress bar: 250ms per langkah 20%. Cukup terlihat
+ * bergerak bertahap, dan total edit animasi dibatasi langkah di bawah
+ * (maks 4 edit antara + 100% + final) supaya tidak menghajar rate limit
+ * WhatsApp.
  */
-export const MENU_LOADING_PROGRESS_INTERVAL_MS = 400
-/** Langkah antara selama render; 100% hanya saat render benar-benar selesai. */
+export const MENU_LOADING_PROGRESS_INTERVAL_MS = 250
+/** Langkah antara selama render; bar mentok 80% sampai render selesai. */
 const MENU_LOADING_PROGRESS_STEPS = [20, 40, 60, 80] as const
+/**
+ * Durasi minimum animasi progress bar: 5 langkah x 250ms = 1.250ms sejak
+ * pesan loading mendarat (0% terlihat) sampai langkah 100% diantre.
+ * Render menu biasanya selesai jauh lebih cepat dari itu; tanpa minimum
+ * ini bar melompat 0% langsung 100% dan terlihat tidak natural. Menu
+ * dikirim sesudah langkah 100% diantre (konkuren dengan editnya mendarat),
+ * jadi total tunggu render cepat tetap ~1,25 detik, tidak lebih.
+ */
+export const MENU_LOADING_MIN_ANIMATION_MS = MENU_LOADING_PROGRESS_INTERVAL_MS * 5
 /**
  * Loading diedit menjadi penanda ini setelah menu terkirim. Edit teks
  * WhatsApp tidak bisa mengubah pesan teks menjadi pesan interaktif /
@@ -88,8 +98,14 @@ export interface MenuPluginOptions {
 interface MenuLoading {
   readonly jid: string
   readonly promise: Promise<WhatsAppSentMessageKey | undefined>
-  /** Render selesai & menu siap kirim: hentikan animasi, antre edit bar 100% (tidak ditunggu menu). */
-  readonly complete: () => void
+  /**
+   * Render selesai & menu siap kirim: mainkan sisa langkah animasi
+   * bertahap sampai 100% (durasi minimum natural), baru kembalikan
+   * kendali supaya menu dikirim sesudahnya. Langsung kembali tanpa
+   * menahan menu bila animasi tidak terlihat (loading/edit gagal,
+   * tanpa editText) atau render sudah melewati durasi minimum.
+   */
+  readonly complete: () => Promise<void>
   /** Hentikan animasi tanpa bar penuh (jalur gagal). */
   readonly stop: () => void
   /** Selesai saat semua edit progress yang terantre beres/gagal; tidak pernah reject. */
@@ -107,18 +123,24 @@ function withWait<T>(promise: Promise<T>, waitMs: number): Promise<T | undefined
 }
 
 /**
- * Mulai kirim loading TANPA menunggu: pengiriman + animasi progress bar
- * berjalan konkuren dengan render menu (cek kategori, thumbnail), jadi
- * menu tidak diperlambat animasi. Bar naik 20% tiap interval sampai 80%
- * selama render; begitu render selesai complete() melompatkannya ke 100%
- * (edit diantre konkuren dengan pengiriman menu, tidak ditunggu), lalu
- * finishMenuLoading mengeditnya jadi penanda final sesudah menu terkirim.
- * Semua edit progress serial lewat satu rantai supaya tidak saling
- * menimpa di luar urutan, dan kegagalan edit menghentikan animasi tanpa
- * pernah menggagalkan menu. Hanya bila transport bisa menyelesaikan
+ * Mulai kirim loading TANPA menunggu: pengiriman berjalan konkuren
+ * dengan render menu (cek kategori, thumbnail). Animasi progress bar
+ * dimulai saat pesan loading benar-benar mendarat (0% terlihat user)
+ * dan naik 20% tiap interval sampai mentok 80% selama render belum
+ * selesai. complete() — dipanggil saat render selesai — memainkan sisa
+ * langkah bertahap sampai 100% sehingga total animasi minimal
+ * MENU_LOADING_MIN_ANIMATION_MS (5 x interval) walau render instan;
+ * menu baru dikirim sesudah langkah 100% diantre. Bila render lebih
+ * lama dari durasi minimum, bar tetap 80% menunggu dan complete()
+ * langsung mengantre 100% tanpa jeda tambahan. Semua edit progress
+ * serial lewat satu rantai supaya tidak saling menimpa di luar urutan.
+ * Kegagalan kirim loading/edit menghentikan animasi dan complete()
+ * langsung kembali — menu tidak pernah ditahan animasi yang tidak
+ * terlihat, apalagi digagalkan. Hanya bila transport bisa menyelesaikan
  * placeholder (edit/hapus) — tanpa itu loading akan menggantung
  * selamanya di atas menu, jadi menu langsung dikirim seperti sebelumnya.
- * Tanpa editText (hanya deleteMessage) loading statis 0% lalu dihapus.
+ * Tanpa editText (hanya deleteMessage) loading statis 0% lalu dihapus,
+ * tanpa jeda animasi.
  */
 function startMenuLoading(
   commandContext: CommandContext,
@@ -142,17 +164,24 @@ function startMenuLoading(
     ? options.intervalMs
     : MENU_LOADING_PROGRESS_INTERVAL_MS
   let resolvedKey: WhatsAppSentMessageKey | undefined
-  void promise.then((key) => { resolvedKey = key })
+  let keyResolvedAt: number | undefined
   let timer: ReturnType<typeof setTimeout> | undefined
   let stepIndex = 0
   let stopped = false
   let completed = false
   let editFailed = false
   let chain: Promise<void> = Promise.resolve()
+  let wakeSleep: (() => void) | undefined
 
   function stopTimer(): void {
     if (timer !== undefined) clearTimeout(timer)
     timer = undefined
+  }
+
+  function wake(): void {
+    const pending = wakeSleep
+    wakeSleep = undefined
+    pending?.()
   }
 
   const queueProgressEdit = (percent: number): void => {
@@ -164,9 +193,12 @@ function startMenuLoading(
         await whatsapp.editText(jid, key, menuLoadingProgressText(percent), { priority: 'high' })
       } catch {
         // Edit gagal (mis. rate limit): berhenti menganimasi, jangan
-        // menghajar transport; menu + penanda final tetap jalan.
+        // menghajar transport, dan bangunkan complete() supaya menu
+        // tidak ditahan sisa durasi animasi yang tidak terlihat.
+        // Penanda final tetap dicoba finishMenuLoading.
         editFailed = true
         stopTimer()
+        wake()
       }
     })
   }
@@ -175,12 +207,9 @@ function startMenuLoading(
     timer = undefined
     if (stopped || completed || editFailed) return
     const percent = MENU_LOADING_PROGRESS_STEPS[stepIndex]
-    stepIndex += 1
     if (percent === undefined) return
-    // Hanya edit bila pesan loading sudah mendarat; bila kirim loading
-    // lambat, langkah terlewat begitu saja (bar melompat mengikuti waktu)
-    // alih-alih menumpuk antrean edit yang meledak beruntun belakangan.
-    if (resolvedKey) queueProgressEdit(percent)
+    stepIndex += 1
+    queueProgressEdit(percent)
     if (stepIndex < MENU_LOADING_PROGRESS_STEPS.length) schedule()
   }
 
@@ -189,20 +218,68 @@ function startMenuLoading(
     timer.unref?.()
   }
 
-  if (typeof whatsapp.editText === 'function') schedule()
+  // Animasi dimulai saat loading mendarat, bukan saat dikirim: langkah
+  // pertama selalu 20% satu interval sesudah 0% terlihat, tidak ada
+  // lompatan mengejar waktu kirim yang lambat dan tidak ada antrean
+  // edit yang meledak beruntun belakangan.
+  void promise.then((key) => {
+    resolvedKey = key
+    if (!key || typeof whatsapp.editText !== 'function') return
+    if (stopped || completed || editFailed) return
+    keyResolvedAt = Date.now()
+    schedule()
+  })
+
+  const sleepUntil = async (targetMs: number): Promise<void> => {
+    const delayMs = targetMs - Date.now()
+    if (delayMs <= 0 || stopped || editFailed) return
+    await new Promise<void>((resolve) => {
+      // Timer TIDAK di-unref: complete() ditunggu jalur kirim menu,
+      // jadi jeda langkah berikutnya harus menahan event loop.
+      const sleepTimer = setTimeout(() => {
+        wakeSleep = undefined
+        resolve()
+      }, delayMs)
+      wakeSleep = () => {
+        clearTimeout(sleepTimer)
+        resolve()
+      }
+    })
+  }
 
   return {
     jid,
     promise,
-    complete: () => {
+    complete: async () => {
       if (completed) return
       completed = true
       stopTimer()
-      if (typeof whatsapp.editText === 'function') queueProgressEdit(100)
+      if (typeof whatsapp.editText !== 'function' || editFailed || stopped) return
+      if (!resolvedKey) {
+        // Loading gagal terkirim, atau belum mendarat melewati batas
+        // tunggu pemanggil: tidak ada animasi terlihat yang perlu
+        // dimainkan, menu jangan ditahan. Edit 100% tetap diantre
+        // best-effort bila key-nya menyusul mendarat.
+        queueProgressEdit(100)
+        return
+      }
+      // Mainkan sisa langkah pada jadwalnya (langkah ke-n pada
+      // n x interval sejak loading mendarat). Langkah yang jadwalnya
+      // sudah lewat — render lebih lama dari durasi minimum, bar
+      // mentok 80% — langsung diantre tanpa jeda tambahan.
+      const animationStartMs = keyResolvedAt ?? Date.now()
+      const remainingPercents = [...MENU_LOADING_PROGRESS_STEPS.slice(stepIndex), 100]
+      for (const percent of remainingPercents) {
+        await sleepUntil(animationStartMs + (percent / 20) * intervalMs)
+        if (stopped || editFailed) return
+        stepIndex += 1
+        queueProgressEdit(percent)
+      }
     },
     stop: () => {
       stopped = true
       stopTimer()
+      wake()
     },
     settled: () => chain,
   }
@@ -835,7 +912,7 @@ async function sendMenu(
     }
 
     await awaitMenuLoading(options?.loading, options?.loadingWaitMs ?? MENU_LOADING_WAIT_MS)
-    options?.loading?.complete()
+    await options?.loading?.complete()
     await builder.send(commandContext.whatsapp as any)
     return
   }
@@ -856,7 +933,7 @@ async function sendMenu(
     })
 
     await awaitMenuLoading(options?.loading, options?.loadingWaitMs ?? MENU_LOADING_WAIT_MS)
-    options?.loading?.complete()
+    await options?.loading?.complete()
     await builder.send(commandContext.whatsapp as any)
     return
   }
@@ -872,14 +949,14 @@ async function sendMenu(
       })
 
     await awaitMenuLoading(options?.loading, options?.loadingWaitMs ?? MENU_LOADING_WAIT_MS)
-    options?.loading?.complete()
+    await options?.loading?.complete()
     await builder.send(commandContext.whatsapp as any)
     return
   }
 
   const builder = MsgBuilder.to(jid).text(body)
   await awaitMenuLoading(options?.loading, options?.loadingWaitMs ?? MENU_LOADING_WAIT_MS)
-  options?.loading?.complete()
+  await options?.loading?.complete()
   await builder.send(commandContext.whatsapp as any)
 }
 
@@ -1013,7 +1090,7 @@ export function createMenuPlugin(options: MenuPluginOptions = {}): Plugin {
               const helpText = formatCommandHelp(targetCmd.name, targetCmd.aliases, commandContext.prefix)
               if (helpText) {
                 await awaitMenuLoading(loading, loadingWaitMs)
-                loading?.complete()
+                await loading?.complete()
                 await commandContext.reply(helpText)
                 return
               }
@@ -1045,8 +1122,9 @@ export function createMenuPlugin(options: MenuPluginOptions = {}): Plugin {
       }
 
       const handleMenu = async (commandContext: CommandContext): Promise<void> => {
-        // Loading dikirim seketika, konkuren dengan render — bukan jeda
-        // buatan sebelum menu.
+        // Loading dikirim seketika, konkuren dengan render; animasinya
+        // punya durasi minimum natural (lihat startMenuLoading) supaya
+        // bar tidak melompat 0% langsung 100% saat render instan.
         const loading = startMenuLoading(commandContext, { intervalMs: loadingProgressIntervalMs, waitMs: loadingWaitMs })
         const state: { greeting?: PreparedMenuGreeting } = {}
         try {
