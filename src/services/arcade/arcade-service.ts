@@ -38,7 +38,38 @@ export interface ActiveArcadeSession {
   generation: number;
   abortController: AbortController;
   extraTimers: Set<ReturnType<typeof setTimeout>>;
+  /**
+   * W-M3: watchdog fase Werewolf non-lobi (safety net). Terpisah dari
+   * `timer` generik dan `extraTimers` runner pacing: tidak direset aksi
+   * sesama fase, dan di-arm ulang oleh bumpSessionGeneration.
+   */
+  watchdogTimer: ReturnType<typeof setTimeout> | null;
+  watchdogKey: string | null;
 }
+
+/**
+ * W-M3: margin watchdog di atas `phaseTimeoutMs` engine. Harus lebih besar
+ * dari selisih terlama antara pacing runner dan phaseTimeoutMs agar timing
+ * normal tidak pernah dipotong watchdog:
+ * - day_investigation: diskusi runner s.d. 180 dtk vs phaseTimeout 120 dtk.
+ * - role_distribution: DM kartu 16 pemain + tunggu Servant 45 dtk + jeda
+ *   ~75 dtk vs phaseTimeout 10 dtk.
+ * - day_vote_dm: DM surat suara + kompensasi s.d. ~80 dtk vs 45 dtk.
+ * - night: DM prompt + timer 60 dtk vs 60 dtk.
+ * 180 dtk menutup semua selisih itu plus latensi/retry kirim WhatsApp;
+ * watchdog hanya menyelamatkan fase yang benar-benar macet.
+ */
+export const WEREWOLF_WATCHDOG_MARGIN_MS = 180_000;
+
+/**
+ * W-H4: pengumuman jujur saat boot menemukan game Werewolf yang terputus
+ * restart/crash. State game hanya di memori, jadi ronde tidak bisa
+ * dilanjutkan — katakan apa adanya, tanpa enum fase internal.
+ */
+export const WEREWOLF_RESTART_NOTICE_MESSAGE =
+  '⚠️ *Game Werewolf dibatalkan* — bot sempat restart/terputus saat permainan ' +
+  'berjalan, jadi ronde sebelumnya tidak bisa dilanjutkan. Mohon maaf atas ' +
+  'ketidaknyamanannya; silakan mulai ronde baru dengan `!ww start`.';
 
 export interface WerewolfGroupRecoveryRecord {
   readonly groupJid: string;
@@ -48,6 +79,16 @@ export interface WerewolfGroupRecoveryRecord {
   readonly demotedAdminJids: string[];
   readonly createdAt: number;
   readonly updatedAt: number;
+  /**
+   * W-H4: fase terakhir yang tercatat sebelum restart ('finished' /
+   * 'cancelled' berarti game sudah berakhir, sisa record hanya menunggu
+   * restore grup — jangan umumkan pembatalan). Null pada record lama
+   * sebelum kolom ini ada: record hanya dibuat saat START, jadi dianggap
+   * game sedang berjalan.
+   */
+  readonly lastPhase?: string | null;
+  /** W-H4: pengumuman pembatalan restart sudah terkirim (anti-spam retry). */
+  readonly restartNoticeSent?: boolean;
 }
 
 export interface ArcadeDispatchOutput {
@@ -56,6 +97,10 @@ export interface ArcadeDispatchOutput {
   readonly gameType?: ArcadeGameType;
   readonly result?: GameActionResult<any>;
   readonly boardPng?: Buffer;
+  /** Diisi triggerTurnTimeout: game yang timeout (untuk cleanup terarah). */
+  readonly gameId?: string;
+  /** Diisi triggerTurnTimeout: status fase sebelum timeout. */
+  readonly previousStatus?: string;
 }
 
 export interface ArcadeLeaderboardEntry {
@@ -224,6 +269,8 @@ export class ArcadeService implements Service {
   private db: DatabaseInstance | null = null;
   private readonly dbPath: string;
   private readonly enableAutoTimers: boolean;
+  private readonly werewolfWatchdogMarginMs: number;
+  private readonly inFlightRestartNotices = new Set<string>();
   private werewolfPacingManaged = false;
   public whatsapp?: WhatsAppPort;
   private moderationSuite?: GroupModerationSuiteService;
@@ -240,9 +287,16 @@ export class ArcadeService implements Service {
     whatsapp?: WhatsAppPort;
     moderationSuite?: GroupModerationSuiteService;
     onTimeoutBroadcast?: (groupJid: string, output: ArcadeDispatchOutput) => Promise<void>;
+    /** Override margin watchdog W-M3 (tes); default WEREWOLF_WATCHDOG_MARGIN_MS. */
+    werewolfWatchdogMarginMs?: number;
   }) {
     this.dbPath = options?.dbPath ?? path.join(process.cwd(), 'data', 'allybot-arcade.sqlite');
     this.enableAutoTimers = options?.enableAutoTimers ?? false;
+    this.werewolfWatchdogMarginMs =
+      typeof options?.werewolfWatchdogMarginMs === 'number' &&
+      options.werewolfWatchdogMarginMs >= 0
+        ? options.werewolfWatchdogMarginMs
+        : WEREWOLF_WATCHDOG_MARGIN_MS;
     this.whatsapp = options?.whatsapp;
     this.moderationSuite = options?.moderationSuite;
     this.onTimeoutBroadcast = options?.onTimeoutBroadcast;
@@ -272,6 +326,15 @@ export class ArcadeService implements Service {
 
   public setWerewolfPacingManaged(managed: boolean): void {
     this.werewolfPacingManaged = managed;
+    if (managed) {
+      // W-M3: sesi non-lobi yang sudah berjalan saat pacing diaktifkan
+      // tetap harus punya watchdog, bukan menunggu aksi berikutnya.
+      for (const session of this.sessions.values()) {
+        if (session.gameType === 'werewolf' && session.state?.status !== 'lobby') {
+          this.armWerewolfWatchdog(session);
+        }
+      }
+    }
   }
 
   public isWerewolfPacingManaged(): boolean {
@@ -309,9 +372,31 @@ export class ArcadeService implements Service {
           original_admin_jids TEXT NOT NULL DEFAULT '[]',
           demoted_admin_jids TEXT NOT NULL DEFAULT '[]',
           created_at INTEGER NOT NULL,
-          updated_at INTEGER NOT NULL
+          updated_at INTEGER NOT NULL,
+          last_phase TEXT,
+          restart_notice_sent INTEGER NOT NULL DEFAULT 0
         );
       `);
+      // W-H4: migrasi tabel lama (CREATE IF NOT EXISTS tidak menambah kolom).
+      // Guarded per kolom agar idempoten; hanya berjalan saat boot proses
+      // ini membuka DB, bukan dijalankan manual ke DB produksi.
+      try {
+        const columns = db
+          .prepare('PRAGMA table_info(werewolf_group_recovery)')
+          .all() as Array<{ name: string }>;
+        const columnNames = new Set(columns.map((c) => c.name));
+        if (!columnNames.has('last_phase')) {
+          db.exec('ALTER TABLE werewolf_group_recovery ADD COLUMN last_phase TEXT');
+        }
+        if (!columnNames.has('restart_notice_sent')) {
+          db.exec(
+            'ALTER TABLE werewolf_group_recovery ADD COLUMN restart_notice_sent INTEGER NOT NULL DEFAULT 0',
+          );
+        }
+      } catch {
+        // Fail-soft: jalur recovery tetap jalan dengan kolom lama; query
+        // berkolom baru jatuh ke salinan memori bila migrasi gagal.
+      }
       this.db = db;
       return db;
     } catch {
@@ -329,6 +414,8 @@ export class ArcadeService implements Service {
     wasClosedBefore: boolean;
     originalAdminJids: readonly string[];
     demotedAdminJids: readonly string[];
+    lastPhase?: string | null;
+    restartNoticeSent?: boolean;
   }): WerewolfGroupRecoveryRecord {
     const now = Date.now();
     const record: WerewolfGroupRecoveryRecord = {
@@ -339,6 +426,8 @@ export class ArcadeService implements Service {
       demotedAdminJids: uniqueStrings(input.demotedAdminJids),
       createdAt: now,
       updatedAt: now,
+      lastPhase: input.lastPhase ?? null,
+      restartNoticeSent: input.restartNoticeSent ?? false,
     };
 
     this.werewolfRecoveryMemory.set(record.groupJid, record);
@@ -347,15 +436,17 @@ export class ArcadeService implements Service {
       try {
         db.prepare(
           `INSERT INTO werewolf_group_recovery (
-             group_jid, game_id, was_closed_before, original_admin_jids, demoted_admin_jids, created_at, updated_at
+             group_jid, game_id, was_closed_before, original_admin_jids, demoted_admin_jids, created_at, updated_at, last_phase, restart_notice_sent
            )
-           VALUES (?, ?, ?, ?, ?, ?, ?)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
            ON CONFLICT(group_jid) DO UPDATE SET
              game_id = excluded.game_id,
              was_closed_before = excluded.was_closed_before,
              original_admin_jids = excluded.original_admin_jids,
              demoted_admin_jids = excluded.demoted_admin_jids,
-             updated_at = excluded.updated_at`,
+             updated_at = excluded.updated_at,
+             last_phase = excluded.last_phase,
+             restart_notice_sent = excluded.restart_notice_sent`,
         ).run(
           record.groupJid,
           record.gameId,
@@ -364,6 +455,8 @@ export class ArcadeService implements Service {
           JSON.stringify(record.demotedAdminJids),
           record.createdAt,
           record.updatedAt,
+          record.lastPhase ?? null,
+          record.restartNoticeSent ? 1 : 0,
         );
       } catch {
         // Keep in-memory copy as fallback.
@@ -378,7 +471,7 @@ export class ArcadeService implements Service {
       try {
         const row = db
           .prepare(
-            `SELECT group_jid, game_id, was_closed_before, original_admin_jids, demoted_admin_jids, created_at, updated_at
+            `SELECT group_jid, game_id, was_closed_before, original_admin_jids, demoted_admin_jids, created_at, updated_at, last_phase, restart_notice_sent
              FROM werewolf_group_recovery
              WHERE group_jid = ?`,
           )
@@ -391,6 +484,8 @@ export class ArcadeService implements Service {
               demoted_admin_jids: string;
               created_at: number;
               updated_at: number;
+              last_phase: string | null;
+              restart_notice_sent: number;
             }
           | undefined;
         if (row) {
@@ -402,6 +497,8 @@ export class ArcadeService implements Service {
             demotedAdminJids: parseJsonStringArray(row.demoted_admin_jids),
             createdAt: Number(row.created_at),
             updatedAt: Number(row.updated_at),
+            lastPhase: row.last_phase ?? null,
+            restartNoticeSent: Boolean(row.restart_notice_sent),
           };
           this.werewolfRecoveryMemory.set(groupJid, rec);
           return rec;
@@ -441,6 +538,8 @@ export class ArcadeService implements Service {
         wasClosedBefore: false,
         originalAdminJids: cleaned,
         demotedAdminJids: cleaned,
+        lastPhase:
+          typeof activeSession.state?.status === 'string' ? activeSession.state.status : null,
       });
     }
 
@@ -481,7 +580,7 @@ export class ArcadeService implements Service {
       try {
         const rows = db
           .prepare(
-            `SELECT group_jid, game_id, was_closed_before, original_admin_jids, demoted_admin_jids, created_at, updated_at
+            `SELECT group_jid, game_id, was_closed_before, original_admin_jids, demoted_admin_jids, created_at, updated_at, last_phase, restart_notice_sent
              FROM werewolf_group_recovery`,
           )
           .all() as Array<{
@@ -492,6 +591,8 @@ export class ArcadeService implements Service {
           demoted_admin_jids: string;
           created_at: number;
           updated_at: number;
+          last_phase: string | null;
+          restart_notice_sent: number;
         }>;
         return rows.map((row) => ({
           groupJid: row.group_jid,
@@ -501,6 +602,8 @@ export class ArcadeService implements Service {
           demotedAdminJids: parseJsonStringArray(row.demoted_admin_jids),
           createdAt: Number(row.created_at),
           updatedAt: Number(row.updated_at),
+          lastPhase: row.last_phase ?? null,
+          restartNoticeSent: Boolean(row.restart_notice_sent),
         }));
       } catch {
         // Fall back to memory map.
@@ -518,6 +621,94 @@ export class ArcadeService implements Service {
       } catch {
         // Ignore DB delete error.
       }
+    }
+  }
+
+  /**
+   * W-H4: catat fase terakhir ke recovery record (hanya saat fase berubah,
+   * dipanggil dispatchAction/triggerTurnTimeout/cancelSession). Record
+   * hanya ada sesudah START; tanpa record yang cocok ini no-op dan tidak
+   * membuka DB baru hanya untuk update fase.
+   */
+  private updateWerewolfRecoveryPhase(
+    groupJid: string,
+    gameId: string,
+    lastPhase: string,
+  ): void {
+    const now = Date.now();
+    const mem = this.werewolfRecoveryMemory.get(groupJid);
+    if (mem && mem.gameId === gameId) {
+      if (mem.lastPhase === lastPhase) return;
+      this.werewolfRecoveryMemory.set(groupJid, { ...mem, lastPhase, updatedAt: now });
+    } else if (!this.db) {
+      return;
+    }
+    const db = this.ensureDb();
+    if (db) {
+      try {
+        db.prepare(
+          `UPDATE werewolf_group_recovery
+           SET last_phase = ?, updated_at = ?
+           WHERE group_jid = ? AND game_id = ?`,
+        ).run(lastPhase, now, groupJid, gameId);
+      } catch {
+        // Salinan memori tetap diperbarui di atas.
+      }
+    }
+  }
+
+  private markWerewolfRestartNoticeSent(record: WerewolfGroupRecoveryRecord): void {
+    const now = Date.now();
+    const mem = this.werewolfRecoveryMemory.get(record.groupJid);
+    if (mem && mem.gameId === record.gameId) {
+      this.werewolfRecoveryMemory.set(record.groupJid, {
+        ...mem,
+        restartNoticeSent: true,
+        updatedAt: now,
+      });
+    }
+    const db = this.ensureDb();
+    if (db) {
+      try {
+        db.prepare(
+          `UPDATE werewolf_group_recovery
+           SET restart_notice_sent = 1, updated_at = ?
+           WHERE group_jid = ? AND game_id = ?`,
+        ).run(now, record.groupJid, record.gameId);
+      } catch {
+        // Bila penanda gagal disimpan tapi restore sukses, record terhapus
+        // sehingga tidak ada pengumuman ulang; bila restore gagal, retry
+        // berikutnya mungkin mengulang pengumuman satu kali.
+      }
+    }
+  }
+
+  /**
+   * W-H4: umumkan pembatalan game yang terputus restart, tepat satu kali
+   * per record (penanda restart_notice_sent), sebelum restore grup.
+   * Game yang sudah 'finished'/'cancelled' tidak diumumkan — sisa record
+   * hanya menunggu unlock/re-promote. Record lama tanpa last_phase
+   * dianggap game berjalan karena record hanya dibuat saat START.
+   * Kegagalan kirim tidak menghalangi restore; record yang masih tersisa
+   * (restore gagal) akan mencoba lagi pada recover berikutnya.
+   */
+  private async announceWerewolfRestartCancellation(
+    record: WerewolfGroupRecoveryRecord,
+    wa: WhatsAppPort,
+  ): Promise<void> {
+    if (record.restartNoticeSent) return;
+    if (record.lastPhase === 'finished' || record.lastPhase === 'cancelled') return;
+    if (typeof wa.sendText !== 'function') return;
+    if (this.sessions.has(record.groupJid)) return;
+    if (this.inFlightRestartNotices.has(record.groupJid)) return;
+    this.inFlightRestartNotices.add(record.groupJid);
+    try {
+      await wa.sendText(record.groupJid, WEREWOLF_RESTART_NOTICE_MESSAGE);
+      this.markWerewolfRestartNoticeSent(record);
+    } catch {
+      // Jangan halangi restore grup karena pengumuman gagal terkirim.
+    } finally {
+      this.inFlightRestartNotices.delete(record.groupJid);
     }
   }
 
@@ -724,6 +915,12 @@ export class ArcadeService implements Service {
       if (this.sessions.has(rec.groupJid) || this.inFlightWerewolfRecoveries.has(rec.groupJid)) {
         continue;
       }
+      // W-H4: beri tahu grup game sebelumnya dibatalkan karena restart
+      // sebelum restore menghapus record (sekali per record).
+      await this.announceWerewolfRestartCancellation(rec, wa);
+      if (this.sessions.has(rec.groupJid) || this.inFlightWerewolfRecoveries.has(rec.groupJid)) {
+        continue;
+      }
       const ok = await this.restoreWerewolfGroup(rec.groupJid, wa, {
         expectedGameId: rec.gameId,
         isCrashRecovery: true,
@@ -852,6 +1049,16 @@ export class ArcadeService implements Service {
     session.abortController.abort();
     session.abortController = new AbortController();
     session.generation += 1;
+    // W-M3: bump membatalkan sub-timer runner; watchdog fase harus tetap
+    // hidup sesudahnya (di-arm ulang untuk fase saat ini).
+    if (
+      session.gameType === 'werewolf' &&
+      this.werewolfPacingManaged &&
+      session.state?.status !== 'lobby' &&
+      session.state?.status !== 'finished'
+    ) {
+      this.armWerewolfWatchdog(session);
+    }
     return { generation: session.generation, signal: session.abortController.signal };
   }
 
@@ -922,6 +1129,88 @@ export class ArcadeService implements Service {
       clearTimeout(subTimer);
     }
     session.extraTimers.clear();
+    this.clearWerewolfWatchdog(session);
+  }
+
+  private clearWerewolfWatchdog(session: ActiveArcadeSession): void {
+    if (session.watchdogTimer) {
+      clearTimeout(session.watchdogTimer);
+      session.watchdogTimer = null;
+    }
+    session.watchdogKey = null;
+  }
+
+  /**
+   * W-M3: watchdog fase Werewolf non-lobi. Runner pacing memiliki timer
+   * normalnya; watchdog hanya menembak `handleTurnTimeout` (lewat
+   * triggerTurnTimeout) bila fase yang sama masih macet sesudah
+   * phaseTimeoutMs + margin — misalnya enableAutoTimers mati, sub-timer
+   * runner tidak pernah terdaftar, atau sequence runner return lebih awal.
+   * Kunci per (game, fase, hari, phaseStartedAt): aksi sesama fase tidak
+   * menggeser deadline, dan watchdog lama tidak menembak fase baru.
+   * Sengaja TIDAK digerbangi enableAutoTimers — justru itulah skenario
+   * macet yang dijaga. Timer di-unref agar tidak menahan proses tetap hidup.
+   */
+  private armWerewolfWatchdog(session: ActiveArcadeSession, force = false): void {
+    if (session.gameType !== 'werewolf' || !this.werewolfPacingManaged) return;
+    const status = session.state?.status;
+    if (!status || status === 'lobby' || status === 'finished') {
+      this.clearWerewolfWatchdog(session);
+      return;
+    }
+    const day = typeof session.state?.day === 'number' ? session.state.day : 0;
+    const phaseStartedAt =
+      typeof session.state?.phaseStartedAt === 'number' ? session.state.phaseStartedAt : 0;
+    const key = `${session.gameId}:${status}:${day}:${phaseStartedAt}`;
+    if (!force && session.watchdogTimer && session.watchdogKey === key) return;
+    this.clearWerewolfWatchdog(session);
+    const engine = this.engines[session.gameType];
+    const phaseTimeoutMs =
+      typeof session.state?.phaseTimeoutMs === 'number' && session.state.phaseTimeoutMs > 0
+        ? session.state.phaseTimeoutMs
+        : engine.defaultTurnTimeoutMs;
+    const delayMs = phaseTimeoutMs + this.werewolfWatchdogMarginMs;
+    session.watchdogKey = key;
+    const handle = setTimeout(async () => {
+      if (session.watchdogTimer === handle) {
+        session.watchdogTimer = null;
+        session.watchdogKey = null;
+      }
+      // Fase sudah bergerak / sesi sudah diganti: watchdog ini basi.
+      if (this.sessions.get(session.groupJid) !== session) return;
+      if (
+        session.state?.status !== status ||
+        (typeof session.state?.day === 'number' ? session.state.day : 0) !== day ||
+        (typeof session.state?.phaseStartedAt === 'number'
+          ? session.state.phaseStartedAt
+          : 0) !== phaseStartedAt
+      ) {
+        return;
+      }
+      // Batalkan sequence runner yang macet sebelum menyelamatkan fase,
+      // agar beat basi tidak terkirim sesudah fase maju. bump meng-arm
+      // watchdog baru; triggerTurnTimeout di bawah membersihkannya lagi
+      // dan meng-arm watchdog fase berikutnya bila berhasil maju.
+      this.bumpSessionGeneration(session.groupJid);
+      const out = await this.triggerTurnTimeout(session.groupJid);
+      if (out.handled && out.result?.success && this.onTimeoutBroadcast) {
+        await this.onTimeoutBroadcast(session.groupJid, out).catch(() => undefined);
+      }
+      // Timeout gagal memajukan fase yang sama: arm ulang untuk percobaan
+      // berikutnya, tanpa menyiarkan error berulang ke grup.
+      if (
+        this.sessions.get(session.groupJid) === session &&
+        session.state?.status === status &&
+        (typeof session.state?.phaseStartedAt === 'number'
+          ? session.state.phaseStartedAt
+          : 0) === phaseStartedAt &&
+        status !== 'finished'
+      ) {
+        this.armWerewolfWatchdog(session, true);
+      }
+    }, delayMs);
+    (handle as { unref?: () => void }).unref?.();
+    session.watchdogTimer = handle;
   }
 
   private scheduleSessionTimerIfNeeded(session: ActiveArcadeSession): void {
@@ -929,6 +1218,8 @@ export class ArcadeService implements Service {
     // phase timers (`session.extraTimers`). Check this guard BEFORE `clearSessionTimer` so
     // player actions (`NIGHT_ACTION`, `VOTE`, `READY_TO_VOTE`, `STATUS`, `REVEAL_MAYOR`)
     // never wipe active phase deadline sub-timers!
+    // W-M3: timer generik tetap mati di fase non-lobi (timing normal milik
+    // runner), tapi watchdog fase di-arm sebagai safety net.
     if (
       session.gameType === 'werewolf' &&
       this.werewolfPacingManaged &&
@@ -938,6 +1229,7 @@ export class ArcadeService implements Service {
         clearTimeout(session.timer);
         session.timer = null;
       }
+      this.armWerewolfWatchdog(session);
       return;
     }
 
@@ -1078,6 +1370,8 @@ export class ArcadeService implements Service {
       generation: 1,
       abortController: new AbortController(),
       extraTimers: new Set(),
+      watchdogTimer: null,
+      watchdogKey: null,
     };
 
     const isImmediateComplete = initialState.status === 'finished';
@@ -1138,11 +1432,22 @@ export class ArcadeService implements Service {
       ...params.action,
       playerJid: resolvedPlayerJid,
     };
+    const previousStatus =
+      session.gameType === 'werewolf' ? (session.state?.status as string | undefined) : undefined;
 
     const res = engine.processAction(session.state, normalizedAction as any);
     session.state = res.state;
     session.updatedAt = Date.now();
     this.indexSessionPlayers(session);
+    // W-H4: catat fase terakhir agar restart di tengah game bisa
+    // diumumkan jujur (dan game selesai tidak diumumkan sebagai batal).
+    if (
+      session.gameType === 'werewolf' &&
+      typeof res.state?.status === 'string' &&
+      res.state.status !== previousStatus
+    ) {
+      this.updateWerewolfRecoveryPhase(params.groupJid, session.gameId, res.state.status);
+    }
 
     if (res.isGameOver) {
       this.clearSessionTimer(session);
@@ -1720,11 +2025,20 @@ export class ArcadeService implements Service {
     const session = this.sessions.get(groupJid);
     if (!session) return { handled: false };
 
+    const previousStatus =
+      typeof session.state?.status === 'string' ? (session.state.status as string) : undefined;
     this.clearSessionTimer(session);
     const engine = this.engines[session.gameType];
     const res = engine.handleTurnTimeout(session.state);
     session.state = res.state;
     session.updatedAt = Date.now();
+    if (
+      session.gameType === 'werewolf' &&
+      typeof res.state?.status === 'string' &&
+      res.state.status !== previousStatus
+    ) {
+      this.updateWerewolfRecoveryPhase(groupJid, session.gameId, res.state.status);
+    }
 
     if (res.isGameOver) {
       session.abortController.abort();
@@ -1748,6 +2062,8 @@ export class ArcadeService implements Service {
       gameType: session.gameType,
       result: res,
       boardPng,
+      gameId: session.gameId,
+      previousStatus,
     };
   }
 
@@ -1756,6 +2072,12 @@ export class ArcadeService implements Service {
     if (!session) return false;
 
     const wasWerewolf = session.gameType === 'werewolf';
+    if (wasWerewolf) {
+      // W-H4: pembatalan manual sudah diumumkan ke grup oleh caller;
+      // sisa record (restore gagal) tidak boleh diumumkan ulang sebagai
+      // pembatalan restart pada boot berikutnya.
+      this.updateWerewolfRecoveryPhase(groupJid, session.gameId, 'cancelled');
+    }
     this.clearSessionTimer(session);
     session.abortController.abort();
     session.generation += 1;
