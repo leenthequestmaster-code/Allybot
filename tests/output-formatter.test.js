@@ -488,7 +488,7 @@ test('jalur img2text/ocr wajib lewat sanitizer model', () => {
   assert.doesNotMatch(source, /Hasil Ekstraksi Teks \(OCR\):\*\\n\\n\$\{result\}/)
 })
 
-test('handler groupinfo termigrasi: shadow legacy persis, on terstruktur satu pola', async () => {
+test('handler groupinfo template Vallen: shadow dan on sama persis, ornamen utuh', async () => {
   const logger = pino({ level: 'silent' })
   const previous = process.env.OUTPUT_FORMATTER
   const directory = mkdtempSync(join(tmpdir(), 'allybot-formatter-group-'))
@@ -534,25 +534,25 @@ test('handler groupinfo termigrasi: shadow legacy persis, on terstruktur satu po
       })))
       await app.stop()
       assert.equal(sent.length, 1)
-      if (mode === 'shadow') {
-        // Legacy persis, termasuk padding kolon lama.
-        assert.match(sent[0].text, /• \*Total User\* {2}: 3/)
-        assert.match(sent[0].text, /_\(Deskripsi uji\.\)_/)
-      } else {
-        assert.equal(
-          sent[0].text,
-          [
-            '*Group Information*',
-            '• *Nama* : Grup Uji',
-            '• *Total User* : 3',
-            '• *Admin* : 2',
-            '• *Status Bot* : Tidak terdeteksi',
-            '• *Mode Grup* : NORMAL',
-            '_Deskripsi uji._',
-            OUTPUT_FOOTER,
-          ].join('\n'),
-        )
-      }
+      // Template Vallen dikirim langsung tanpa struktur formatter:
+      // mode shadow maupun on menghasilkan teks yang sama persis.
+      assert.equal(
+        sent[0].text,
+        [
+          '⃞⃟⃝⃝    *--* `𝗚𝗿𝗼𝘂𝗽 𝗜𝗻𝗳𝗼𝗿𝗺𝗮𝘁𝗶𝗼𝗻`',
+          '┏─ ▢ Grup Uji',
+          '*-----------------------------*',
+          '┗▷ *Total User:* 3',
+          '▷ *Admin:* 2',
+          '▷ *Status Bot:* Tidak terdeteksi',
+          '▷ *Mode Grup:* NORMAL',
+          '',
+          '﹌﹌﹌﹌﹌﹌﹌﹌﹌﹌﹌﹌﹌﹌',
+          'Deskripsi uji.',
+          '﹌﹌﹌﹌﹌﹌﹌﹌﹌﹌﹌﹌﹌﹌',
+          OUTPUT_FOOTER,
+        ].join('\n'),
+      )
     }
   } finally {
     if (previous === undefined) delete process.env.OUTPUT_FORMATTER
