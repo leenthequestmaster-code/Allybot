@@ -10,6 +10,8 @@ import {
   readLastLink,
   readInboxWithRetry,
   extractAllLinks,
+  extractVerificationCode,
+  MAILTM_RETENTION_DAYS,
   getCachedLinks,
   setCachedLinks,
 } from '../../services/tempmail.js'
@@ -25,7 +27,6 @@ import {
   getAutoSession,
   clearAutoSession,
   markAccountVerified,
-  removeTempSession,
   findAccount,
   listAccounts,
   removeAccount,
@@ -77,7 +78,7 @@ function loadConfig(): BotConfig {
     premium_groups: strArr(raw['premium_groups']),
     tempmail_providers: strArr(raw['tempmail_providers']).length
       ? strArr(raw['tempmail_providers'])
-      : ['mail.tm', 'mailboxtemp', 'tempmail.lol'],
+      : ['mail.tm', 'tempmail.lol'],
     tempmail_poll_interval_ms: num(raw['tempmail_poll_interval_ms'], 2000),
     tempmail_timeout_ms: num(raw['tempmail_timeout_ms'], 60000),
     amprem_auto_cooldown_ms: num(raw['amprem_auto_cooldown_ms'], 300000),
@@ -94,6 +95,14 @@ function tierOf(jid: string, cfg: BotConfig): 'owner' | 'premium' | 'free' {
   if (cfg.owners.includes(jid)) return 'owner'
   if (cfg.premium_users.includes(jid)) return 'premium'
   return 'free'
+}
+
+// Catatan retensi/privasi inbox untuk output member (jujur per provider).
+function inboxRetentionNote(provider: string, email: string): string {
+  if (provider === 'mail.tm') {
+    return `Inbox persisten: email disimpan provider maks ${MAILTM_RETENTION_DAYS} hari sejak diterima. Buka lagi kapan pun dalam masa itu: !am inbox ${email}`
+  }
+  return 'Provider utama (mail.tm) sedang tidak tersedia, jadi inbox ini sementara dan bisa expire cepat. Segera selesaikan login lalu ganti ke email pribadi.'
 }
 
 function emailFromLink(link: string): string | null {
@@ -318,9 +327,12 @@ export function createVerifyPlugin(whatsapp: WhatsAppPort): Plugin {
             token: box.token,
             provider: box.provider,
             extra: box.extra,
+            password: box.password,
           })
 
-          await ctx.reply(`${box.email}\nMengirim ke service...`)
+          await ctx.reply(
+            `${box.email}\n${inboxRetentionNote(box.provider, box.email)}\nMengirim ke service...`,
+          )
 
           const sent = await sendLink(box.email)
           await maybeNotifyRateLimit()
@@ -353,7 +365,9 @@ export function createVerifyPlugin(whatsapp: WhatsAppPort): Plugin {
           if (!found) {
             timedOut = true
             await ctx.reply(
-              'Email verifikasi tidak masuk dalam 60 detik. Coba !am last untuk ambil manual, atau pakai mode manual.',
+              box.provider === 'mail.tm'
+                ? `Email verifikasi belum masuk dalam 60 detik. Inbox TIDAK dihapus — cek lagi nanti dengan !am inbox ${box.email} atau !am last (email disimpan provider maks ${MAILTM_RETENTION_DAYS} hari).`
+                : 'Email verifikasi tidak masuk dalam 60 detik. Coba !am last untuk ambil manual, atau pakai mode manual.',
             )
             return
           }
@@ -369,7 +383,10 @@ export function createVerifyPlugin(whatsapp: WhatsAppPort): Plugin {
             verifiedOk = true
             markAccountVerified(senderJid, box.email)
             await ctx.reply(
-              `Verifikasi berhasil. Akun aktif.\n\nAkun: ${box.email}\n\nBuat login ke aplikasi:\n1. Buka Alight Motion di HP\n2. Ketuk Sign In / Masuk\n3. Masukkan email ini: ${box.email}\n4. Balik ke sini, jalankan:\n!am login ${box.email}\n\nPENTING: jangan jalankan !am login sebelum Sign In di app — link lama sudah tidak berlaku.`,
+              `Verifikasi berhasil. Akun aktif.\n\nAkun: ${box.email}\n\nBuat login ke aplikasi:\n1. Buka Alight Motion di HP\n2. Ketuk Sign In / Masuk\n3. Masukkan email ini: ${box.email}\n4. Balik ke sini, jalankan:\n!am login ${box.email}\n\nPENTING: jangan jalankan !am login sebelum Sign In di app — link lama sudah tidak berlaku.
+
+${inboxRetentionNote(box.provider, box.email)}
+Setelah login, segera ganti email akun ke email pribadimu (Settings -> Account -> Change Email); kode/link verifikasi ganti email bisa diambil dari !am inbox ${box.email} selama masa simpan.`,
             )
           } else {
             await ctx.reply(verified.message)
@@ -384,18 +401,13 @@ export function createVerifyPlugin(whatsapp: WhatsAppPort): Plugin {
           }
         } finally {
           autoRunning.delete(senderJid)
-          // Sukses → inbox DISIMPAN permanen untuk !am login (verified).
-          // Timeout → temp dipertahankan untuk !am last, mail.tm dihapus fisik.
-          // Gagal lain → temp dihapus.
-          if (!inbox) {
-            // inbox tidak pernah dibuat — tidak ada yang dibersihkan
-          } else if (verifiedOk) {
+          // Inbox persisten: TIDAK pernah dihapus fisik di sini. Sukses →
+          // verified permanen. Timeout/gagal → session temp tetap hidup
+          // (mail.tm 7 hari) supaya !am inbox/!am last bisa ambil kode
+          // yang datang belakangan. Hapus hanya lewat !am forget.
+          void timedOut
+          if (inbox && verifiedOk) {
             markAccountVerified(senderJid, inbox.email)
-          } else if (timedOut) {
-            if (inbox.provider === 'mail.tm') await deleteTempInbox(inbox)
-          } else {
-            await deleteTempInbox(inbox)
-            removeTempSession(senderJid, inbox.email)
           }
         }
       }
@@ -424,6 +436,7 @@ export function createVerifyPlugin(whatsapp: WhatsAppPort): Plugin {
             ? (sess.provider as TempInbox['provider'])
             : 'tempmail.lol',
           extra: sess.extra,
+          password: sess.password,
         }
 
         const res = await readLastLink(inbox)
@@ -490,7 +503,7 @@ export function createVerifyPlugin(whatsapp: WhatsAppPort): Plugin {
         ctx: CommandContext,
         senderJid: string,
         email: string,
-        acc: { email: string; token: string; provider: string; extra?: string },
+        acc: { email: string; token: string; provider: string; extra?: string; password?: string },
         t0: number,
       ): Promise<boolean> {
         const inbox: TempInbox = {
@@ -498,6 +511,7 @@ export function createVerifyPlugin(whatsapp: WhatsAppPort): Plugin {
           token: acc.token,
           provider: acc.provider as TempInbox['provider'],
           extra: acc.extra,
+          password: acc.password,
         }
 
         const res = await readInboxWithRetry(inbox)
@@ -622,7 +636,7 @@ export function createVerifyPlugin(whatsapp: WhatsAppPort): Plugin {
         ctx: CommandContext,
         senderJid: string,
         email: string,
-        acc: { email: string; token: string; provider: string; extra?: string },
+        acc: { email: string; token: string; provider: string; extra?: string; password?: string },
         t0: number,
         quietEmpty: boolean,
       ): Promise<boolean> {
@@ -631,6 +645,7 @@ export function createVerifyPlugin(whatsapp: WhatsAppPort): Plugin {
           token: acc.token,
           provider: acc.provider as TempInbox['provider'],
           extra: acc.extra,
+          password: acc.password,
         }
 
         const res = await readInboxWithRetry(inbox)
@@ -705,6 +720,7 @@ export function createVerifyPlugin(whatsapp: WhatsAppPort): Plugin {
           token: acc.token,
           provider: acc.provider as TempInbox['provider'],
           extra: acc.extra,
+          password: acc.password,
         }
 
         const res = await readInboxWithRetry(inbox)
@@ -760,24 +776,36 @@ export function createVerifyPlugin(whatsapp: WhatsAppPort): Plugin {
       // ── !am inbox <email> — 5 pesan terbaru, plain ─────────────────────────
       async function handleInbox(ctx: CommandContext): Promise<void> {
         const senderJid = ctx.message.senderJid ?? ctx.message.remoteJid
-        const email = ctx.args.slice(1).join(' ').trim().toLowerCase()
+        const emailArg = ctx.args.slice(1).join(' ').trim().toLowerCase()
 
-        if (!email || !EMAIL_REGEX.test(email)) {
-          await ctx.reply('Contoh: !am inbox email@domain.com')
-          return
+        // Tanpa argumen: inbox akun terakhir (paling baru).
+        let acc = null as ReturnType<typeof findAccount>
+        if (!emailArg) {
+          const all = listAccounts(senderJid)
+          acc = all.length ? (all[all.length - 1] ?? null) : null
+          if (!acc) {
+            await ctx.reply('Belum ada akun. Buat dengan !am auto.')
+            return
+          }
+        } else {
+          if (!EMAIL_REGEX.test(emailArg)) {
+            await ctx.reply('Contoh: !am inbox email@domain.com (atau !am inbox saja untuk akun terakhir)')
+            return
+          }
+          acc = findAccount(senderJid, emailArg)
+          if (!acc) {
+            await ctx.reply('Email tidak ditemukan di akun kamu.')
+            return
+          }
         }
-
-        const acc = findAccount(senderJid, email)
-        if (!acc) {
-          await ctx.reply('Email tidak ditemukan di akun kamu.')
-          return
-        }
+        const email = acc.email
 
         const inbox: TempInbox = {
           email: acc.email,
           token: acc.token,
           provider: acc.provider as TempInbox['provider'],
           extra: acc.extra,
+          password: acc.password,
         }
 
         const res = await readInboxWithRetry(inbox)
@@ -790,12 +818,18 @@ export function createVerifyPlugin(whatsapp: WhatsAppPort): Plugin {
           return
         }
         if (!res.messages.length) {
-          await ctx.reply('Belum ada email baru, coba login dari app dulu.')
+          await ctx.reply(
+            `Belum ada email di inbox ${acc.email}.\n${inboxRetentionNote(acc.provider, acc.email)}`,
+          )
           return
         }
 
-        const latest = res.messages.slice(-5).reverse()
-        const lines = [`Inbox: ${acc.email}`, '']
+        const latest = [...res.messages].sort((a, b) => b.ts - a.ts).slice(0, 5)
+        const lines = [
+          `Inbox: ${acc.email}`,
+          inboxRetentionNote(acc.provider, acc.email),
+          '',
+        ]
         latest.forEach((m, i) => {
           let when = m.date ?? ''
           try {
@@ -806,13 +840,16 @@ export function createVerifyPlugin(whatsapp: WhatsAppPort): Plugin {
           } catch {
             // tampilkan mentah
           }
+          const code = extractVerificationCode(m.subject, m.body, m.html)
+          const links = extractAllLinks(m.subject, m.body, m.html)
           lines.push(
             `[${i + 1}] ${when}`,
             `From: ${m.from}`,
             `Subject: ${m.subject}`,
-            `Body: ${(m.body || '(kosong)').slice(0, 500)}`,
-            '',
           )
+          if (code) lines.push(`Kode: ${code}`)
+          if (links.length) lines.push(`Link: ${links[0]}`)
+          lines.push(`Body: ${(m.body || '(kosong)').slice(0, 500)}`, '')
         })
         await ctx.reply(lines.join('\n').slice(0, 3000))
       }
@@ -834,6 +871,15 @@ export function createVerifyPlugin(whatsapp: WhatsAppPort): Plugin {
               : 'sementara'
           lines.push(`${i + 1}. ${a.email} (${a.provider})`)
           lines.push(`   Status: ${status}`)
+          if (a.provider === 'mail.tm') {
+            const until = new Date(
+              a.createdAt + MAILTM_RETENTION_DAYS * 24 * 60 * 60 * 1000,
+            ).toLocaleString('id-ID', {
+              timeZone: 'Asia/Jakarta',
+              day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit',
+            })
+            lines.push(`   Mail awal tersimpan maks s.d. ${until} WIB — !am inbox ${a.email}`)
+          }
         })
         await ctx.reply(lines.join('\n'))
       }
@@ -853,16 +899,18 @@ export function createVerifyPlugin(whatsapp: WhatsAppPort): Plugin {
           await ctx.reply('Email tidak ditemukan di akun kamu.')
           return
         }
-        // Hapus fisik kalau masih temp (verified dibiarkan di provider).
-        if (sess && !sess.active) {
+        // Hapus fisik di provider juga (login ulang bila perlu) — forget
+        // berarti inbox benar-benar ditutup, bukan cuma session lokal.
+        if (sess) {
           await deleteTempInbox({
             email: sess.email,
             token: sess.token,
             provider: sess.provider as TempInbox['provider'],
             extra: sess.extra,
+            password: sess.password,
           })
         }
-        await ctx.reply(`Session ${email} dihapus.`)
+        await ctx.reply(`Session ${email} dihapus dan inbox ditutup di provider.`)
       }
 
       // ── !am raw <email> — body mentah, tanpa parse ──────────────────────────
@@ -886,6 +934,7 @@ export function createVerifyPlugin(whatsapp: WhatsAppPort): Plugin {
           token: acc.token,
           provider: acc.provider as TempInbox['provider'],
           extra: acc.extra,
+          password: acc.password,
         }
 
         const res = await readInboxWithRetry(inbox)
