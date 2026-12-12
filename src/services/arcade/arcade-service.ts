@@ -19,8 +19,11 @@ import {
   createArcadeEngineRegistry,
   formatCashGunsAimList,
   formatCashGunsTargetList,
+  getPendingNightActors,
+  getPendingVoters,
   normalizeWerewolfRoleAlias,
   parseWerewolfClaim,
+  type WerewolfState,
 } from './arcade-engines.js';
 import { renderArcadeGameStatePng } from './arcade-renderer.js';
 import type { Service, ServiceContext, WhatsAppPort } from '../../framework/contracts.js';
@@ -30,7 +33,7 @@ export interface ActiveArcadeSession {
   readonly gameId: string;
   readonly groupJid: string;
   readonly gameType: ArcadeGameType;
-  readonly hostJid: string;
+  hostJid: string;
   state: any;
   createdAt: number;
   updatedAt: number;
@@ -262,7 +265,9 @@ export class ArcadeService implements Service {
   public readonly name = 'arcade';
   private readonly engines = createArcadeEngineRegistry();
   private readonly sessions = new Map<string, ActiveArcadeSession>();
-  private readonly playerGroupIndex = new Map<string, string>();
+  // W-M2: satu pemain bisa terindeks ke beberapa sesi (mis. sesi lama yang
+  // belum bersih); nilai Set agar entri sesi lain tidak tertimpa diam-diam.
+  private readonly playerGroupIndex = new Map<string, Set<string>>();
   private readonly memoryStats = new Map<string, ArcadeLeaderboardEntry>();
   private readonly werewolfRecoveryMemory = new Map<string, WerewolfGroupRecoveryRecord>();
   private readonly inFlightWerewolfRecoveries = new Set<string>();
@@ -1008,13 +1013,44 @@ export class ArcadeService implements Service {
     return this.sessions.get(groupJid);
   }
 
-  public getActiveSessionForPlayerDm(playerJid: string): ActiveArcadeSession | undefined {
+  public getActiveSessionsForPlayerDm(playerJid: string): ActiveArcadeSession[] {
+    const out: ActiveArcadeSession[] = [];
+    const seen = new Set<string>();
     for (const key of this.collectIdentityKeys(playerJid)) {
-      const groupJid = this.playerGroupIndex.get(key);
-      if (groupJid) {
+      for (const groupJid of this.playerGroupIndex.get(key) ?? []) {
+        if (seen.has(groupJid)) continue;
+        seen.add(groupJid);
         const session = this.sessions.get(groupJid);
-        if (session) return session;
+        if (session) out.push(session);
       }
+    }
+    return out;
+  }
+
+  public getActiveSessionForPlayerDm(playerJid: string): ActiveArcadeSession | undefined {
+    return this.getActiveSessionsForPlayerDm(playerJid)[0];
+  }
+
+  /**
+   * W-M2: sesi Werewolf LAIN tempat pemain ini masih aktif (hidup, atau
+   * Pemburu gugur yang masih menunggu tembakan). Pemain gugur biasa dan
+   * fase epilog/penghargaan tidak dihitung — ia boleh gabung game baru.
+   */
+  private findOtherActiveWerewolfSession(
+    playerJid: string,
+    excludeGroupJid: string,
+  ): ActiveArcadeSession | undefined {
+    for (const session of this.sessions.values()) {
+      if (session.gameType !== 'werewolf' || session.groupJid === excludeGroupJid) continue;
+      const state = session.state as WerewolfState | undefined;
+      if (!state || state.status === 'epilogue_win' || state.status === 'award_ceremony' || state.status === 'finished') {
+        continue;
+      }
+      const resolved = this.resolveSessionPlayerJid(session, playerJid);
+      const player = state.players?.find((pl) => pl.jid === resolved);
+      if (!player) continue;
+      if (!player.isEliminated) return session;
+      if (state.pendingHunterJids?.includes(player.jid)) return session;
     }
     return undefined;
   }
@@ -1107,16 +1143,26 @@ export class ArcadeService implements Service {
         if (seat?.player?.jid) jids.add(normalizeWhatsAppUserJid(seat.player.jid));
       }
     }
+    // Bangun ulang entri sesi ini: pemain yang sudah keluar dari roster
+    // (mis. PLAYER_LEFT di lobi) tidak boleh tetap terindeks ke sesi ini,
+    // dan entri sesi LAIN milik pemain yang sama tidak boleh tertimpa.
+    this.clearSessionPlayerIndex(session.groupJid);
     for (const jid of jids) {
       for (const key of this.collectIdentityKeys(jid)) {
-        this.playerGroupIndex.set(key, session.groupJid);
+        let groups = this.playerGroupIndex.get(key);
+        if (!groups) {
+          groups = new Set<string>();
+          this.playerGroupIndex.set(key, groups);
+        }
+        groups.add(session.groupJid);
       }
     }
   }
 
   private clearSessionPlayerIndex(groupJid: string): void {
-    for (const [key, gJid] of this.playerGroupIndex.entries()) {
-      if (gJid === groupJid) this.playerGroupIndex.delete(key);
+    for (const [key, groups] of this.playerGroupIndex.entries()) {
+      groups.delete(groupJid);
+      if (groups.size === 0) this.playerGroupIndex.delete(key);
     }
   }
 
@@ -1340,6 +1386,23 @@ export class ArcadeService implements Service {
     }
 
     const hostJid = normalizeWhatsAppUserJid(params.hostJid);
+    if (
+      params.gameType === 'werewolf' &&
+      this.findOtherActiveWerewolfSession(hostJid, params.groupJid)
+    ) {
+      return {
+        handled: true,
+        groupJid: params.groupJid,
+        gameType: params.gameType,
+        result: {
+          success: false,
+          error:
+            'Kamu masih bermain Werewolf di grup lain. Selesaikan atau keluar dari game itu dulu sebelum membuka Werewolf baru, agar aksi DM-mu tidak salah rute.',
+          state: undefined,
+          skipBoardRender: true,
+        },
+      };
+    }
     const engine = this.engines[params.gameType];
     const gameId = `${params.gameType.toUpperCase()}-${Date.now().toString(36).toUpperCase()}`;
 
@@ -1426,6 +1489,47 @@ export class ArcadeService implements Service {
       return { handled: false };
     }
 
+    // W-M2: satu pemain hanya boleh aktif di satu game Werewolf. JOIN ke
+    // lobi kedua dan START dengan pemain yang masih aktif di grup lain
+    // ditolak dengan penjelasan — bukan dibiarkan lalu DM-nya salah rute.
+    if (session.gameType === 'werewolf' && params.action.type === 'JOIN') {
+      if (this.findOtherActiveWerewolfSession(params.action.playerJid, params.groupJid)) {
+        return {
+          handled: true,
+          groupJid: params.groupJid,
+          gameType: session.gameType,
+          result: {
+            success: false,
+            error:
+              'Kamu masih bermain Werewolf di grup lain. Selesaikan atau keluar dari game itu dulu sebelum gabung Werewolf di sini, agar aksi DM-mu tidak salah rute.',
+            state: session.state,
+            skipBoardRender: true,
+          },
+        };
+      }
+    }
+    if (session.gameType === 'werewolf' && params.action.type === 'START') {
+      const wwState = session.state as WerewolfState;
+      const conflicted = (wwState.players ?? []).filter((pl) =>
+        this.findOtherActiveWerewolfSession(pl.jid, params.groupJid),
+      );
+      if (conflicted.length > 0) {
+        return {
+          handled: true,
+          groupJid: params.groupJid,
+          gameType: session.gameType,
+          result: {
+            success: false,
+            error: `Permainan belum bisa dimulai: ${conflicted
+              .map((pl) => `*#${pl.seat} ${pl.name}*`)
+              .join(', ')} masih bermain Werewolf di grup lain. Selesaikan game itu dulu agar aksi DM tidak salah rute.`,
+            state: session.state,
+            skipBoardRender: true,
+          },
+        };
+      }
+    }
+
     const engine = this.engines[session.gameType];
     const resolvedPlayerJid = this.resolveSessionPlayerJid(session, params.action.playerJid);
     const normalizedAction: BaseGameAction = {
@@ -1438,6 +1542,13 @@ export class ArcadeService implements Service {
     const res = engine.processAction(session.state, normalizedAction as any);
     session.state = res.state;
     session.updatedAt = Date.now();
+    // W-H5: host bisa berpindah di engine (host keluar grup) — sesi mengikuti.
+    if (
+      session.gameType === 'werewolf' &&
+      typeof (res.state as WerewolfState | undefined)?.hostJid === 'string'
+    ) {
+      session.hostJid = (res.state as WerewolfState).hostJid;
+    }
     this.indexSessionPlayers(session);
     // W-H4: catat fase terakhir agar restart di tengah game bisa
     // diumumkan jujur (dan game selesai tidak diumumkan sebagai batal).
@@ -1652,19 +1763,118 @@ export class ArcadeService implements Service {
     return hint(`target "${targetText}" tidak ditemukan.`);
   }
 
+
+  /**
+   * W-M2: apakah sesi Werewolf ini sedang MENUNGGU aksi DM dari pemain ini
+   * untuk teks seperti ini? Dipakai hanya untuk memilih di antara beberapa
+   * sesi Werewolf yang terlanjur bersamaan (seharusnya dicegah guard
+   * JOIN/START) — bila lebih dari satu menunggu, aksi tidak ditebak.
+   */
+  private isWerewolfDmExpected(
+    session: ActiveArcadeSession,
+    senderJid: string,
+    clean: string,
+  ): boolean {
+    const state = session.state as WerewolfState | undefined;
+    if (!state?.players) return false;
+    const resolved = this.resolveSessionPlayerJid(session, senderJid);
+    const player = state.players.find((pl) => pl.jid === resolved);
+    if (!player) return false;
+    const bareNumberOrSkip =
+      /^(?:(?:[!./?]?(?:ww|werewolf)\s+)?(?:kill|bunuh|mangsa|seer|terawang|cek|guard|lindungi|lindung|protect|shoot|tembak|track|lacak|sk|serang|double|bloodlust|vote|pilih|voting)\s+)?(?:#?\d{1,2}(?:\s+#?\d{1,2})?|skip|lewat|abstain)$/i.test(
+        clean,
+      ) || /^(?:[!./?]?(?:ww|werewolf)\s+)?#?\d{1,2}\s+[a-z][a-z -]*$/i.test(clean);
+    switch (state.status) {
+      case 'night':
+        return (
+          bareNumberOrSkip &&
+          getPendingNightActors(state).some((pl) => pl.jid === player.jid)
+        );
+      case 'day_vote_dm':
+        return (
+          (bareNumberOrSkip || /^(?:hakim|judge)\s+#?\d{1,2}$/i.test(clean)) &&
+          getPendingVoters(state).some((pl) => pl.jid === player.jid)
+        );
+      case 'hunter_shot':
+        return bareNumberOrSkip && state.pendingHunterJids?.[0] === player.jid;
+      case 'role_distribution':
+        return (
+          /^#?\d{1,2}$/.test(clean) &&
+          !player.isEliminated &&
+          player.role === 'servant' &&
+          !player.servantMasterJid
+        );
+      case 'day_investigation':
+        return /^tanya\s+\S+/i.test(clean) && !player.isEliminated && player.role === 'fisherman';
+      default:
+        return false;
+    }
+  }
+
   public async dispatchDirectMessageAction(params: {
     senderJid: string;
     text: string;
     mentionedJids?: string[];
     renderPng?: boolean;
   }): Promise<ArcadeDispatchOutput> {
-    const session = this.getActiveSessionForPlayerDm(params.senderJid);
-    if (!session) {
+    const sessions = this.getActiveSessionsForPlayerDm(params.senderJid);
+    if (sessions.length === 0) {
       return { handled: false };
     }
 
     const clean = params.text.trim();
+    const werewolfSessions = sessions.filter((s) => s.gameType === 'werewolf');
+    const isRoleCardRequest =
+      /^(?:[!./?]?(?:ww|werewolf)\s+)?(?:kartu|peranku)$/i.test(clean);
+    const hasWerewolfPrefix = /^[!./?]?(?:ww|werewolf)\b/i.test(clean);
+
+    let session = sessions[0];
+    if (werewolfSessions.length > 1) {
+      // W-M2 pertahanan berlapis: guard JOIN/START mencegah keadaan ini,
+      // tapi bila tetap terjadi (sesi lama / jalur lain), jangan menebak.
+      const expecting = werewolfSessions.filter((s) =>
+        this.isWerewolfDmExpected(s, params.senderJid, clean),
+      );
+      if (isRoleCardRequest || expecting.length > 1) {
+        return {
+          handled: true,
+          groupJid: werewolfSessions[0].groupJid,
+          gameType: 'werewolf',
+          result: {
+            success: false,
+            error:
+              'Kamu sedang ikut 2 game Werewolf sekaligus, jadi aksi DM ini ambigu dan TIDAK diterapkan ke game mana pun. Selesaikan salah satu game dulu, lalu kirim ulang aksimu.',
+            state: werewolfSessions[0].state,
+            skipBoardRender: true,
+          },
+        };
+      }
+      if (expecting.length === 1) {
+        session = expecting[0];
+      } else if (sessions.every((s) => s.gameType === 'werewolf')) {
+        return { handled: false };
+      }
+    } else if (
+      werewolfSessions.length === 1 &&
+      (hasWerewolfPrefix || /peranku$/i.test(clean))
+    ) {
+      session = werewolfSessions[0];
+    }
+
     const resolvedPlayerJid = this.resolveSessionPlayerJid(session, params.senderJid);
+
+    // W-M4: minta ulang kartu peran Werewolf lewat DM (`ww kartu`).
+    if (session.gameType === 'werewolf' && isRoleCardRequest) {
+      return await this.dispatchAction({
+        groupJid: session.groupJid,
+        renderPng: false,
+        action: {
+          type: 'SHOW_ROLE_CARD',
+          playerJid: resolvedPlayerJid,
+          isDirectMessage: true,
+        },
+      });
+    }
 
     // 1. LMS Quiz secret DM answer: "A" | "B" | "C" | "D" or "!lms A" / ".lms A"
     if (session.gameType === 'lms_quiz' && session.state.status === 'question_open') {

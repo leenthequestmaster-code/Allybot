@@ -84,7 +84,8 @@ export type WerewolfEliminationCause =
   | 'lone_wolf'
   | 'knight'
   | 'trapper'
-  | 'bait';
+  | 'bait'
+  | 'left';
 
 export interface WerewolfMatchTelemetry {
   totalVotesReceivedByJid: Record<string, number>;
@@ -116,7 +117,7 @@ export interface WerewolfDirectMessage {
 }
 
 export interface WerewolfPlayer extends GamePlayer {
-  readonly seat: number;
+  seat: number;
   role?: WerewolfRole;
   originalRole?: WerewolfRole;
   isEliminated: boolean;
@@ -160,7 +161,7 @@ export interface WerewolfNightActions {
 export interface WerewolfState {
   readonly gameId: string;
   readonly groupJid: string;
-  readonly hostJid: string;
+  hostJid: string;
   readonly wagerAmount: number;
   status: WerewolfPhase;
   day: number;
@@ -207,6 +208,8 @@ export type WerewolfActionType =
   | 'VOTE'
   | 'RESOLVE_VOTES'
   | 'MODERATE_ELIMINATE'
+  | 'PLAYER_LEFT'
+  | 'SHOW_ROLE_CARD'
   | 'START_AWARDS'
   | 'FINISH_CEREMONY'
   | 'STATUS'
@@ -418,6 +421,7 @@ export const WEREWOLF_ELIMINATION_CAUSE_LABELS: Record<WerewolfEliminationCause,
   knight: 'dibunuh balik Ksatria',
   trapper: 'terkena perangkap Penjebak',
   bait: 'terkena jebakan Umpan',
+  left: 'keluar dari grup',
 };
 
 const VILLAGER_ONLY_ROLES: ReadonlySet<WerewolfRole> = new Set([
@@ -937,7 +941,11 @@ function formatDeadRoster(players: readonly WerewolfPlayer[]): string {
   const dead = players.filter((p) => p.isEliminated);
   if (dead.length === 0) return '';
   return dead
-    .map((p) => `#${p.seat} ${p.name} (${formatRevealedDeathRole(p)})`)
+    .map((p) =>
+      p.eliminatedBy === 'left'
+        ? `#${p.seat} ${p.name} (keluar grup)`
+        : `#${p.seat} ${p.name} (${formatRevealedDeathRole(p)})`,
+    )
     .join(', ');
 }
 
@@ -1029,6 +1037,39 @@ function checkAndTransformExecutioners(
     }
   }
   return transformed;
+}
+
+
+/**
+ * Hapus semua aksi tertunda milik pemain yang baru gugur di luar resolusi
+ * fase (moderasi / keluar grup): aksi malamnya, suaranya, kesiapan vote,
+ * antrean tembakan Pemburu, dan penunjukan Hakim yang menargetkannya.
+ * Suara pemain LAIN untuk target ini sengaja dibiarkan (W-L14: tally
+ * mengabaikannya, voter tidak dihitung AFK).
+ */
+function clearWerewolfPlayerPendingActions(state: WerewolfState, target: WerewolfPlayer): void {
+  delete state.nightActions.werewolfTargets[target.jid];
+  if (target.role === 'alpha_wolf') state.nightActions.alphaSecondTargetJid = undefined;
+  if (target.role === 'seer') state.nightActions.seerTargetJid = undefined;
+  if (target.role === 'apprentice_seer') state.nightActions.apprenticeSeerTargetJid = undefined;
+  if (target.role === 'guardian') state.nightActions.guardianTargetJid = undefined;
+  if (target.role === 'sheriff') state.nightActions.sheriffTargetJid = undefined;
+  if (target.role === 'tracker') state.nightActions.trackerTargetJid = undefined;
+  if (target.role === 'serial_killer') state.nightActions.skTargetJid = undefined;
+  if (target.role === 'jailer') state.nightActions.jailerTargetJid = undefined;
+  if (target.role === 'trapper') state.nightActions.trapperTargetJid = undefined;
+  if (target.role === 'gambler') {
+    state.nightActions.gamblerTargetJid = undefined;
+    state.nightActions.gamblerGuessedRole = undefined;
+  }
+  if (target.role === 'lone_wolf') state.nightActions.loneWolfTargetJid = undefined;
+  state.nightActions.actedJids = state.nightActions.actedJids.filter((jid) => jid !== target.jid);
+  delete state.dayVotes[target.jid];
+  state.readyToVoteJids = state.readyToVoteJids.filter((jid) => jid !== target.jid);
+  if (state.pendingHunterJids) {
+    state.pendingHunterJids = state.pendingHunterJids.filter((jid) => jid !== target.jid);
+  }
+  if (state.judgeTargetJid === target.jid) state.judgeTargetJid = undefined;
 }
 
 // ============================================================================
@@ -4210,6 +4251,234 @@ export class WerewolfEngine implements GameEngine<WerewolfState, WerewolfAction>
       return resolveDayVotePhase(state, [], now);
     }
 
+
+    if (action.type === 'SHOW_ROLE_CARD') {
+      // W-M4: kirim ulang kartu peran ke DM pemain sendiri (mis. DM awal
+      // gagal terkirim). Hanya lewat DM — di grup akan membocorkan peran.
+      if (action.isDirectMessage !== true) {
+        return {
+          success: false,
+          error: 'Kartu peran bersifat rahasia! Kirim `ww kartu` lewat DM ke bot, bukan di grup.',
+          state,
+          skipBoardRender: true,
+        };
+      }
+      if (state.status === 'lobby' || state.status === 'prologue') {
+        return {
+          success: false,
+          error: 'Kartu peran belum dibagikan. Tunggu pembagian peran selesai.',
+          state,
+          skipBoardRender: true,
+        };
+      }
+      const actor = state.players.find((p) => p.jid === action.playerJid);
+      if (!actor || !actor.role) {
+        return {
+          success: false,
+          error: 'Kamu bukan peserta permainan Werewolf ini.',
+          state,
+          skipBoardRender: true,
+        };
+      }
+      const card = buildRoleDistributionDms(state).find((dm) => dm.recipientJid === actor.jid);
+      if (!card) {
+        return {
+          success: false,
+          error: 'Kartu peranmu tidak ditemukan.',
+          state,
+          skipBoardRender: true,
+        };
+      }
+      return {
+        success: true,
+        state,
+        skipBoardRender: true,
+        directMessages: [card],
+        broadcastMessage: '',
+      };
+    }
+
+    if (action.type === 'PLAYER_LEFT') {
+      // W-H5: pemain keluar/dikeluarkan dari grup WhatsApp. Pengumuman
+      // NETRAL — peran tidak diungkap (juga tidak di kronologi / roster
+      // gugur) sampai pengungkapan akhir game.
+      const target =
+        findTargetPlayer(state, action.payload) ??
+        state.players.find((p) => p.jid === action.playerJid);
+      if (!target) {
+        return {
+          success: false,
+          error: 'Pemain yang keluar bukan peserta permainan ini.',
+          state,
+          skipBoardRender: true,
+        };
+      }
+
+      if (state.status === 'lobby') {
+        if (target.jid === state.hostJid) {
+          state.status = 'finished';
+          state.winnerFaction = 'none';
+          state.winnerJids = [];
+          const broadcastMessage = [
+            '🍂 *LOBI WEREWOLF DIBATALKAN*',
+            `Host *#${target.seat} ${target.name}* keluar dari grup sebelum permainan dimulai, jadi lobi ditutup.`,
+            'Ketik *ww start* untuk membuka lobi baru.',
+          ].join('\n');
+          state.lastSummary = broadcastMessage;
+          return {
+            success: true,
+            state,
+            isGameOver: true,
+            winnerJids: [],
+            skipBoardRender: true,
+            mentions: state.players.map((p) => p.jid),
+            broadcastMessage,
+          };
+        }
+        state.players = state.players.filter((p) => p.jid !== target.jid);
+        state.players.forEach((p, idx) => {
+          p.seat = idx + 1;
+        });
+        const broadcastMessage = [
+          `🍂 *${target.name}* keluar dari grup dan dikeluarkan dari lobi Werewolf.`,
+          '',
+          `*Daftar Pemain (${state.players.length}):*`,
+          formatAliveRoster(state.players),
+        ].join('\n');
+        state.lastSummary = broadcastMessage;
+        return {
+          success: true,
+          state,
+          skipBoardRender: true,
+          mentions: state.players.map((p) => p.jid),
+          broadcastMessage,
+        };
+      }
+
+      // Pemburu yang sudah gugur tapi masih antre tembakan terakhir lalu
+      // keluar grup: lewati gilirannya sekarang, jangan menunggu timer.
+      if (target.isEliminated && state.pendingHunterJids?.includes(target.jid)) {
+        state.pendingHunterJids = state.pendingHunterJids.filter((jid) => jid !== target.jid);
+        state.chronology.push(
+          `Hari ${state.day}: #${target.seat} ${target.name} keluar dari grup — giliran tembakan terakhirnya dilewati.`,
+        );
+        const broadcastMessage = [
+          '🍂 *PEMAIN KELUAR GRUP*',
+          `*#${target.seat} ${target.name}* keluar dari grup — giliran tembakan terakhirnya dilewati dan permainan dilanjutkan.`,
+        ].join('\n');
+        state.lastSummary = broadcastMessage;
+        const nextHunter =
+          state.status === 'hunter_shot' && state.pendingHunterJids.length > 0
+            ? state.players.find((p) => p.jid === state.pendingHunterJids?.[0])
+            : undefined;
+        return {
+          success: true,
+          state,
+          skipBoardRender: true,
+          directMessages: nextHunter ? [buildHunterShotDm(state, nextHunter)] : undefined,
+          mentions: getAliveWerewolfPlayers(state).map((p) => p.jid),
+          broadcastMessage: nextHunter
+            ? `${broadcastMessage}\n\n🔫 *TEMBAKAN PEMBURU BERIKUTNYA...*`
+            : broadcastMessage,
+        };
+      }
+
+      if (
+        state.status === 'epilogue_win' ||
+        state.status === 'award_ceremony' ||
+        target.isEliminated
+      ) {
+        return {
+          success: false,
+          error: 'Pemain yang keluar sudah tidak aktif dalam permainan ini.',
+          state,
+          skipBoardRender: true,
+        };
+      }
+
+      target.isEliminated = true;
+      target.eliminatedOnDay = state.day;
+      target.eliminatedBy = 'left';
+      clearWerewolfPlayerPendingActions(state, target);
+      state.chronology.push(
+        `Hari ${state.day}: #${target.seat} ${target.name} keluar dari grup dan dianggap gugur.`,
+      );
+
+      const dms: WerewolfDirectMessage[] = [];
+      checkAndTransformExecutioners(state, new Set([target.jid]), dms);
+
+      // Seer keluar di tengah malam: Murid Seer mewarisi terawangan malam
+      // ini juga, jadi kirim prompt-nya sekarang (bukan menunggu besok).
+      if (state.status === 'night' && target.role === 'seer') {
+        const apprentice = state.players.find(
+          (p) => !p.isEliminated && p.role === 'apprentice_seer',
+        );
+        if (apprentice) {
+          const prompt = buildNightPromptDms(state, new Set()).find(
+            (dm) => dm.recipientJid === apprentice.jid,
+          );
+          if (prompt) dms.push(prompt);
+        }
+      }
+
+      // Host yang keluar: serahkan host ke pemain hidup pertama agar
+      // perintah host (sidang paksa / stop) tetap bisa dipakai.
+      let hostNote = '';
+      if (target.jid === state.hostJid) {
+        const nextHost = getAliveWerewolfPlayers(state)[0];
+        if (nextHost) {
+          state.hostJid = nextHost.jid;
+          hostNote = `\n👑 Host baru: *#${nextHost.seat} ${nextHost.name}*.`;
+        }
+      }
+
+      const leftLead = [
+        '🍂 *PEMAIN KELUAR GRUP*',
+        `*#${target.seat} ${target.name}* keluar dari grup dan dianggap *gugur* dari permainan.`,
+        'Perannya tetap rahasia sampai akhir permainan.',
+      ].join('\n') + hostNote;
+
+      const winOutcome = evaluateStandardWinCondition(state);
+      if (winOutcome) {
+        return enterEpilogueWin(state, winOutcome, leftLead, dms, now);
+      }
+
+      // Tidak ada syarat menang yang terpenuhi tapi permainan juga tidak
+      // bisa lanjut masuk akal (kurang dari 2 pemain hidup): batalkan
+      // dengan jujur daripada membiarkan fase menggantung.
+      if (getAliveWerewolfPlayers(state).length < 2) {
+        state.status = 'finished';
+        state.winnerFaction = 'none';
+        state.winnerJids = [];
+        const broadcastMessage = [
+          leftLead,
+          '',
+          '🛑 *PERMAINAN DIBATALKAN* — pemain yang tersisa tidak cukup untuk melanjutkan Werewolf. Tidak ada pemenang ronde ini.',
+        ].join('\n');
+        state.lastSummary = broadcastMessage;
+        return {
+          success: true,
+          state,
+          isGameOver: true,
+          winnerJids: [],
+          skipBoardRender: true,
+          directMessages: dms.length > 0 ? dms : undefined,
+          mentions: state.players.map((p) => p.jid),
+          broadcastMessage,
+        };
+      }
+
+      state.lastSummary = leftLead;
+      return {
+        success: true,
+        state,
+        skipBoardRender: true,
+        directMessages: dms.length > 0 ? dms : undefined,
+        mentions: getAliveWerewolfPlayers(state).map((p) => p.jid),
+        broadcastMessage: leftLead,
+      };
+    }
+
     if (action.type === 'MODERATE_ELIMINATE') {
       if (
         state.status === 'lobby' ||
@@ -4240,46 +4509,7 @@ export class WerewolfEngine implements GameEngine<WerewolfState, WerewolfAction>
       target.eliminatedOnDay = state.day;
       target.eliminatedBy = 'moderation';
 
-      delete state.nightActions.werewolfTargets[target.jid];
-      if (target.role === 'alpha_wolf') {
-        state.nightActions.alphaSecondTargetJid = undefined;
-      }
-      if (target.role === 'seer') {
-        state.nightActions.seerTargetJid = undefined;
-      }
-      if (target.role === 'apprentice_seer') {
-        state.nightActions.apprenticeSeerTargetJid = undefined;
-      }
-      if (target.role === 'guardian') {
-        state.nightActions.guardianTargetJid = undefined;
-      }
-      if (target.role === 'sheriff') {
-        state.nightActions.sheriffTargetJid = undefined;
-      }
-      if (target.role === 'tracker') {
-        state.nightActions.trackerTargetJid = undefined;
-      }
-      if (target.role === 'serial_killer') {
-        state.nightActions.skTargetJid = undefined;
-      }
-      if (target.role === 'jailer') {
-        state.nightActions.jailerTargetJid = undefined;
-      }
-      if (target.role === 'trapper') {
-        state.nightActions.trapperTargetJid = undefined;
-      }
-      if (target.role === 'gambler') {
-        state.nightActions.gamblerTargetJid = undefined;
-        state.nightActions.gamblerGuessedRole = undefined;
-      }
-      if (target.role === 'lone_wolf') {
-        state.nightActions.loneWolfTargetJid = undefined;
-      }
-      state.nightActions.actedJids = state.nightActions.actedJids.filter(
-        (jid) => jid !== target.jid,
-      );
-      delete state.dayVotes[target.jid];
-      state.readyToVoteJids = state.readyToVoteJids.filter((jid) => jid !== target.jid);
+      clearWerewolfPlayerPendingActions(state, target);
 
       const reason = action.payload?.reason || 'pelanggaran aturan media (2× peringatan)';
       state.chronology.push(
