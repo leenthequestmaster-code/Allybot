@@ -502,7 +502,7 @@ export function renderCatalog({ commands, meta }) {
   if (meta.missingUserTools.length > 0) {
     lines.push(`- **User-tools belum terdaftar (R-J3-01).** Command \`${meta.missingUserTools.map((n) => `!${n}`).join('`, `')}\` terdefinisi di \`src/framework/plugins/user-tools.ts\` tetapi plugin-nya tidak diregistrasi di \`src/index.ts\`, jadi tidak ada di katalog ini. Agen J3 sedang memperbaiki registrasi itu secara paralel; setelah mendarat, jalankan ulang generator — katalog bertambah ${meta.missingUserTools.length} command.`)
   }
-  lines.push('- **Tidak ada command ekonomi / karakter / governance / knowledge / owner.** Katalog lama mengklaim 45 command semacam itu (seluruh seksi economy, governance, owner, your-character dan sebagian tools/group); semuanya tidak terdaftar di registry dan sudah dihapus — daftarnya di bawah sebagai jejak audit. Flag `ECONOMY_ENABLED`, `CHARACTER_GUIDE_ENABLED`, `GROUP_CONTEXT_ENABLED`, dan `WEB_COMPANION_ENABLED` hanya didefinisikan di `config.ts` dan tidak pernah dibaca di luar itu, jadi tidak menghidupkan fitur apa pun.')
+  lines.push('- **Tidak ada command ekonomi / karakter / governance / knowledge / owner.** Katalog lama mengklaim 45 command semacam itu (seluruh seksi economy, governance, owner, your-character dan sebagian tools/group); semuanya tidak terdaftar di registry dan sudah dihapus — daftarnya di bawah sebagai jejak audit.')
   lines.push('')
   lines.push('### Command yang dihapus dari katalog lama (45 phantom)')
   lines.push('')
