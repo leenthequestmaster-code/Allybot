@@ -1340,6 +1340,12 @@ describe('werewolf routing contract', () => {
       assert.ok((dmAttempts.get(JID.host) ?? 0) >= 2, 'expected silent 1x retry on DM failure');
       assert.ok(!repliesHere.some((r) => r.includes('Gagal mengirim DM rahasia')), repliesHere.join('\n'));
       assert.ok(!groupMsgs.some((r) => r.includes('Gagal mengirim DM rahasia')), groupMsgs.join('\n'));
+      // W-H3: beat prolog grup tidak mengumumkan komposisi peran persis —
+      // hanya jumlah pemain + kategori umum.
+      const prologueText = groupMsgs.join('\n');
+      assert.ok(!prologueText.includes('Komposisi Desa'), prologueText);
+      assert.ok(!/\d+×/.test(prologueText), prologueText);
+      assert.ok(prologueText.includes('5 pemain'), prologueText);
     } finally {
       svc.shutdown();
       rmSync(dir, { recursive: true, force: true });

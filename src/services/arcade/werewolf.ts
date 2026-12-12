@@ -383,6 +383,43 @@ const FACTION_DISPLAY: Record<WerewolfFaction, string> = {
   neutral: 'Netral',
 };
 
+// W-H6: label fase Bahasa Indonesia untuk teks pemain (!ww status) —
+// enum fase mentah (mis. DAY_VOTE_DM) tidak boleh tampil ke pemain.
+export const WEREWOLF_PHASE_LABELS: Record<WerewolfPhase, string> = {
+  lobby: 'Lobi',
+  prologue: 'Prolog',
+  role_distribution: 'Pembagian Peran',
+  night: 'Malam',
+  dawn_transition: 'Fajar',
+  day_investigation: 'Diskusi Siang',
+  day_vote_dm: 'Voting Siang',
+  vote_resolution: 'Penghitungan Suara',
+  hunter_shot: 'Tembakan Pemburu',
+  epilogue_win: 'Akhir Permainan',
+  award_ceremony: 'Upacara Penghargaan',
+  finished: 'Selesai',
+};
+
+// W-H6: frasa sebab gugur Bahasa Indonesia untuk kronologi yang dilihat
+// pemain — kode eliminatedBy mentah (mis. serial_killer) tidak boleh tampil.
+export const WEREWOLF_ELIMINATION_CAUSE_LABELS: Record<WerewolfEliminationCause, string> = {
+  werewolf: 'dibunuh kawanan Serigala',
+  alpha_wolf: 'dibunuh Serigala Alfa',
+  sheriff: 'ditembak Sheriff',
+  sheriff_misfire: 'salah tembak Sheriff',
+  serial_killer: 'dibunuh Serial Killer',
+  vote: 'digantung hasil voting',
+  afk: 'gugur karena AFK',
+  moderation: 'dieliminasi moderasi',
+  hunter: 'ditembak Pemburu',
+  mad_wolf: 'diseret Serigala Gila',
+  gambler: 'gugur karena salah tebak Penjudi',
+  lone_wolf: 'dibunuh Serigala Tunggal',
+  knight: 'dibunuh balik Ksatria',
+  trapper: 'terkena perangkap Penjebak',
+  bait: 'terkena jebakan Umpan',
+};
+
 const VILLAGER_ONLY_ROLES: ReadonlySet<WerewolfRole> = new Set([
   'villager',
   'seer',
@@ -786,6 +823,22 @@ export function buildWerewolfRoleRosterSummary(state: WerewolfState): string {
     .join(', ');
 }
 
+/**
+ * W-H3: ringkasan prolog yang aman diumumkan ke grup. HANYA jumlah pemain
+ * + kategori umum — komposisi peran persis (termasuk ada/tidaknya Infected,
+ * peran netral, atau peran khusus tertentu) TIDAK diumumkan sebelum
+ * permainan berjalan. Teks ini invarian terhadap komposisi: game dengan
+ * peran apa pun menghasilkan kalimat yang sama untuk jumlah pemain sama.
+ * Komposisi lengkap baru terungkap di kronologi upacara akhir.
+ */
+export function buildWerewolfPrologueSummary(state: WerewolfState): string {
+  return (
+    `👥 *${state.players.length} pemain* ikut serta. ` +
+    'Di antara warga desa bersembunyi kawanan Serigala — peran khusus dan ' +
+    'pihak lain, bila ada, tetap rahasia sampai terungkap dalam permainan.'
+  );
+}
+
 export function buildWerewolfAwardInput(state: WerewolfState): WerewolfAwardInputSnapshot {
   return {
     players: state.players.map((p) => {
@@ -1133,7 +1186,7 @@ function enterEpilogueWin(
   }
 
   state.chronology.push(
-    `Hari ${state.day}: Permainan berakhir — Faksi pemenang: ${outcome.faction.toUpperCase()}${outcome.winnerRole ? ` (${WEREWOLF_ROLE_LABELS[outcome.winnerRole]})` : ''}.`,
+    `Hari ${state.day}: Permainan berakhir — Faksi pemenang: ${outcome.faction === 'none' ? 'tidak ada' : FACTION_DISPLAY[outcome.faction]}${outcome.winnerRole ? ` (${WEREWOLF_ROLE_LABELS[outcome.winnerRole]})` : ''}.`,
   );
 
   const broadcastMessage = [leadText, '', outcome.headline]
@@ -1582,7 +1635,7 @@ function advanceProloguePhase(state: WerewolfState, now = Date.now()): GameActio
     '📩 *PEMBAGIAN PERAN RAHASIA*',
     `Kartu peran telah dikirim via *DM pribadi* kepada seluruh *${state.players.length} pemain*.`,
     '',
-    `*Komposisi Desa:* ${buildWerewolfRoleRosterSummary(state)}`,
+    buildWerewolfPrologueSummary(state),
     '',
     'Baca peranmu diam-diam! Malam ke-1 akan segera dimulai...',
   ].join('\n');
@@ -2366,7 +2419,7 @@ function resolveNightPhase(
 
   for (const dead of nightDeaths) {
     state.chronology.push(
-      `Malam ${state.day}: #${dead.seat} ${dead.name} (${formatRevealedDeathRole(dead)}) gugur [${dead.eliminatedBy}].`,
+      `Malam ${state.day}: #${dead.seat} ${dead.name} (${formatRevealedDeathRole(dead)}) gugur — ${dead.eliminatedBy ? WEREWOLF_ELIMINATION_CAUSE_LABELS[dead.eliminatedBy] : 'sebab tidak diketahui'}.`,
     );
   }
 
@@ -2966,7 +3019,7 @@ export class WerewolfEngine implements GameEngine<WerewolfState, WerewolfAction>
         bannerAsset,
         skipBoardRender: true,
         broadcastMessage: [
-          `🐺 *STATUS WEREWOLF* — Fase: *${state.status.toUpperCase()}*${state.day > 0 ? ` (Hari ${state.day})` : ''}`,
+          `🐺 *STATUS WEREWOLF* — Fase: *${WEREWOLF_PHASE_LABELS[state.status]}*${state.day > 0 ? ` (Hari ${state.day})` : ''}`,
           '',
           `*Pemain Hidup (${alive.length}/${state.players.length}):*`,
           formatAliveRoster(state.players),
@@ -3104,8 +3157,10 @@ export class WerewolfEngine implements GameEngine<WerewolfState, WerewolfAction>
       state.telemetry = createEmptyWerewolfTelemetry(initialWolfCount);
       state.seerDiscoveredEnemyJids = {};
       state.chronology = [];
+      // W-H6: seed alokasi tetap internal (state.allocationSeed untuk
+      // audit/reproduksi) — kronologi ini ditampilkan ke pemain di akhir.
       state.chronology.push(
-        `Alokasi peran (seed ${allocationSeed}): ${buildWerewolfRoleRosterSummary(state)}.`,
+        `Alokasi peran: ${buildWerewolfRoleRosterSummary(state)}.`,
       );
 
       const executioner = state.players.find((p) => p.role === 'executioner');

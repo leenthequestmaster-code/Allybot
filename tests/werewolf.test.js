@@ -4,9 +4,12 @@ import assert from 'node:assert/strict';
 import {
   WerewolfEngine,
   WEREWOLF_BANNERS,
+  WEREWOLF_ELIMINATION_CAUSE_LABELS,
+  WEREWOLF_PHASE_LABELS,
   WEREWOLF_ROLE_LABELS,
   allocateWerewolfRoles,
   buildWerewolfAwardInput,
+  buildWerewolfPrologueSummary,
   getAliveWerewolfPlayers,
   getAliveNightActors,
   getWerewolfPlayerEffectiveRole,
@@ -220,12 +223,17 @@ test('1. Rebalance allocator: fixed core, rotation slots, exact villager table (
   }
   assert.ok(veryRareInSmall, 'Very Rare role never appeared in 500 small games');
 
-  // Seed recorded in state + game log (Fase F) after START
+  // W-H6: seed alokasi tetap internal di state (audit/reproduksi), TIDAK
+  // tampil di kronologi yang dilihat pemain di upacara akhir.
   const { state } = startToNight1(engine, 10, { seed: 1234 });
   assert.equal(state.allocationSeed, 1234);
   assert.ok(
-    state.chronology.some((line) => /Alokasi peran \(seed 1234\)/.test(line)),
-    'Seed line missing from chronology',
+    state.chronology.some((line) => /^Alokasi peran: /.test(line)),
+    'Allocation line missing from chronology',
+  );
+  assert.ok(
+    state.chronology.every((line) => !/seed/i.test(line) && !line.includes('1234')),
+    'Seed bocor ke kronologi pemain',
   );
 
   // Reject < 5 players on START
@@ -3067,4 +3075,120 @@ test('35. PR-1 W-L14: Suara untuk target yang dieliminasi moderasi di tengah vot
   assert.match(res.broadcastMessage, /NO LYNCH/i);
   assert.equal(res.state.players.find((p) => p.jid === v5.jid).isEliminated, false);
   assert.doesNotMatch(res.broadcastMessage, /mengeksekusi #4/);
+});
+
+
+// ============================================================================
+// W-H3/W-H6 (audit 2026-12-11): PROLOG TANPA KOMPOSISI + IDENTIFIER INTERNAL
+// TIDAK BOLEH TAMPIL KE PEMAIN
+// ============================================================================
+
+test('W-H3/W-H6: prolog hanya jumlah pemain + kategori umum; seed/sebab/faksi/fase tampil sebagai label Indonesia', () => {
+  const engine = new WerewolfEngine();
+
+  // --- W-H3: seed 9 @N=8 mengalokasikan Infected (True Sleeper). Broadcast
+  // pembagian peran TIDAK boleh mengumumkan komposisi persis apa pun.
+  const { distRes, state: baseState } = startToNight1(engine, 8, { seed: 9 });
+  assert.ok(distRes.state.players.some((p) => p.role === 'infected'));
+  const distText = distRes.broadcastMessage;
+  assert.match(distText, /8 pemain/);
+  assert.doesNotMatch(distText, /Komposisi Desa/);
+  assert.doesNotMatch(distText, /\d+×/);
+  for (const label of Object.values(WEREWOLF_ROLE_LABELS)) {
+    assert.ok(!distText.includes(label), `Label peran bocor di prolog: ${label}`);
+  }
+
+  // Ringkasan prolog invarian terhadap komposisi: dua komposisi berbeda
+  // dengan jumlah pemain sama menghasilkan teks yang sama persis.
+  const altState = assignExplicitRoles(baseState, {
+    1: 'alpha_wolf', 2: 'serial_killer', 3: 'jester', 4: 'villager',
+    5: 'villager', 6: 'villager', 7: 'seer', 8: 'guardian',
+  });
+  assert.equal(
+    buildWerewolfPrologueSummary(altState),
+    buildWerewolfPrologueSummary(baseState),
+  );
+  assert.doesNotMatch(buildWerewolfPrologueSummary(baseState), /Infected|Serial Killer|Jester/);
+
+  // --- W-H6 butir 4: !ww status memakai label fase Indonesia untuk SEMUA fase.
+  const expectedPhaseLabels = {
+    lobby: 'Lobi',
+    prologue: 'Prolog',
+    role_distribution: 'Pembagian Peran',
+    night: 'Malam',
+    dawn_transition: 'Fajar',
+    day_investigation: 'Diskusi Siang',
+    day_vote_dm: 'Voting Siang',
+    vote_resolution: 'Penghitungan Suara',
+    hunter_shot: 'Tembakan Pemburu',
+    epilogue_win: 'Akhir Permainan',
+    award_ceremony: 'Upacara Penghargaan',
+    finished: 'Selesai',
+  };
+  assert.deepEqual({ ...WEREWOLF_PHASE_LABELS }, expectedPhaseLabels);
+  for (const [phase, label] of Object.entries(expectedPhaseLabels)) {
+    const st = structuredClone(baseState);
+    st.status = phase;
+    const res = engine.processAction(st, { type: 'STATUS', playerJid: st.hostJid });
+    assert.equal(res.success, true, res.error);
+    assert.ok(
+      res.broadcastMessage.includes(`Fase: *${label}*`),
+      `STATUS fase ${phase}: ${res.broadcastMessage.split('\n')[0]}`,
+    );
+    assert.ok(
+      !res.broadcastMessage.includes(phase.toUpperCase()),
+      `Enum fase mentah bocor di STATUS: ${phase}`,
+    );
+  }
+
+  // --- W-H6 butir 2: semua kode sebab punya frasa Indonesia tanpa snake_case.
+  for (const [cause, label] of Object.entries(WEREWOLF_ELIMINATION_CAUSE_LABELS)) {
+    assert.ok(label.length > 0, cause);
+    assert.ok(!label.includes('_'), `${cause}: ${label}`);
+    assert.notEqual(label, cause);
+  }
+  assert.equal(WEREWOLF_ELIMINATION_CAUSE_LABELS.serial_killer, 'dibunuh Serial Killer');
+  assert.equal(WEREWOLF_ELIMINATION_CAUSE_LABELS.sheriff_misfire, 'salah tembak Sheriff');
+
+  // Integrasi: korban malam tercatat di kronologi dengan frasa Indonesia,
+  // bukan kurung kode mentah [werewolf].
+  const { state: nightBase } = startToNight1(engine, 6, { seed: 42 });
+  let nightState = assignExplicitRoles(nightBase, {
+    1: 'werewolf', 2: 'seer', 3: 'guardian',
+    4: 'villager', 5: 'villager', 6: 'villager',
+  });
+  const wolf = nightState.players.find((p) => p.role === 'werewolf');
+  const victim = nightState.players.find((p) => p.seat === 4);
+  nightState = engine.processAction(nightState, {
+    type: 'NIGHT_ACTION',
+    playerJid: wolf.jid,
+    isDirectMessage: true,
+    payload: { targetNumber: victim.seat },
+  }).state;
+  const dawn = engine.processAction(nightState, {
+    type: 'RESOLVE_NIGHT',
+    playerJid: nightState.hostJid,
+  });
+  assert.equal(dawn.success, true, dawn.error);
+  const deathLine = dawn.state.chronology.find((line) => line.includes(victim.name));
+  assert.ok(deathLine, dawn.state.chronology.join(' | '));
+  assert.match(deathLine, /gugur — dibunuh kawanan Serigala\./);
+  assert.doesNotMatch(deathLine, /\[werewolf\]/);
+
+  // --- W-H6 butir 3: faksi pemenang di kronologi memakai FACTION_DISPLAY.
+  const { state: winBase } = startToNight1(engine, 5, { seed: 42 });
+  const winState = assignExplicitRoles(winBase, {
+    1: 'werewolf', 2: 'seer', 3: 'guardian', 4: 'villager', 5: 'villager',
+  });
+  const soleWolf = winState.players.find((p) => p.role === 'werewolf');
+  const winRes = engine.processAction(winState, {
+    type: 'MODERATE_ELIMINATE',
+    playerJid: soleWolf.jid,
+    payload: { targetNumber: soleWolf.seat },
+  });
+  assert.equal(winRes.success, true, winRes.error);
+  const winLine = winRes.state.chronology.find((line) => line.includes('Faksi pemenang'));
+  assert.ok(winLine, winRes.state.chronology.join(' | '));
+  assert.match(winLine, /Faksi pemenang: Warga Desa\./);
+  assert.doesNotMatch(winLine, /VILLAGERS|WEREWOLVES|NEUTRAL/);
 });

@@ -49,7 +49,7 @@ import {
   WEREWOLF_BANNERS,
   buildServantChoiceDm,
   buildWerewolfAwardInput,
-  buildWerewolfRoleRosterSummary,
+  buildWerewolfPrologueSummary,
   getAliveWerewolfPlayers,
   getPendingNightActors,
   getPendingVoters,
@@ -1790,7 +1790,7 @@ export function createArcadePlugin(
       },
       {
         text: [
-          `📜 *Komposisi Desa:* ${buildWerewolfRoleRosterSummary(state)}`,
+          `📜 ${buildWerewolfPrologueSummary(state)}`,
           '⚠️ *Aturan Arena:* Penonton & pemain gugur dilarang chat; pemain hidup dilarang mengirim media, stiker, atau pesan forward.',
         ].join('\n'),
       },
