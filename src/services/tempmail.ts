@@ -1,5 +1,9 @@
 // Adapter inbox email sementara untuk mode auto !amprem.
-// Chain: mail.tm -> mailboxtemp -> tempmail.lol (v2 API).
+// Chain pembuatan: mail.tm (persisten, akun+password, mail 7 hari)
+// -> tempmail.lol (v2 API, token privat, retensi pendek).
+// mailboxtemp TIDAK lagi dipakai membuat inbox baru: inbox-nya publik
+// (siapa pun yang tahu alamat bisa membaca) — tidak aman untuk magic
+// link. Baca akun lama mailboxtemp tetap didukung.
 // Semua network call: timeout 15s + retry 1x untuk network error.
 // Polling tempmail.lol: baca penuh via ?token= (tanpa /auth/), list sering
 // kosong walau pesan ada (eventual consistency di sisi provider).
@@ -11,7 +15,13 @@ export interface TempInbox {
   token: string
   provider: 'mail.tm' | 'mailboxtemp' | 'tempmail.lol'
   extra?: string
+  // Hanya mail.tm: password akun, untuk login ulang saat JWT kedaluwarsa
+  // (inbox persisten). JANGAN pernah di-log / ditampilkan ke member.
+  password?: string
 }
+
+// Mail di mail.tm disimpan provider maks 7 hari sejak diterima.
+export const MAILTM_RETENTION_DAYS = 7
 
 export interface FoundLink {
   link: string
@@ -132,6 +142,24 @@ export function extractVerificationLink(
 }
 
 
+// Ekstrak kode verifikasi numerik (4-8 digit) dari isi email.
+// Hanya pola berkonteks kata kode/otp/verifikasi atau baris digit tunggal
+// 6 angka — angka acak (tahun, harga) tidak diambil.
+export function extractVerificationCode(
+  ...parts: Array<string | null | undefined>
+): string | null {
+  for (const t of parts) {
+    if (typeof t !== 'string' || !t.length) continue
+    const ctx = t.match(
+      /(?:kode|code|otp|verifikasi|verification|pin)[^0-9]{0,40}(\d{4,8})\b/i,
+    )
+    if (ctx?.[1]) return ctx[1]
+    const line = t.match(/^\s*(\d{6})\s*$/m)
+    if (line?.[1]) return line[1]
+  }
+  return null
+}
+
 // ── Poll loop generik ────────────────────────────────────────────────────────
 
 interface StepResult {
@@ -224,21 +252,48 @@ async function mailtmCreate(): Promise<TempInbox> {
   if (!tokRec?.token) throw new Error('mail.tm: no token')
 
   const accRec = acc.json as { id?: string } | null
-  return { email, token: tokRec.token, provider: 'mail.tm', extra: accRec?.id }
+  return { email, token: tokRec.token, provider: 'mail.tm', extra: accRec?.id, password }
+}
+
+// Login ulang mail.tm dengan alamat+password -> JWT baru.
+// Throw dengan .status HTTP bila ditolak (401/404 = akun mati).
+export async function mailtmLogin(email: string, password: string): Promise<string> {
+  const tok = await fetchJsonRetry('https://api.mail.tm/token', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ address: email, password }),
+  })
+  const rec = tok.json as { token?: string } | null
+  if (!rec?.token) {
+    throw Object.assign(new Error(`mail.tm login: ${tok.status}`), {
+      status: tok.status,
+    })
+  }
+  return rec.token
 }
 
 async function mailtmWait(
-  token: string,
+  inbox: TempInbox,
   opts: WaitOpts,
 ): Promise<FoundLink | null> {
-  const auth = { Authorization: `Bearer ${token}` }
+  let token = inbox.token
+  let auth = { Authorization: `Bearer ${token}` }
   return pollLoop('mail.tm', opts, async () => {
     const blank = {
       done: null, rateLimited: false, stop: false,
       httpStatus: -1, count: 0, firstSubject: '', firstFrom: '',
       bodyHead: '', matched: false,
     }
-    const r = await fetchJsonRetry('https://api.mail.tm/messages', { headers: auth })
+    let r = await fetchJsonRetry('https://api.mail.tm/messages', { headers: auth })
+    if (r.status === 401 && inbox.password) {
+      try {
+        token = await mailtmLogin(inbox.email, inbox.password)
+        auth = { Authorization: `Bearer ${token}` }
+        r = await fetchJsonRetry('https://api.mail.tm/messages', { headers: auth })
+      } catch {
+        return { ...blank, httpStatus: 401, stop: true }
+      }
+    }
     blank.httpStatus = r.status
     if (r.status === 429) return { ...blank, rateLimited: true }
     const rec = r.json as { 'hydra:member'?: Array<{ id?: string }> } | null
@@ -280,6 +335,9 @@ export async function mailtmReadAll(token: string): Promise<InboxMessage[]> {
   const auth = { Authorization: `Bearer ${token}` }
   const out: InboxMessage[] = []
   const r = await fetchJsonRetry('https://api.mail.tm/messages', { headers: auth })
+  if (r.status === 401 || r.status === 404) {
+    throw Object.assign(new Error(`mail.tm read: ${r.status}`), { status: r.status })
+  }
   const rec = r.json as { 'hydra:member'?: Array<{ id?: string }> } | null
   for (const m of rec?.['hydra:member'] ?? []) {
     if (!m?.id) continue
@@ -311,16 +369,6 @@ export async function mailtmReadAll(token: string): Promise<InboxMessage[]> {
 // POST /api/inbox/generate {tier:free} -> {address}.
 // Poll: GET /api/inbox/{address}/emails. Inbox expire otomatis (+10 mnt).
 
-async function mbtCreate(): Promise<TempInbox> {
-  const r = await fetchJsonRetry('https://mailboxtemp.com/api/inbox/generate', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ tier: 'free' }),
-  })
-  const rec = r.json as { ok?: boolean; address?: string } | null
-  if (!rec?.ok || !rec?.address) throw new Error(`mailboxtemp create: ${r.status}`)
-  return { email: rec.address, token: rec.address, provider: 'mailboxtemp' }
-}
 
 interface MbtEmail {
   id?: string
@@ -592,6 +640,32 @@ export function extractAllLinks(
   return out
 }
 
+// Baca inbox mail.tm dengan login ulang dulu bila ada password — JWT lama
+// boleh kedaluwarsa, akun+inbox tetap hidup. Login ditolak 401/404 =
+// akun mati (expired). Error lain: coba token lama apa adanya.
+async function readMailtmFresh(inbox: TempInbox): Promise<{
+  messages: InboxMessage[]
+  expired: boolean
+}> {
+  if (inbox.password) {
+    try {
+      const token = await mailtmLogin(inbox.email, inbox.password)
+      return { messages: await mailtmReadAll(token), expired: false }
+    } catch (err) {
+      const status = (err as { status?: number }).status
+      if (status === 401 || status === 404) return { messages: [], expired: true }
+      // error jaringan/5xx saat login — jatuh ke token lama di bawah
+    }
+  }
+  try {
+    return { messages: await mailtmReadAll(inbox.token), expired: false }
+  } catch (err) {
+    const status = (err as { status?: number }).status
+    if (status === 401 || status === 404) return { messages: [], expired: true }
+    throw err
+  }
+}
+
 // Baca inbox untuk !am login — retry 2x delay 5s khusus 429.
 export async function readInboxWithRetry(inbox: TempInbox): Promise<{
   messages: InboxMessage[]
@@ -601,7 +675,7 @@ export async function readInboxWithRetry(inbox: TempInbox): Promise<{
     if (attempt > 0) await new Promise((r) => setTimeout(r, 5000))
     try {
       if (inbox.provider === 'mail.tm') {
-        return { messages: await mailtmReadAll(inbox.token), expired: false }
+        return await readMailtmFresh(inbox)
       }
       if (inbox.provider === 'mailboxtemp') {
         return { messages: await mbtReadAll(inbox.token), expired: false }
@@ -633,10 +707,11 @@ export async function readInboxWithRetry(inbox: TempInbox): Promise<{
 
 export async function createTempInbox(preferred?: string[]): Promise<TempInbox> {
   const order =
-    preferred && preferred.length ? preferred : ['mail.tm', 'mailboxtemp', 'tempmail.lol']
+    preferred && preferred.length ? preferred : ['mail.tm', 'tempmail.lol']
+  // mailboxtemp sengaja tidak ada di sini (inbox publik) — nama itu di
+  // config lama akan dilewati diam-diam, bukan dipakai.
   const creators: Record<string, () => Promise<TempInbox>> = {
     'mail.tm': mailtmCreate,
-    mailboxtemp: mbtCreate,
     'tempmail.lol': tmlCreate,
   }
 
@@ -661,7 +736,7 @@ export async function waitForVerificationLink(
   opts?: WaitOpts,
 ): Promise<FoundLink | null> {
   const o = opts ?? {}
-  if (inbox.provider === 'mail.tm') return mailtmWait(inbox.token, o)
+  if (inbox.provider === 'mail.tm') return mailtmWait(inbox, o)
   if (inbox.provider === 'mailboxtemp') return mbtWait(inbox.token, o)
   return tmlWait(inbox.token, o)
 }
@@ -674,7 +749,11 @@ export async function readLastLink(inbox: TempInbox): Promise<{
 } | null> {
   let messages: InboxMessage[] = []
   try {
-    if (inbox.provider === 'mail.tm') messages = await mailtmReadAll(inbox.token)
+    if (inbox.provider === 'mail.tm') {
+      const fresh = await readMailtmFresh(inbox)
+      if (fresh.expired) return null
+      messages = fresh.messages
+    }
     else if (inbox.provider === 'mailboxtemp') messages = await mbtReadAll(inbox.token)
     else messages = await tmlReadAll(inbox.token)
   } catch {
@@ -692,9 +771,17 @@ export async function readLastLink(inbox: TempInbox): Promise<{
 export async function deleteTempInbox(inbox: TempInbox): Promise<void> {
   try {
     if (inbox.provider === 'mail.tm' && inbox.extra) {
+      let token = inbox.token
+      if (inbox.password) {
+        try {
+          token = await mailtmLogin(inbox.email, inbox.password)
+        } catch {
+          // akun mungkin sudah mati — tetap coba token lama
+        }
+      }
       await fetchJson(`https://api.mail.tm/accounts/${inbox.extra}`, {
         method: 'DELETE',
-        headers: { Authorization: `Bearer ${inbox.token}` },
+        headers: { Authorization: `Bearer ${token}` },
       })
     }
   } catch {

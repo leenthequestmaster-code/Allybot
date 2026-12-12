@@ -1,20 +1,100 @@
 // Session akun auto !amprem — persist JSON (survive restart).
 // Satu user bisa punya banyak akun: Record<jid, StoredAccount[]>.
-// Temp (active:false, expiresAt 30 mnt) dipakai !am last untuk recovery.
-// Verified (active:true, tanpa expiry) dipakai !am login/inbox/list.
-// Migrasi otomatis dari format lama (single object per JID, v1.4).
+// Temp mail.tm (active:false) hidup 7 hari (retensi mail provider) untuk
+// !am last/inbox; provider fallback temp 30 mnt. Verified (active:true)
+// permanen untuk !am login/inbox/list.
+// Kredensial (token + password mail.tm) dienkripsi AES-256-GCM di file;
+// plaintext hanya di memori. Kunci: env AMPREM_MAIL_SECRET, atau file
+// data/.amprem-mail.key (0600, dibuat otomatis). Password tidak pernah
+// di-log / ditampilkan ke member.
+// Migrasi otomatis dari format lama (single object per JID, v1.4) dan
+// dari token plaintext lama (dienkripsi ulang saat persist berikutnya).
 
-import { existsSync, readFileSync, writeFileSync } from 'fs'
-import { resolve } from 'path'
+import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'fs'
+import { dirname, resolve } from 'path'
+import { createCipheriv, createDecipheriv, createHash, randomBytes } from 'crypto'
 
-const SESSIONS_PATH = resolve(process.cwd(), 'data/amprem_sessions.json')
+const SESSIONS_PATH =
+  process.env['AMPREM_SESSIONS_PATH'] ??
+  resolve(process.cwd(), 'data/amprem_sessions.json')
+const KEY_PATH =
+  process.env['AMPREM_MAIL_KEY_PATH'] ??
+  resolve(process.cwd(), 'data/.amprem-mail.key')
 const TEMP_TTL_MS = 30 * 60 * 1000
+export const MAILTM_TEMP_TTL_MS = 7 * 24 * 60 * 60 * 1000
+
+export function tempTtlMsFor(provider: string): number {
+  return provider === 'mail.tm' ? MAILTM_TEMP_TTL_MS : TEMP_TTL_MS
+}
+
+// ── Enkripsi kredensial at-rest ─────────────────────────────────────────────
+let cachedKey: Buffer | null = null
+function encryptionKey(): Buffer {
+  if (cachedKey) return cachedKey
+  const envSecret = process.env['AMPREM_MAIL_SECRET']
+  if (envSecret) {
+    cachedKey = createHash('sha256').update(envSecret).digest()
+    return cachedKey
+  }
+  try {
+    if (existsSync(KEY_PATH)) {
+      const hex = readFileSync(KEY_PATH, 'utf8').trim()
+      if (/^[0-9a-f]{64}$/i.test(hex)) {
+        cachedKey = Buffer.from(hex, 'hex')
+        return cachedKey
+      }
+    }
+  } catch {
+    // jatuh ke generate di bawah
+  }
+  const key = randomBytes(32)
+  try {
+    mkdirSync(dirname(KEY_PATH), { recursive: true })
+    writeFileSync(KEY_PATH, key.toString('hex'), { encoding: 'utf8', mode: 0o600 })
+    chmodSync(KEY_PATH, 0o600)
+  } catch {
+    // best-effort: kunci sesi ini saja (restart = kredensial tak terbaca,
+    // akun ditandai dari kegagalan dekripsi, bukan crash)
+  }
+  cachedKey = key
+  return cachedKey
+}
+
+function encryptSecret(plain: string): string {
+  const iv = randomBytes(12)
+  const cipher = createCipheriv('aes-256-gcm', encryptionKey(), iv)
+  const data = Buffer.concat([cipher.update(plain, 'utf8'), cipher.final()])
+  return [iv, cipher.getAuthTag(), data].map((b) => b.toString('hex')).join(':')
+}
+
+function decryptSecret(payload: string): string | null {
+  try {
+    const parts = payload.split(':')
+    if (parts.length !== 3) return null
+    const [ivHex, tagHex, dataHex] = parts as [string, string, string]
+    const decipher = createDecipheriv(
+      'aes-256-gcm',
+      encryptionKey(),
+      Buffer.from(ivHex, 'hex'),
+    )
+    decipher.setAuthTag(Buffer.from(tagHex, 'hex'))
+    return Buffer.concat([
+      decipher.update(Buffer.from(dataHex, 'hex')),
+      decipher.final(),
+    ]).toString('utf8')
+  } catch {
+    return null
+  }
+}
 
 export interface StoredAccount {
   email: string
   token: string
   provider: string
   extra?: string
+  // Password akun mail.tm (plaintext hanya di memori; di file terenkripsi
+  // sebagai passwordEnc). Untuk login ulang inbox persisten.
+  password?: string
   createdAt: number
   expiresAt?: number
   verifiedAt?: number
@@ -37,7 +117,16 @@ function schedulePersist(): void {
     debounceTimer = null
     if (!dirty) return
     try {
-      writeFileSync(SESSIONS_PATH, JSON.stringify(state, null, 2), 'utf8')
+      mkdirSync(dirname(SESSIONS_PATH), { recursive: true })
+      writeFileSync(SESSIONS_PATH, JSON.stringify(serializeState(), null, 2), {
+        encoding: 'utf8',
+        mode: 0o600,
+      })
+      try {
+        chmodSync(SESSIONS_PATH, 0o600)
+      } catch {
+        // abaikan
+      }
       dirty = false
     } catch {
       // best-effort
@@ -45,14 +134,51 @@ function schedulePersist(): void {
   }, 500)
 }
 
+// Bentuk di file: token/password TIDAK plaintext.
+function serializeState(): Record<string, unknown[]> {
+  const out: Record<string, unknown[]> = {}
+  for (const [jid, list] of Object.entries(state)) {
+    out[jid] = list.map((a) => {
+      const { token, password, ...rest } = a
+      return {
+        ...rest,
+        tokenEnc: token ? encryptSecret(token) : undefined,
+        passwordEnc: password ? encryptSecret(password) : undefined,
+      }
+    })
+  }
+  return out
+}
+
 function isValidAccount(a: unknown): a is StoredAccount {
   if (typeof a !== 'object' || a === null) return false
   const r = a as Record<string, unknown>
   return (
     typeof r['email'] === 'string' &&
-    typeof r['token'] === 'string' &&
+    (typeof r['token'] === 'string' || typeof r['tokenEnc'] === 'string') &&
     typeof r['provider'] === 'string'
   )
+}
+
+// Dekripsi bentuk file -> bentuk memori. Token plaintext lama diterima
+// (migrasi), lalu ditandai dirty agar persist berikutnya mengenkripsinya.
+function hydrateAccount(raw: StoredAccount): StoredAccount {
+  const r = raw as unknown as Record<string, unknown>
+  const a: StoredAccount = { ...raw }
+  const aRec = a as unknown as Record<string, unknown>
+  if (typeof r['tokenEnc'] === 'string') {
+    a.token = decryptSecret(r['tokenEnc']) ?? ''
+    delete aRec['tokenEnc']
+  } else if (typeof a.token === 'string' && a.token) {
+    dirty = true // plaintext lama -> enkripsi ulang
+  }
+  if (typeof r['passwordEnc'] === 'string') {
+    const pw = decryptSecret(r['passwordEnc'])
+    if (pw) a.password = pw
+    delete aRec['passwordEnc']
+  }
+  if (typeof a.token !== 'string') a.token = ''
+  return a
 }
 
 // Hapus temp yang expired. Verified (active:true) permanen.
@@ -88,7 +214,7 @@ export function restoreAutoSessions(): void {
       const v = data[jid]
       if (Array.isArray(v)) {
         const valid = v.filter(isValidAccount).map((a) => ({
-          ...a,
+          ...hydrateAccount(a),
           active: a.active === true,
         }))
         if (valid.length) state[jid] = valid
@@ -97,7 +223,7 @@ export function restoreAutoSessions(): void {
         const now = Date.now()
         state[jid] = [
           {
-            ...v,
+            ...hydrateAccount(v),
             active: false,
             createdAt: typeof v.createdAt === 'number' ? v.createdAt : now,
             expiresAt:
@@ -115,7 +241,13 @@ export function restoreAutoSessions(): void {
 // Simpan/update temp session untuk !am last. Upsert per email.
 export function saveAutoSession(
   jid: string,
-  s: { email: string; token: string; provider: string; extra?: string },
+  s: {
+    email: string
+    token: string
+    provider: string
+    extra?: string
+    password?: string
+  },
 ): void {
   const now = Date.now()
   const list = state[jid] ?? []
@@ -125,7 +257,7 @@ export function saveAutoSession(
   const entry: StoredAccount = {
     ...s,
     createdAt: now,
-    expiresAt: now + TEMP_TTL_MS,
+    expiresAt: now + tempTtlMsFor(s.provider),
     active: false,
   }
   if (idx >= 0) list[idx] = entry
@@ -258,7 +390,7 @@ export function removeAccount(jid: string, email: string): boolean {
 // ── GC session mati ──────────────────────────────────────────────────────────
 // Iterasi semua akun, cek hidup/mati via provider. Tandai dead, jangan hapus.
 
-import { fetchJson } from './tempmail.js'
+import { fetchJson, mailtmLogin } from './tempmail.js'
 
 export interface GcResult {
   total: number
@@ -271,6 +403,17 @@ export interface GcResult {
 async function checkAlive(a: StoredAccount): Promise<'alive' | 'dead' | 'skip'> {
   try {
     if (a.provider === 'mail.tm') {
+      // JWT kedaluwarsa bukan berarti akun mati — login ulang dulu.
+      if (a.password) {
+        try {
+          a.token = await mailtmLogin(a.email, a.password)
+          dirty = true
+          return 'alive'
+        } catch (err) {
+          const status = (err as { status?: number }).status
+          return status === 401 || status === 404 ? 'dead' : 'skip'
+        }
+      }
       if (!a.token) return 'skip'
       const r = await fetchJson('https://api.mail.tm/messages', {
         headers: { Authorization: `Bearer ${a.token}` },
