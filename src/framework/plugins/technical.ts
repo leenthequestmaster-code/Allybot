@@ -179,9 +179,13 @@ export const technicalPlugin: Plugin = {
         const sendImage = commandContext.whatsapp.sendImage
         if (ownerJid && getProfilePictureUrl && sendImage) {
           try {
-            const imageUrl = await getProfilePictureUrl(ownerJid, 'image', 5_000)
+            // Both are class methods on the WhatsApp adapter that read
+            // `this` (socket/cache); calling the detached references bare
+            // loses `this`, throws, and silently fell back to text. Bind
+            // the instance explicitly, same as listParticipatingGroups.
+            const imageUrl = await getProfilePictureUrl.call(commandContext.whatsapp, ownerJid, 'image', 5_000)
             if (imageUrl) {
-              await sendImage(commandContext.message.remoteJid, imageUrl, ownerProfileText('terlampir'))
+              await sendImage.call(commandContext.whatsapp, commandContext.message.remoteJid, imageUrl, ownerProfileText('terlampir'))
               return
             }
           } catch (error) {
