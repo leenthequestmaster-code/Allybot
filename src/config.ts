@@ -93,6 +93,17 @@ const envSchema = z.object({
   OFFICIAL_OOC_GROUP_JID: z.string().optional(),
   OFFICIAL_OOC_INVITE_LINK: z.string().optional(),
   OFFICIAL_GROUP_JIDS: z.string().optional(),
+  // Limit pemakaian free vs Donatur (12 Des 2026): shadow = catat +
+  // ceiling lama yang menolak (default, tanpa perubahan perilaku);
+  // enforce = matriks limit baru; off = kill-switch fitur baru.
+  QUOTA_MODE: z.enum(['enforce', 'shadow', 'off']).default('shadow'),
+  // Jatah token chat AI pribadi donatur per hari WIB (tidak terikat
+  // pool global free AI_DAILY_USAGE_LIMIT_TOKENS).
+  QUOTA_DONATOR_TOKEN_LIMIT_TOKENS: boundedInt(100_000, 100_000_000).default(10_000_000),
+  // Slot gambar QRIS untuk !donasi: path file gambar opsional.
+  // Kosong = pakai data/donate-qris.png bila file itu ada; bila
+  // keduanya tidak ada, !donasi menyebut QRIS menyusul/tanya owner.
+  DONATE_QRIS_IMAGE_PATH: z.string().min(1).optional(),
 })
 
 export type AppConfig = z.infer<typeof envSchema>

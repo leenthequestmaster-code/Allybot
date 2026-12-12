@@ -40,6 +40,7 @@ import {
   type ClassifiedMedia,
 } from '../../services/multimodal-media-service.js'
 import { generateImageWithAi } from '../../services/image-generation-service.js'
+import { formatQuotaLimitMessage, type QuotaService } from '../../services/quota-service.js'
 import { FLOW_STUDIO_PROMPT_MAX_CHARS } from '../../services/flow-studio-tool.js'
 import { matchesFlowStudioIntent } from '../../services/agent-tool-router.js'
 import { isSameJid } from '../../permissions.js'
@@ -1073,8 +1074,9 @@ export function createAiPlugin(options: AiPluginOptions = {}): Plugin {
         // dengan turn agent — ditolak + dicatat, bukan lolos diam-diam.
         // Di mode test (options.transport terisi), getAgentService()
         // mengembalikan undefined dan gate nonaktif.
-        checkDailyUsageLimit: () => getAgentService()?.assertDailyUsageAvailable(),
-        onUsage: (inputTokens, outputTokens) => getAgentService()?.recordExternalUsage(inputTokens, outputTokens),
+        checkDailyUsageLimit: (senderJid) => getAgentService()?.assertDailyUsageAvailable(undefined, senderJid),
+        onUsage: (inputTokens, outputTokens, senderJid) =>
+          getAgentService()?.recordExternalUsage(inputTokens, outputTokens, undefined, senderJid),
       })
 
       const getMemoryService = (): AiMemoryService | undefined => {
@@ -1105,9 +1107,21 @@ export function createAiPlugin(options: AiPluginOptions = {}): Plugin {
       // A-H2/G1: jalur vision (describeImageWithAi) tidak melewati
       // runMemberAgent — cek gate di sini sebelum mengunduh/mengirim ke
       // model. Bila limit tercapai, pemanggil membalas dengan pesan §9.2.
-      const isDailyCapReached = (): boolean => getAgentService()?.isDailyUsageLimitReached() ?? false
-      const recordVisionUsage = (inputTokens: number, outputTokens: number): void => {
-        getAgentService()?.recordExternalUsage(inputTokens, outputTokens)
+      const isDailyCapReached = (senderJid?: string): boolean =>
+        getAgentService()?.isDailyUsageLimitReached(undefined, senderJid) ?? false
+      const recordVisionUsageFor = (senderJid?: string) =>
+        (inputTokens: number, outputTokens: number): void => {
+          getAgentService()?.recordExternalUsage(inputTokens, outputTokens, undefined, senderJid)
+        }
+      const getQuotaService = (): QuotaService | undefined => {
+        if (typeof context.services?.has === 'function' && context.services.has('quota')) {
+          try {
+            return context.services.get<QuotaService>('quota')
+          } catch {
+            return undefined
+          }
+        }
+        return undefined
       }
 
       const getContextPolicyFor = (remoteJid: string): 'full' | 'ooc_limited' | 'moderator_only' | 'silent' => {
@@ -1182,6 +1196,7 @@ export function createAiPlugin(options: AiPluginOptions = {}): Plugin {
       // sebelum refactor ini). Speech director HANYA di sini: !tts tetap
       // literal dan tidak pernah lewat helper ini.
       const deliverAiVoiceReply = async (args: {
+        readonly senderJid?: string
         readonly remoteJid: string
         readonly isDM: boolean
         readonly formattedReply: string
@@ -1194,6 +1209,20 @@ export function createAiPlugin(options: AiPluginOptions = {}): Plugin {
         // Tanpa sendMedia, voice note tidak mungkin terkirim — pemanggil
         // jatuh kembali ke balasan teks.
         if (!args.whatsapp.sendMedia) return false
+        // Bucket tts_vn (satu hitungan !tts + VN): reservasi sebelum
+        // sintesis, commit sesudah terkirim, refund bila gagal.
+        // Enforce + jatah habis -> false (pemanggil kirim teks) +
+        // pemberitahuan jujur lewat notifyFallback tidak dipakai di
+        // sini supaya tidak dobel; pesan limit dikirim langsung.
+        const quotaService = getQuotaService()
+        const senderJid = args.senderJid ?? args.remoteJid
+        const reservation = quotaService?.reserveQuota(senderJid, 'tts_vn')
+        if (reservation && !reservation.ok) {
+          try {
+            await args.whatsapp.sendText(args.remoteJid, formatQuotaLimitMessage('tts_vn', reservation))
+          } catch {}
+          return false
+        }
         try {
           if (args.sendPresence) await args.sendPresence('recording')
           const cleanSpeech = cleanTextForSpeech(args.formattedReply)
@@ -1204,7 +1233,8 @@ export function createAiPlugin(options: AiPluginOptions = {}): Plugin {
           const plainSpeech = truncateSpeechText(cleanSpeech)
           const directedSpeech = await directSpeechScript(plainSpeech, {
             isDM: args.isDM,
-            generate: handler,
+            generate: (prompt: string, callOptions?: { readonly systemPrompt?: string }) =>
+              handler(prompt, { ...callOptions, senderJid }),
             enabled: options.speechDirectorEnabled ?? isSpeechDirectorEnabled(),
             logger: args.logger,
           })
@@ -1217,6 +1247,7 @@ export function createAiPlugin(options: AiPluginOptions = {}): Plugin {
             durationSeconds: speech.durationSeconds,
             ptt: true,
           })
+          quotaService?.commitQuota(senderJid, 'tts_vn')
           if (speech.provider === 'google') {
             try {
               await args.notifyFallback()
@@ -1224,6 +1255,7 @@ export function createAiPlugin(options: AiPluginOptions = {}): Plugin {
           }
           return true
         } catch (err) {
+          quotaService?.refundQuota(senderJid, 'tts_vn')
           args.logger.warn({ err }, `failed generating voice reply for ${args.source}`)
           return false
         }
@@ -1298,7 +1330,7 @@ export function createAiPlugin(options: AiPluginOptions = {}): Plugin {
           }
           // A-H2/G1: vision tidak lewat runMemberAgent — tolak di sini
           // sebelum mengunduh/membakar token (balasan = pesan §9.2).
-          if (isDailyCapReached()) {
+          if (isDailyCapReached(senderJid)) {
             await commandContext.reply(DAILY_USAGE_LIMIT_MESSAGE)
             return
           }
@@ -1323,7 +1355,7 @@ export function createAiPlugin(options: AiPluginOptions = {}): Plugin {
               fileName: mediaSource.descriptor?.fileName,
               mediaClass,
               userKey: senderJid,
-              onUsage: recordVisionUsage,
+              onUsage: recordVisionUsageFor(senderJid),
             })
             const formattedResult = formatToWhatsApp(sanitizeReply(result, commandContext.logger))
             // !vn: balasan vision juga dipaksa jadi voice note; bila
@@ -1331,6 +1363,7 @@ export function createAiPlugin(options: AiPluginOptions = {}): Plugin {
             let visionVoiceSent = false
             if (opts.forceVoiceNote === true && commandContext.whatsapp.sendMedia) {
               visionVoiceSent = await deliverAiVoiceReply({
+                senderJid,
                 remoteJid: commandContext.message.remoteJid,
                 isDM: !isGroupJid(commandContext.message.remoteJid),
                 formattedReply: formattedResult,
@@ -1461,6 +1494,7 @@ export function createAiPlugin(options: AiPluginOptions = {}): Plugin {
             rawReply = await handler(`${nowWibHeader}\n${finalPrompt}`, {
               history,
               systemPrompt: personaPrompt,
+              senderJid,
             })
           }
 
@@ -1537,6 +1571,7 @@ export function createAiPlugin(options: AiPluginOptions = {}): Plugin {
           let voiceReplySent = false
           if (wantsVoice && commandContext.whatsapp.sendMedia) {
             voiceReplySent = await deliverAiVoiceReply({
+              senderJid,
               remoteJid: commandContext.message.remoteJid,
               isDM: !isGroupJid(commandContext.message.remoteJid),
               formattedReply,
@@ -1774,7 +1809,7 @@ export function createAiPlugin(options: AiPluginOptions = {}): Plugin {
             checkSttPreconditions({
               durationSeconds: message.media?.durationSeconds,
               sizeBytes: message.media?.sizeBytes,
-              isDailyCapReached,
+              isDailyCapReached: () => isDailyCapReached(senderJid),
             })
           } catch (err) {
             if (err instanceof SttTooLongError) {
@@ -1907,7 +1942,7 @@ export function createAiPlugin(options: AiPluginOptions = {}): Plugin {
             const mediaClass = mediaSource.classified.mediaClass
             // A-H2/G1: lihat catatan di 1A — tolak sebelum mengunduh/
             // membakar token; pesan §9.2 via sendText.
-            if (isDailyCapReached()) {
+            if (isDailyCapReached(senderJid)) {
               await whatsapp.sendText(message.remoteJid, DAILY_USAGE_LIMIT_MESSAGE)
               return
             }
@@ -1927,7 +1962,7 @@ export function createAiPlugin(options: AiPluginOptions = {}): Plugin {
                 fileName: mediaSource.descriptor?.fileName,
                 mediaClass,
                 userKey: senderJid,
-                onUsage: recordVisionUsage,
+                onUsage: recordVisionUsageFor(senderJid),
               })
               const formattedResult = formatToWhatsApp(sanitizeReply(result, context.logger))
               await whatsapp.sendText(message.remoteJid, formattedResult)
@@ -2026,6 +2061,7 @@ export function createAiPlugin(options: AiPluginOptions = {}): Plugin {
             rawReply = await handler(`${nowWibHeader}\n${promptWithQuote.slice(0, MAX_AI_INPUT_LENGTH)}`, {
               history,
               systemPrompt: personaPrompt,
+              senderJid,
             })
           }
 
@@ -2098,6 +2134,7 @@ export function createAiPlugin(options: AiPluginOptions = {}): Plugin {
             // Speech director hanya untuk voice note balasan AI (lihat
             // deliverAiVoiceReply di atas). !tts tetap literal.
             voiceReplySent = await deliverAiVoiceReply({
+              senderJid,
               remoteJid: message.remoteJid,
               isDM: !isGroupJid(message.remoteJid),
               formattedReply,
@@ -2172,7 +2209,7 @@ export function createAiPlugin(options: AiPluginOptions = {}): Plugin {
             return
           }
           try {
-            const response = await handler(`Terjemahkan teks berikut ke bahasa ${input.target}. Pertahankan makna dan jangan menambahkan penjelasan:\n${input.text}`)
+            const response = await handler(`Terjemahkan teks berikut ke bahasa ${input.target}. Pertahankan makna dan jangan menambahkan penjelasan:\n${input.text}`, { senderJid: commandContext.message.senderJid ?? commandContext.message.remoteJid })
             await commandContext.reply(`🌐 *Terjemahan*\n${formatToWhatsApp(sanitizeReply(response, commandContext.logger))}`)
           } catch (error) {
             commandContext.logger.warn({ errorName: error instanceof Error ? error.name : 'UnknownError' }, 'translate command failed safely')
@@ -2197,7 +2234,7 @@ export function createAiPlugin(options: AiPluginOptions = {}): Plugin {
             return
           }
           try {
-            const response = await handler(`Ringkas teks berikut menjadi beberapa kalimat singkat dalam bahasa Indonesia. Jangan menambahkan fakta baru:\n${text}`)
+            const response = await handler(`Ringkas teks berikut menjadi beberapa kalimat singkat dalam bahasa Indonesia. Jangan menambahkan fakta baru:\n${text}`, { senderJid: commandContext.message.senderJid ?? commandContext.message.remoteJid })
             await commandContext.reply(`📝 *Ringkasan*\n${formatToWhatsApp(sanitizeReply(response, commandContext.logger))}`)
           } catch (error) {
             commandContext.logger.warn({ errorName: error instanceof Error ? error.name : 'UnknownError' }, 'summarize command failed safely')
@@ -2226,7 +2263,7 @@ export function createAiPlugin(options: AiPluginOptions = {}): Plugin {
             return
           }
           try {
-            const response = await handler(`Analisis teks berikut dan tentukan apakah ditulis oleh AI atau manusia. Berikan skor kepercayaan 0-100% dan alasan singkat:\n\n${text}`)
+            const response = await handler(`Analisis teks berikut dan tentukan apakah ditulis oleh AI atau manusia. Berikan skor kepercayaan 0-100% dan alasan singkat:\n\n${text}`, { senderJid: commandContext.message.senderJid ?? commandContext.message.remoteJid })
             await commandContext.reply(`🔍 *AI Detection*\n${formatToWhatsApp(sanitizeReply(response, commandContext.logger))}`)
           } catch (error) {
             commandContext.logger.warn({ errorName: error instanceof Error ? error.name : 'UnknownError' }, 'AI detection failed safely')
@@ -2253,6 +2290,14 @@ export function createAiPlugin(options: AiPluginOptions = {}): Plugin {
             await commandContext.reply('Teksnya kepanjangan buat pesan suara nih, maksimal 500 karakter ya~ 🎙️')
             return
           }
+          // Bucket tts_vn: satu hitungan dengan VN balasan AI.
+          const quotaService = getQuotaService()
+          const senderJid = commandContext.message.senderJid ?? commandContext.message.remoteJid
+          const reservation = quotaService?.reserveQuota(senderJid, 'tts_vn')
+          if (reservation && !reservation.ok) {
+            await commandContext.reply(formatQuotaLimitMessage('tts_vn', reservation, commandContext.prefix))
+            return
+          }
           try {
             const speech = await synthesizeNaturalSpeech(text, { logger: commandContext.logger })
             if (commandContext.whatsapp.sendMedia) {
@@ -2264,15 +2309,18 @@ export function createAiPlugin(options: AiPluginOptions = {}): Plugin {
                 durationSeconds: speech.durationSeconds,
                 ptt: true,
               })
+              quotaService?.commitQuota(senderJid, 'tts_vn')
               if (speech.provider === 'google') {
                 try {
                   await commandContext.reply(VOICE_FALLBACK_NOTICE)
                 } catch {}
               }
             } else {
+              quotaService?.refundQuota(senderJid, 'tts_vn')
               await commandContext.reply('Pesan suara belum bisa kekirim nih, coba lagi nanti ya~ 🎙️')
             }
           } catch (error) {
+            quotaService?.refundQuota(senderJid, 'tts_vn')
             commandContext.logger.warn({ errorName: error instanceof Error ? error.name : 'UnknownError' }, 'tts command failed')
             await commandContext.reply('Gagal bikin pesan suara nih, coba kalimat lain ya~ 😅')
           }
@@ -2321,8 +2369,17 @@ export function createAiPlugin(options: AiPluginOptions = {}): Plugin {
             // G1 (P1): !img ikut limit harian AI — tolak sebelum memanggil
             // provider gambar, sama seperti !img2text/!ocr. Pesan penolakan
             // = DAILY_USAGE_LIMIT_MESSAGE (tanpa detail internal).
-            if (isDailyCapReached()) {
+            if (isDailyCapReached(commandContext.message.senderJid ?? commandContext.message.remoteJid)) {
               await commandContext.reply(DAILY_USAGE_LIMIT_MESSAGE)
+              return
+            }
+
+            // Bucket ai_image: buat + edit satu hitungan yang sama.
+            const quotaService = getQuotaService()
+            const senderJid = commandContext.message.senderJid ?? commandContext.message.remoteJid
+            const reservation = quotaService?.reserveQuota(senderJid, 'ai_image')
+            if (reservation && !reservation.ok) {
+              await commandContext.reply(formatQuotaLimitMessage('ai_image', reservation, commandContext.prefix))
               return
             }
 
@@ -2379,9 +2436,13 @@ export function createAiPlugin(options: AiPluginOptions = {}): Plugin {
 
               if (commandContext.whatsapp.sendMedia || commandContext.whatsapp.sendMediaAlbum) {
                 await deliverGeneratedImages(commandContext, result, 'Status: Berhasil\nGambar selesai diproses.')
+                quotaService?.commitQuota(senderJid, 'ai_image')
                 await commandContext.react('✅')
+              } else {
+                quotaService?.refundQuota(senderJid, 'ai_image')
               }
             } catch (error) {
+              quotaService?.refundQuota(senderJid, 'ai_image')
               commandContext.logger.warn(
                 {
                   err: error,
@@ -2414,8 +2475,17 @@ export function createAiPlugin(options: AiPluginOptions = {}): Plugin {
 
           // G1 (P1): !img ikut limit harian AI — tolak sebelum memanggil
           // provider gambar (lihat catatan di cabang i2i di atas).
-          if (isDailyCapReached()) {
+          if (isDailyCapReached(commandContext.message.senderJid ?? commandContext.message.remoteJid)) {
             await commandContext.reply(DAILY_USAGE_LIMIT_MESSAGE)
+            return
+          }
+
+          // Bucket ai_image yang sama dengan cabang edit di atas.
+          const quotaService = getQuotaService()
+          const senderJid = commandContext.message.senderJid ?? commandContext.message.remoteJid
+          const reservation = quotaService?.reserveQuota(senderJid, 'ai_image')
+          if (reservation && !reservation.ok) {
+            await commandContext.reply(formatQuotaLimitMessage('ai_image', reservation, commandContext.prefix))
             return
           }
 
@@ -2449,9 +2519,13 @@ export function createAiPlugin(options: AiPluginOptions = {}): Plugin {
             commandContext.logger.info({ source: result.source }, '[img] generated')
             if (commandContext.whatsapp.sendMedia || commandContext.whatsapp.sendMediaAlbum) {
               await deliverGeneratedImages(commandContext, result, 'Status: Berhasil\nGambar selesai dibuat.')
+              quotaService?.commitQuota(senderJid, 'ai_image')
               await commandContext.react('✅')
+            } else {
+              quotaService?.refundQuota(senderJid, 'ai_image')
             }
           } catch (error) {
+            quotaService?.refundQuota(senderJid, 'ai_image')
             commandContext.logger.warn(
               {
                 err: error,
@@ -2490,7 +2564,7 @@ export function createAiPlugin(options: AiPluginOptions = {}): Plugin {
           }
 
           // A-H2/G1: lihat catatan di 1A (!ai vision).
-          if (isDailyCapReached()) {
+          if (isDailyCapReached(commandContext.message.senderJid ?? commandContext.message.remoteJid)) {
             await commandContext.reply(DAILY_USAGE_LIMIT_MESSAGE)
             return
           }
@@ -2506,7 +2580,7 @@ export function createAiPlugin(options: AiPluginOptions = {}): Plugin {
 
             const prompt = commandContext.args.join(' ').trim() || undefined
             const result = await describeImageWithAi(dataUrl, prompt, {
-              onUsage: recordVisionUsage,
+              onUsage: recordVisionUsageFor(commandContext.message.senderJid ?? commandContext.message.remoteJid),
               userKey: commandContext.message.senderJid ?? commandContext.message.remoteJid,
             })
             const sanitizedResult = sanitizeModelResult(result, commandContext.logger)
@@ -2544,7 +2618,7 @@ export function createAiPlugin(options: AiPluginOptions = {}): Plugin {
           }
 
           // A-H2/G1: lihat catatan di 1A (!ai vision).
-          if (isDailyCapReached()) {
+          if (isDailyCapReached(commandContext.message.senderJid ?? commandContext.message.remoteJid)) {
             await commandContext.reply(DAILY_USAGE_LIMIT_MESSAGE)
             return
           }
@@ -2563,7 +2637,7 @@ export function createAiPlugin(options: AiPluginOptions = {}): Plugin {
               'Ekstrak dan salin seluruh teks yang tertulis di dalam gambar ini secara presisi dan lengkap. Tuliskan ulang teksnya saja tanpa basa-basi atau analisis visual.',
               {
                 maxTokens: 1_200,
-                onUsage: recordVisionUsage,
+                onUsage: recordVisionUsageFor(commandContext.message.senderJid ?? commandContext.message.remoteJid),
                 userKey: commandContext.message.senderJid ?? commandContext.message.remoteJid,
               },
             )

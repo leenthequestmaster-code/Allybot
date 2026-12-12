@@ -10,7 +10,7 @@ import { checkQuota, consumeQuota, restoreLimits, startRolloverInterval } from '
 import { runOnce, stats as queueStats } from '../../services/music-queue.js'
 import { initMusic, searchAndDownload, MusicError } from '../../services/music-service.js'
 import { withTyping } from '../typing-helper.js'
-import type { QuotaService } from '../../services/quota-service.js'
+import { formatQuotaLimitMessage, type QuotaService } from '../../services/quota-service.js'
 
 // ─── Helpers ──────────────────────────────────────────────────────────────────
 
@@ -128,11 +128,24 @@ export const spotifyPlugin: Plugin = {
           return
         }
 
-        // Quota
-        const quotaInfo = checkQuota(senderJid, tier, config)
-        if (!quotaInfo.ok) {
-          await ctx.reply(`Jatah download kamu hari ini udah habis (${quotaInfo.used}/${quotaInfo.quota} lagu). Donasi seikhlasnya via !donasi untuk menaikkan limit menjadi tanpa batas seumur hidup!`)
+        // Quota music lebur ke bucket daily_quotas (free 5 di enforce,
+        // ceiling lama 10 di shadow; donatur tanpa batas). Tier
+        // premium/owner dari config music lama tetap tanpa batas dan
+        // tidak masuk bucket. Tanpa QuotaService: limiter JSON lama.
+        const musicPremium = baseTier !== 'free'
+        const bucketReservation = quotaService && !musicPremium
+          ? quotaService.reserveQuota(senderJid, 'music')
+          : undefined
+        if (bucketReservation && !bucketReservation.ok) {
+          await ctx.reply(formatQuotaLimitMessage('music', bucketReservation, ctx.prefix))
           return
+        }
+        if (!bucketReservation) {
+          const quotaInfo = checkQuota(senderJid, tier, config)
+          if (!quotaInfo.ok) {
+            await ctx.reply(`⚠️ Jatah putar lagu kamu hari ini sudah habis (${quotaInfo.used}/${quotaInfo.quota} lagu).\n↳ Reset besok pukul 00:00 WIB. Donatur dapat jatah tanpa batas — cek ${ctx.prefix}donasi ya~`)
+            return
+          }
         }
 
         await ctx.react('⏳')
@@ -183,7 +196,10 @@ export const spotifyPlugin: Plugin = {
 
           // Caption metadata
           const elapsed = Date.now() - t0
-          const quotaAfter = checkQuota(senderJid, tier, config)
+          const bucketAfter = bucketReservation ? quotaService!.checkQuota(senderJid, 'music') : undefined
+          const quotaAfter = bucketAfter
+            ? { used: bucketAfter.used + bucketAfter.reserved - 1, quota: bucketAfter.limit === Infinity ? 999999 : bucketAfter.limit }
+            : checkQuota(senderJid, tier, config)
           const quotaDisplay = quotaAfter.quota === 999999 ? '∞' : String(quotaAfter.quota)
           const yearStr = result.year ? ` (${result.year})` : ''
           const genreStr = result.genre ? ` • ${result.genre}` : ''
@@ -199,7 +215,8 @@ export const spotifyPlugin: Plugin = {
             await ctx.reply(result.lyrics)
           }
 
-          consumeQuota(senderJid, config)
+          if (bucketReservation) quotaService!.commitQuota(senderJid, 'music')
+          else consumeQuota(senderJid, config)
           markCall(remoteJid)
           await ctx.react('✅')
 
@@ -226,6 +243,7 @@ export const spotifyPlugin: Plugin = {
             }
           }
 
+          if (bucketReservation) quotaService!.refundQuota(senderJid, 'music')
           logger.error({ err: e, query }, 'music pipeline error')
           await ctx.react('❌')
           await ctx.reply(errMsg)

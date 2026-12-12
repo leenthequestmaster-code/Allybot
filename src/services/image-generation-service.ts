@@ -87,6 +87,12 @@ function resolveDailyCap(raw: string | undefined, fallback: number): number {
 }
 
 export function resolveGeminiImageDailyCap(env: NodeJS.ProcessEnv = process.env): number {
+  // QUOTA_MODE=enforce: jatah per-user ditentukan bucket ai_image
+  // (free 5 / donatur 20, penolakan jujur di handler !img) — cap
+  // per-user jalur ini dilewati supaya tidak dobel-hitung / donatur
+  // tidak diam-diam jatuh ke Flow di gambar ke-11. Cap GLOBAL kredit
+  // akun tetap berlaku di semua mode. Shadow/off: cap lama utuh.
+  if ((env.QUOTA_MODE ?? '').trim().toLowerCase() === 'enforce') return 0
   return resolveDailyCap(env.GEMINI_IMAGE_DAILY_CAP_PER_USER, GEMINI_IMAGE_DEFAULT_DAILY_CAP_PER_USER)
 }
 

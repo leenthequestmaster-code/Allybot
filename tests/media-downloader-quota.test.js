@@ -141,7 +141,7 @@ test('R-J1-01: !yt2 consumes downloader quota and rejects once exhausted', async
     await sleep(COOLDOWN_WAIT_MS)
     const ytCallsBefore = h.ytCalls.length
     await h.commands.dispatch(message(`!yt2 ${YT_URL}`, FREE_USER))
-    assert.match(h.sent.at(-1)?.text ?? '', /Limit harian download kamu sudah habis \(0\/2\)/)
+    assert.match(h.sent.at(-1)?.text ?? '', /Jatah download kamu hari ini sudah habis \(2x\/hari\)/)
     assert.equal(h.ytCalls.length, ytCallsBefore, 'exhausted user must not trigger a download')
     assert.equal(h.quota.checkQuota(FREE_USER, 'downloader').used, 2)
   } finally {
@@ -195,7 +195,7 @@ test('R-J1-01: !tik2mp3 consumes downloader quota and rejects once exhausted (no
     await sleep(COOLDOWN_WAIT_MS)
     const resolveBefore = h.tikResolveCalls.length
     await h.commands.dispatch(message(`!tik2mp3 ${TIK_URL}`, FREE_USER))
-    assert.match(h.sent.at(-1)?.text ?? '', /Limit harian download kamu sudah habis \(0\/2\)/)
+    assert.match(h.sent.at(-1)?.text ?? '', /Jatah download kamu hari ini sudah habis \(2x\/hari\)/)
     assert.equal(h.tikResolveCalls.length, resolveBefore, 'exhausted user must not trigger a resolve')
     assert.equal(h.quota.checkQuota(FREE_USER, 'downloader').used, 2)
   } finally {

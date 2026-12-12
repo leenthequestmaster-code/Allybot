@@ -1,8 +1,45 @@
+import { existsSync, readFileSync, statSync } from 'node:fs'
+import { extname, resolve } from 'node:path'
 import type { CommandContext, CommandDefinition, Plugin } from '../contracts.js'
 import { commandDescription } from '../command-copy.js'
 import { registerUtilityFunCommands } from './utility-fun.js'
 import { TypoGuard } from '../typo-guard.js'
 import type { QuotaService } from '../../services/quota-service.js'
+
+/**
+ * Slot gambar QRIS !donasi (Vallen belum punya QRIS, 12 Des 2026):
+ * path dari env DONATE_QRIS_IMAGE_PATH, atau default
+ * data/donate-qris.png relatif direktori kerja bot. Tidak ada data
+ * pembayaran yang di-hardcode di kode — gambar dipasang operator
+ * sebagai file, lalu restart. File tidak ada = QRIS menyusul.
+ */
+export const DEFAULT_DONATE_QRIS_IMAGE_PATH = 'data/donate-qris.png'
+
+export function resolveDonateQrisImagePath(
+  env: NodeJS.ProcessEnv = process.env,
+  cwd: string = process.cwd(),
+): string {
+  const configured = env.DONATE_QRIS_IMAGE_PATH?.trim()
+  return resolve(cwd, configured || DEFAULT_DONATE_QRIS_IMAGE_PATH)
+}
+
+function readDonateQrisImage(env: NodeJS.ProcessEnv = process.env): { data: Uint8Array; mimeType: string } | undefined {
+  try {
+    const path = resolveDonateQrisImagePath(env)
+    if (!existsSync(path)) return undefined
+    const size = statSync(path).size
+    if (size <= 0 || size > 5 * 1024 * 1024) return undefined
+    const ext = extname(path).toLowerCase()
+    const mimeType = ext === '.jpg' || ext === '.jpeg'
+      ? 'image/jpeg'
+      : ext === '.webp'
+        ? 'image/webp'
+        : 'image/png'
+    return { data: new Uint8Array(readFileSync(path)), mimeType }
+  } catch {
+    return undefined
+  }
+}
 
 const MAX_QUERY_LENGTH = 80
 const MAX_REPLY_LENGTH = 3_500
@@ -413,25 +450,49 @@ export const utilityPlugin: Plugin = {
             ? '🌟 *Status:* Donator Seumur Hidup (Aktif)'
             : '⚪ *Status:* Member Regular'
 
+        const qrisImage = readDonateQrisImage()
+        const caraDonasi = qrisImage
+          ? [
+              '💳 *Cara Donasi:*',
+              '1. Scan QRIS pada gambar yang kukirim sesudah pesan ini, nominal seikhlasnya.',
+              '2. Kirim bukti transfer via `!report` atau DM Owner supaya status Donator diaktifkan.',
+            ]
+          : [
+              '💳 *Cara Donasi:*',
+              'Donasi via QRIS menyusul — gambar QRIS-nya belum terpasang.',
+              'Sementara ini tanya Owner dulu ya untuk tujuan transfernya, lalu kirim bukti via `!report` atau DM Owner.',
+            ]
+
         await commandContext.reply([
           '*Donasi Allyssea*',
           statusText,
           '',
-          'Dukung server VPS Allybot agar tetap aktif 24/7 bebas gangguan.',
-          '• *Donasi*    : Seikhlasnya',
-          '• *Masa Aktif*: Seumur Hidup (Lifetime)',
+          'Dukung server Allybot agar tetap aktif 24/7 bebas gangguan.',
+          '• *Donasi* : Seikhlasnya',
+          '• *Masa Aktif* : Seumur Hidup (Lifetime)',
           '',
           '🎁 *Keuntungan Donator:*',
+          '• Pin, Pixiv, putar lagu, !hd, download, dan pesan suara tanpa batas harian',
+          '• Gambar AI 20x/hari dan video AI 5x/hari (Regular: 5x dan 1x)',
+          '• Jatah chat AI pribadi jauh lebih besar, tidak ikut pool bersama',
           '• Akses fitur aktivator Alight Motion (`!am`)',
-          '• Limit harian download & play tanpa batas (Regular: 10x/hari)',
-          '• Prioritas proses antrean downloader',
           '',
-          '💳 *Cara Donasi:*',
-          '1. Transfer seikhlasnya via E-Wallet (Dana/GoPay/OVO/BCA).',
-          '2. Kontak Owner untuk tujuan transfer: wa.me/6283197859955',
-          '3. Kirim bukti transfer via `!report` atau DM Owner.',
+          ...caraDonasi,
           '*© Allyssea Roleplay Community*',
         ].join('\n'))
+
+        if (qrisImage && commandContext.whatsapp.sendMedia) {
+          try {
+            await commandContext.whatsapp.sendMedia(commandContext.message.remoteJid, {
+              kind: 'image',
+              data: qrisImage.data,
+              mimeType: qrisImage.mimeType,
+              caption: 'QRIS Donasi Allyssea — nominal seikhlasnya. Terima kasih sudah mendukung! 🌳',
+            })
+          } catch (error) {
+            commandContext.logger.warn({ error }, 'donasi QRIS image send failed')
+          }
+        }
       },
     })
 
@@ -469,7 +530,10 @@ export const utilityPlugin: Plugin = {
           await commandContext.reply('Nomor atau target pengguna tidak valid.')
           return
         }
-        const targetJid = `${cleanPhone}@s.whatsapp.net`
+        // Mention LID dipertahankan apa adanya: QuotaService
+        // mengkanonikkan LID<->PN via identity_map. Mengubah digit
+        // LID jadi @s.whatsapp.net menciptakan nomor palsu.
+        const targetJid = rawTarget.includes('@') ? rawTarget : `${cleanPhone}@s.whatsapp.net`
         const note = commandContext.args.slice(2).join(' ') || undefined
 
         quotaService.setDonator(targetJid, enabled, note)

@@ -72,15 +72,15 @@ export function createVideoPlugin(whatsapp?: WhatsAppPort, options: VideoPluginO
       // G1 (P1): gate limit harian AI dari service agent — pola yang sama
       // dengan rekap.ts. Bila service agent tidak terdaftar / belum siap,
       // gate tidak aktif (fail-open) dan hanya kuota video yang berlaku.
-      const getDailyUsageGate = (): { isDailyCapReached: () => boolean } | undefined => {
+      const getDailyUsageGate = (): { isDailyCapReached: (senderJid?: string) => boolean } | undefined => {
         if (typeof context.services?.has === 'function' && context.services.has('allyssea-agent')) {
           try {
             const agent = context.services.get('allyssea-agent') as {
               isReady?: boolean
-              isDailyUsageLimitReached?: () => boolean
+              isDailyUsageLimitReached?: (dateWib?: string, senderJid?: string) => boolean
             }
             if (agent.isReady && typeof agent.isDailyUsageLimitReached === 'function') {
-              return { isDailyCapReached: () => agent.isDailyUsageLimitReached?.() ?? false }
+              return { isDailyCapReached: (senderJid?: string) => agent.isDailyUsageLimitReached?.(undefined, senderJid) ?? false }
             }
           } catch {
             return undefined
@@ -122,7 +122,7 @@ export function createVideoPlugin(whatsapp?: WhatsAppPort, options: VideoPluginO
 
             // G1 (P1): !vid ikut limit harian AI — tolak sebelum kuota /
             // unduh / antrean (pesan = DAILY_USAGE_LIMIT_MESSAGE).
-            if (getDailyUsageGate()?.isDailyCapReached()) {
+            if (getDailyUsageGate()?.isDailyCapReached(senderJid)) {
               await cmdContext.reply(DAILY_USAGE_LIMIT_MESSAGE)
               return
             }
@@ -183,7 +183,7 @@ export function createVideoPlugin(whatsapp?: WhatsAppPort, options: VideoPluginO
                 await cmdContext.reply(error.message)
                 return
               }
-              if (error instanceof Error && error.message.startsWith('Status:')) {
+              if (error instanceof Error && (error.message.startsWith('Status:') || error.message.startsWith('⚠️'))) {
                 await cmdContext.reply(error.message)
                 return
               }
@@ -216,12 +216,12 @@ export function createVideoPlugin(whatsapp?: WhatsAppPort, options: VideoPluginO
 
           // G1 (P1): !vid ikut limit harian AI — tolak sebelum kuota /
           // antrean (pesan = DAILY_USAGE_LIMIT_MESSAGE).
-          if (getDailyUsageGate()?.isDailyCapReached()) {
+          const senderJid = cmdContext.message.senderJid ?? cmdContext.message.remoteJid
+          if (getDailyUsageGate()?.isDailyCapReached(senderJid)) {
             await cmdContext.reply(DAILY_USAGE_LIMIT_MESSAGE)
             return
           }
 
-          const senderJid = cmdContext.message.senderJid ?? cmdContext.message.remoteJid
           const quota = videoService.checkQuota(senderJid)
           if (!quota.allowed) {
             await cmdContext.reply(quota.reason ?? 'Status: Gagal\nBatas kuota pembuatan video tercapai.')
@@ -269,7 +269,7 @@ export function createVideoPlugin(whatsapp?: WhatsAppPort, options: VideoPluginO
               await cmdContext.reply(error.message)
               return
             }
-            if (error instanceof Error && error.message.startsWith('Status:')) {
+            if (error instanceof Error && (error.message.startsWith('Status:') || error.message.startsWith('⚠️'))) {
               await cmdContext.reply(error.message)
               return
             }

@@ -30,7 +30,7 @@ function musicConfig() {
   }
 }
 
-test('quota-service defaults: free 10/day, donator and owner unlimited (downloader + music)', () => {
+test('quota-service defaults: matriks baru downloader 10 / music 5, donatur+owner unlimited; shadow ceiling lama music 10', () => {
   const root = mkdtempSync(join(tmpdir(), 'allybot-quota-limits-test-'))
   const dbPath = join(root, 'quota-limits.sqlite')
   const ownerJid = '6281000000001@s.whatsapp.net'
@@ -41,11 +41,17 @@ test('quota-service defaults: free 10/day, donator and owner unlimited (download
     quota.initialize()
     quota.setDonator(donatorJid, true, 'Test Donator')
 
+    assert.equal(quota.getLimit('free', 'downloader'), 10)
+    assert.equal(quota.getLimit('free', 'music'), 5)
     for (const key of ['downloader', 'music']) {
-      assert.equal(quota.getLimit('free', key), 10)
       assert.equal(quota.getLimit('donator', key), Infinity)
       assert.equal(quota.getLimit('owner', key), Infinity)
     }
+    // Mode default shadow: yang menolak ceiling lama (music 10),
+    // matriks baru 5 hanya dicatat + would-reject.
+    assert.equal(quota.mode, 'shadow')
+    assert.equal(quota.getEffectiveLimit('free', 'music'), 10)
+    assert.equal(quota.getEffectiveLimit('free', 'downloader'), 10)
 
     // Free: 10 reservations succeed, the 11th is rejected with limit 10.
     for (let i = 0; i < 10; i++) {
