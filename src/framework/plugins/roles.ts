@@ -1,5 +1,7 @@
 import { isGroupJid } from '../validation.js';
 import { bareJid, isSameJid } from '../../permissions.js';
+import { evaluateMessageLinks } from '../../utils/link-matcher.js';
+import { isToxicText } from '../../utils/toxic-matcher.js';
 import type { Plugin as FrameworkPlugin } from '../contracts.js';
 
 type MaybePromise<T> = T | Promise<T>;
@@ -20,6 +22,29 @@ export interface CapabilityEntry {
   expiresAt?: string | number | Date | null;
 }
 
+export interface CustomRoleEntry {
+  key: string;
+  displayName?: string;
+  emoji?: string | null;
+  color?: string | null;
+  realm?: string;
+}
+
+export interface RoleDefinitionEntry {
+  roleKey: string;
+  displayName?: string;
+  description?: string | null;
+  color?: string | null;
+  emoji?: string | null;
+  realm: string;
+  oocRank: number | null;
+  grantable: boolean;
+  isMentionable: boolean;
+  mentionMinOocRank: number;
+  mentionCooldownSec: number;
+  isCustom?: boolean;
+}
+
 export interface ResolvedSubject {
   canonicalId: string;
   verified: boolean;
@@ -27,6 +52,7 @@ export interface ResolvedSubject {
   oocRank: number;
   oocRoles: OocRoleEntry[];
   icRoles: IcRoleEntry[];
+  customRoles?: CustomRoleEntry[];
   capabilities: CapabilityEntry[];
   realm?: string | null;
   groupKind?: string | null;
@@ -43,6 +69,7 @@ export interface RoleMutationResult {
   ok: boolean;
   code: string;
   message: string;
+  roleKey?: string;
 }
 
 export interface RoleAuditRow {
@@ -101,6 +128,14 @@ export interface RoleServiceApi {
   ): MaybePromise<RoleMutationResult>;
   listRoleMembers(roleKey: string): MaybePromise<string[]>;
   auditLog(limit: number, target?: string): MaybePromise<RoleAuditRow[]>;
+  createCustomRole?(actor: string, input: Record<string, unknown>, options?: RoleMutationOptions): MaybePromise<RoleMutationResult>;
+  deleteCustomRole?(actor: string, roleKey: string, options?: RoleMutationOptions): MaybePromise<RoleMutationResult>;
+  getRoleDefinition?(roleKey: string): MaybePromise<RoleDefinitionEntry | undefined>;
+  findRoleByNameOrSlug?(input: string): MaybePromise<RoleDefinitionEntry | undefined>;
+  listRoleDefinitions?(): MaybePromise<RoleDefinitionEntry[]>;
+  isMentionOptedOut?(jid: string): MaybePromise<boolean>;
+  setMentionOptOut?(jid: string, optedOut: boolean): MaybePromise<boolean>;
+  recordRoleAdminAudit?(actor: string, action: string, roleKey: string, options?: RoleMutationOptions, target?: string): MaybePromise<void>;
   getDonorStatus(jid: string): MaybePromise<DonorStatusResult>;
   resolveIdentity?: (jid: string) => MaybePromise<IdentityResolutionResult>;
 }
@@ -659,6 +694,11 @@ function buildHelpText(prefix: string): string {
     `• ${cmd} grant <@target|nomor> <peran> [alasan] — Berikan peran kepada pengguna (atau balas pesan target)`,
     `• ${cmd} revoke <@target|nomor> <peran> [alasan] — Cabut peran dari pengguna (atau balas pesan target)`,
     `• ${cmd} audit [jumlah] [@target] — Lihat riwayat perubahan peran (rank >= 80)`,
+    `• ${cmd} list — Semua peran terdaftar (bawaan + kustom)`,
+    `• ${prefix}createrole <nama> [emoji=..] [warna=..] [mentionable=on|off] [realm=ooc|ic] [rank=0-59] — Buat peran kustom (Moderator+)`,
+    `• ${prefix}deleterole <nama> — Hapus peran kustom (Moderator+)`,
+    `• ${prefix}tag <peran> [pesan] — Mention anggota berperan itu di grup ini`,
+    `• ${prefix}tagoptout <on|off|status> — Tolak/terima di-tag peran`,
     '',
     '• Alias perintah : roles, peran',
   ]);
@@ -828,6 +868,16 @@ async function handleInfoCommand(
     }
   }
 
+  lines.push('', '*Peran Kustom*');
+  const customRoles = targetSubject.customRoles ?? [];
+  if (customRoles.length === 0) {
+    lines.push('• Belum memiliki peran kustom');
+  } else {
+    for (const role of customRoles) {
+      lines.push(`• ${role.emoji ? `${role.emoji} ` : ''}${role.displayName ?? role.key} (${role.key}, ${role.realm ?? 'ooc'})`);
+    }
+  }
+
   lines.push('', '*Donatur & Kapabilitas*');
   lines.push(`• Status Donatur : ${donorInfo.statusLabel}`);
   if (capabilities.length === 0) {
@@ -851,15 +901,20 @@ async function handleListCommand(
   metadata: GroupMetadata | undefined,
   groupKind: string | undefined,
 ): Promise<void> {
-  const rawRoleKey = ctx.args[1]?.trim().toLowerCase();
+  const rawRoleKey = ctx.args.slice(1).join(' ').trim().toLowerCase();
   if (!rawRoleKey) {
-    await ctx.reply(
-      formatFooterMessage('Format Daftar Peran', [
-        `• Penggunaan : ${ctx.prefix}role list <peran>`,
-        '• Peran tersedia : moderator, citizens, administrator',
-      ]),
-      { mentions: [] },
-    );
+    const definitions = roleService.listRoleDefinitions ? await roleService.listRoleDefinitions() : [];
+    const lines: string[] = [`• Total : ${definitions.length} peran terdaftar`, '', '*Daftar Peran*'];
+    for (const def of definitions) {
+      const label = def.displayName ?? def.roleKey;
+      const kind = def.isCustom ? 'kustom' : 'bawaan';
+      const rank = def.oocRank === null || def.oocRank === undefined ? '-' : String(def.oocRank);
+      lines.push(
+        `• ${def.emoji ? `${def.emoji} ` : ''}*${label}* (${def.roleKey}) — ${kind}, realm ${def.realm}, rank ${rank}, mentionable ${def.isMentionable ? 'ya' : 'tidak'}`,
+      );
+    }
+    lines.push('', `• Lihat anggota: ${ctx.prefix}role list <peran>`);
+    await ctx.reply(formatFooterMessage('Daftar Peran Terdaftar', lines), { mentions: [] });
     return;
   }
 
@@ -949,10 +1004,16 @@ async function handleListCommand(
     return;
   }
 
-  if (!actorSubject.isOwner && actorSubject.oocRank < LIST_ROLE_MIN_RANK) {
+  const definition = roleService.findRoleByNameOrSlug
+    ? await roleService.findRoleByNameOrSlug(rawRoleKey)
+    : undefined;
+  const resolvedKey = definition?.roleKey ?? rawRoleKey;
+  const isCustom = Boolean(definition?.isCustom);
+  const minRank = isCustom ? 60 : LIST_ROLE_MIN_RANK;
+  if (!actorSubject.isOwner && actorSubject.oocRank < minRank) {
     await ctx.reply(
       formatFooterMessage('Akses Ditolak', [
-        `• Alasan : Melihat daftar anggota peran ${rawRoleKey} membutuhkan rank OOC minimal ${LIST_ROLE_MIN_RANK}.`,
+        `• Alasan : Melihat daftar anggota peran ${resolvedKey} membutuhkan rank OOC minimal ${minRank}.`,
         `• Rank Anda : ${actorSubject.oocRank}`,
       ]),
       { mentions: [] },
@@ -960,20 +1021,20 @@ async function handleListCommand(
     return;
   }
 
-  if (rawRoleKey !== 'moderator' && rawRoleKey !== 'citizens') {
+  if (resolvedKey !== 'moderator' && resolvedKey !== 'citizens' && !isCustom) {
     await ctx.reply(
       formatFooterMessage('Peran Tidak Dikenal', [
         `• Peran diminta : ${rawRoleKey}`,
-        '• Pilihan tersedia : moderator, citizens, administrator',
+        `• Lihat semua peran: ${ctx.prefix}role list`,
       ]),
       { mentions: [] },
     );
     return;
   }
 
-  const members = await roleService.listRoleMembers(rawRoleKey);
+  const members = await roleService.listRoleMembers(resolvedKey);
   const lines: string[] = [
-    `• Peran : ${rawRoleKey}`,
+    `• Peran : ${definition?.displayName ?? resolvedKey} (${resolvedKey})`,
     `• Total : ${members.length} pengguna`,
     '',
     '*Daftar Anggota*',
@@ -988,7 +1049,7 @@ async function handleListCommand(
     }
   }
 
-  await ctx.reply(formatFooterMessage(`Daftar Anggota Peran: ${rawRoleKey}`, lines), {
+  await ctx.reply(formatFooterMessage(`Daftar Anggota Peran: ${resolvedKey}`, lines), {
     mentions: collector.mentions,
   });
 }
@@ -1134,6 +1195,356 @@ async function handleAuditCommand(
   });
 }
 
+
+// ── Role kustom + tag ──────────────────────────────────────────────────────
+
+const tagCooldownUntil = new Map<string, number>();
+const tagUserCooldownUntil = new Map<string, number>();
+
+async function resolveActorContext(
+  ctx: CommandContext,
+  roleService: RoleServiceApi,
+): Promise<{
+  metadata: GroupMetadata | undefined;
+  groupKind: string | undefined;
+  actorAliases: AliasSet;
+  actorSubject: ResolvedSubject;
+  isWaAdmin: boolean;
+}> {
+  const { senderJid, remoteJid } = ctx.message;
+  const [metadata, groupKind, actorIdentity] = await Promise.all([
+    fetchGroupMetadataSafe(ctx, remoteJid),
+    fetchGroupKindSafe(ctx.services, remoteJid, ctx.logger),
+    resolveIdentityStrings(roleService, senderJid),
+  ]);
+  const actorAliases = buildAliasSet(actorIdentity);
+  const isWaAdmin = checkIsWaGroupAdmin(metadata, actorAliases);
+  const actorSubject = await roleService.resolveSubject(senderJid, {
+    ...(isGroupJid(remoteJid) ? { groupJid: remoteJid } : {}),
+    ...(groupKind !== undefined ? { groupKind } : {}),
+    isWaGroupAdmin: isWaAdmin,
+  });
+  return { metadata, groupKind, actorAliases, actorSubject, isWaAdmin };
+}
+
+function parseCreateRoleArgs(args: string[]): { name: string; input: Record<string, unknown> } {
+  const nameParts: string[] = [];
+  const input: Record<string, unknown> = {};
+  for (const token of args) {
+    const match = /^([a-zA-Z]+)=(.+)$/.exec(token);
+    if (match && nameParts.length > 0) {
+      const key = match[1]!.toLowerCase();
+      const value = match[2]!;
+      if (key === 'emoji') input.emoji = value;
+      else if (key === 'warna' || key === 'color') input.color = value;
+      else if (key === 'mentionable') input.mentionable = ['on', 'ya', 'true', '1'].includes(value.toLowerCase());
+      else if (key === 'realm') input.realm = value.toLowerCase() === 'ic' ? 'ic' : 'ooc';
+      else if (key === 'rank') input.rank = Number(value);
+      else if (key === 'desc' || key === 'deskripsi') input.description = value;
+      continue;
+    }
+    nameParts.push(token);
+  }
+  return { name: nameParts.join(' ').trim(), input };
+}
+
+async function handleCreateRoleCommand(
+  ctx: CommandContext,
+  roleService: RoleServiceApi,
+  fallbackServices: ServiceRegistry,
+): Promise<void> {
+  const { name, input } = parseCreateRoleArgs(ctx.args);
+  if (!name) {
+    await ctx.reply(
+      formatFooterMessage('Format Buat Peran', [
+        `• Penggunaan : ${ctx.prefix}createrole <nama> [emoji=..] [warna=..] [mentionable=on|off] [realm=ooc|ic] [rank=0-59]`,
+        `• Contoh : ${ctx.prefix}createrole Penjaga Gerbang emoji=🛡️ mentionable=on rank=40`,
+        '• Hanya Moderator atau Owner. Rank kustom tidak pernah setara staff (<60).',
+      ]),
+      { mentions: [] },
+    );
+    return;
+  }
+  if (!roleService.createCustomRole) {
+    await ctx.reply(formatFooterMessage('Layanan Tidak Tersedia', ['• Layanan peran kustom belum aktif.']), { mentions: [] });
+    return;
+  }
+  const { metadata, groupKind, isWaAdmin } = await resolveActorContext(ctx, roleService);
+  void metadata;
+  const result = await roleService.createCustomRole(
+    ctx.message.senderJid,
+    { name, ...input },
+    {
+      ...(isGroupJid(ctx.message.remoteJid) ? { groupJid: ctx.message.remoteJid } : {}),
+      ...(groupKind !== undefined ? { groupKind } : {}),
+      isWaGroupAdmin: isWaAdmin,
+    },
+  );
+  void fallbackServices;
+  await ctx.reply(
+    formatFooterMessage(result.ok ? 'Peran Kustom Dibuat' : 'Gagal Membuat Peran', [
+      `• Nama : ${name}`,
+      ...(result.roleKey ? [`• Slug : ${result.roleKey}`] : []),
+      `• Status : ${result.ok ? 'Berhasil' : 'Gagal'} (${result.code})`,
+      `• Pesan : ${result.message}`,
+      ...(result.ok ? [`• Beri ke member: ${ctx.prefix}role grant @target ${result.roleKey}`, `• Tag: ${ctx.prefix}tag ${result.roleKey} [pesan]`] : []),
+    ]),
+    { mentions: [] },
+  );
+}
+
+async function handleDeleteRoleCommand(
+  ctx: CommandContext,
+  roleService: RoleServiceApi,
+): Promise<void> {
+  const name = ctx.args.join(' ').trim();
+  if (!name) {
+    await ctx.reply(
+      formatFooterMessage('Format Hapus Peran', [
+        `• Penggunaan : ${ctx.prefix}deleterole <nama|slug>`,
+        '• Hanya Moderator atau Owner; peran bawaan tidak dapat dihapus.',
+      ]),
+      { mentions: [] },
+    );
+    return;
+  }
+  if (!roleService.deleteCustomRole) {
+    await ctx.reply(formatFooterMessage('Layanan Tidak Tersedia', ['• Layanan peran kustom belum aktif.']), { mentions: [] });
+    return;
+  }
+  const { groupKind, isWaAdmin } = await resolveActorContext(ctx, roleService);
+  const result = await roleService.deleteCustomRole(ctx.message.senderJid, name, {
+    ...(isGroupJid(ctx.message.remoteJid) ? { groupJid: ctx.message.remoteJid } : {}),
+    ...(groupKind !== undefined ? { groupKind } : {}),
+    isWaGroupAdmin: isWaAdmin,
+  });
+  await ctx.reply(
+    formatFooterMessage(result.ok ? 'Peran Kustom Dihapus' : 'Gagal Menghapus Peran', [
+      `• Peran : ${name}`,
+      `• Status : ${result.ok ? 'Berhasil' : 'Gagal'} (${result.code})`,
+      `• Pesan : ${result.message}`,
+    ]),
+    { mentions: [] },
+  );
+}
+
+async function handleTagOptOutCommand(
+  ctx: CommandContext,
+  roleService: RoleServiceApi,
+): Promise<void> {
+  const state = ctx.args[0]?.trim().toLowerCase();
+  if (!roleService.isMentionOptedOut || !roleService.setMentionOptOut) {
+    await ctx.reply(formatFooterMessage('Layanan Tidak Tersedia', ['• Layanan opt-out tag belum aktif.']), { mentions: [] });
+    return;
+  }
+  if (state === 'status' || !state) {
+    const optedOut = await roleService.isMentionOptedOut(ctx.message.senderJid);
+    await ctx.reply(
+      formatFooterMessage('Status Tag Peran', [
+        `• Kamu ${optedOut ? '*menolak*' : '*menerima*'} mention dari ${ctx.prefix}tag peran.`,
+        `• Ubah: ${ctx.prefix}tagoptout <on|off> (on = menolak di-tag)`,
+      ]),
+      { mentions: [] },
+    );
+    return;
+  }
+  if (state !== 'on' && state !== 'off') {
+    await ctx.reply(formatFooterMessage('Format Tag Opt-Out', [`• Penggunaan : ${ctx.prefix}tagoptout <on|off|status>`]), { mentions: [] });
+    return;
+  }
+  await roleService.setMentionOptOut(ctx.message.senderJid, state === 'on');
+  await ctx.reply(
+    formatFooterMessage('Status Tag Peran', [
+      state === 'on'
+        ? '• Oke, kamu tidak akan di-mention lagi oleh tag peran.'
+        : '• Oke, kamu bisa di-mention lagi oleh tag peran.',
+    ]),
+    { mentions: [] },
+  );
+}
+
+async function handleTagCommand(
+  ctx: CommandContext,
+  roleService: RoleServiceApi,
+): Promise<void> {
+  const group = ctx.message.remoteJid;
+  if (!isGroupJid(group)) {
+    await ctx.reply(formatFooterMessage('Konteks Tidak Sesuai', ['• Tag peran hanya dapat dipakai di dalam grup.']), { mentions: [] });
+    return;
+  }
+  // Nama peran bisa multi-kata: coba slug terpanjang yang cocok dari awal.
+  let definition: RoleDefinitionEntry | undefined;
+  let consumed = 0;
+  if (roleService.findRoleByNameOrSlug) {
+    for (let take = Math.min(ctx.args.length, 4); take >= 1; take--) {
+      const candidate = ctx.args.slice(0, take).join(' ');
+      const found = await roleService.findRoleByNameOrSlug(candidate);
+      if (found) {
+        definition = found;
+        consumed = take;
+        break;
+      }
+    }
+  }
+  if (!definition) {
+    await ctx.reply(
+      formatFooterMessage('Peran Tidak Dikenal', [
+        `• Penggunaan : ${ctx.prefix}tag <peran> [pesan]`,
+        `• Lihat peran: ${ctx.prefix}role list`,
+      ]),
+      { mentions: [] },
+    );
+    return;
+  }
+  const roleKey = definition.roleKey;
+  const rawMessage = ctx.args.slice(consumed).join(' ').trim().slice(0, 500);
+  const cleanMessage = rawMessage.replace(/@\d{5,}/g, '').replace(/\s+/g, ' ').trim();
+  // Tag dikirim atas nama bot: jangan jadi relay link/toxic lolos automod.
+  if (cleanMessage && (evaluateMessageLinks(cleanMessage).hasForbiddenLinks || isToxicText(cleanMessage))) {
+    await ctx.reply(
+      formatFooterMessage('Pesan Tag Ditolak', ['• Pesan tag tidak boleh mengandung link atau kata kasar.']),
+      { mentions: [] },
+    );
+    return;
+  }
+
+  const { metadata, groupKind, actorSubject, isWaAdmin } = await resolveActorContext(ctx, roleService);
+  if (!metadata) {
+    await ctx.reply(formatFooterMessage('Gagal Memuat Grup', ['• Metadata grup tidak tersedia saat ini.']), { mentions: [] });
+    return;
+  }
+  const isStaff = actorSubject.isOwner || actorSubject.oocRank >= 60 || isWaAdmin;
+
+  // Realm: role IC hanya di grup RP; role OOC tidak di grup RP murni bila
+  // jenis grup diketahui. Grup tak terdaftar: OOC boleh, IC ditolak.
+  const kind = (groupKind ?? '').toLowerCase();
+  if (definition.realm === 'ic' && kind !== 'rp') {
+    await ctx.reply(formatFooterMessage('Realm Tidak Sesuai', [`• Peran ${roleKey} adalah peran IC, hanya dapat di-tag di grup RP.`]), { mentions: [] });
+    return;
+  }
+  if (definition.realm === 'ooc' && kind === 'rp' && definition.isCustom) {
+    await ctx.reply(formatFooterMessage('Realm Tidak Sesuai', [`• Peran ${roleKey} adalah peran OOC, tidak dapat di-tag di grup RP.`]), { mentions: [] });
+    return;
+  }
+
+  // Kumpulkan member ber-role yang ada di grup ini.
+  const participants = metadata.participants ?? [];
+  let memberJids: string[] = [];
+  if (roleKey === 'allystarian') {
+    memberJids = participants.map((p) => bareJid(p.jid));
+  } else if (roleKey === 'administrator') {
+    memberJids = participants.filter((p) => isParticipantWaAdmin(p, metadata.ownerJid)).map((p) => bareJid(p.jid));
+    if (metadata.ownerJid) memberJids.push(bareJid(metadata.ownerJid));
+  } else if (roleKey === 'owner') {
+    const owners = new Set<string>();
+    for (const p of participants) {
+      const subject = await roleService.resolveSubject(p.jid, { groupJid: group });
+      if (subject.isOwner) owners.add(bareJid(p.jid));
+    }
+    memberJids = [...owners];
+  } else {
+    const granted = await roleService.listRoleMembers(roleKey);
+    const grantedAliasSets: AliasSet[] = [];
+    for (const memberId of granted) {
+      grantedAliasSets.push(buildAliasSet(await resolveIdentityStrings(roleService, memberId)));
+    }
+    for (const p of participants) {
+      if (grantedAliasSets.some((aliases) => matchesAliasSet(p.jid, aliases))) {
+        memberJids.push(bareJid(p.jid));
+      }
+    }
+  }
+  // Dedupe, keluarkan pengirim.
+  const seen = new Set<string>();
+  memberJids = memberJids.filter((jid) => {
+    const key = jid.toLowerCase();
+    if (seen.has(key)) return false;
+    seen.add(key);
+    return !isSameJid(jid, ctx.message.senderJid);
+  });
+
+  // Opt-out selalu dihormati.
+  let skippedOptOut = 0;
+  if (roleService.isMentionOptedOut && memberJids.length > 0) {
+    const kept: string[] = [];
+    for (const jid of memberJids) {
+      if (await roleService.isMentionOptedOut(jid)) skippedOptOut++;
+      else kept.push(jid);
+    }
+    memberJids = kept;
+  }
+
+  if (memberJids.length === 0) {
+    await ctx.reply(
+      formatFooterMessage('Tidak Ada Anggota', [
+        `• Tidak ada anggota berperan ${definition.displayName ?? roleKey} di grup ini${skippedOptOut ? ` (${skippedOptOut} menolak di-tag)` : ''}.`,
+      ]),
+      { mentions: [] },
+    );
+    return;
+  }
+
+  const largeRole = memberJids.length > 25;
+  if ((!definition.isMentionable || largeRole) && !isStaff) {
+    await ctx.reply(
+      formatFooterMessage('Akses Ditolak', [
+        largeRole
+          ? `• Peran ${roleKey} besar (${memberJids.length} anggota di grup ini); hanya staff yang dapat men-tag.`
+          : `• Peran ${roleKey} tidak mentionable; hanya staff yang dapat men-tag.`,
+      ]),
+      { mentions: [] },
+    );
+    return;
+  }
+  if (definition.isMentionable && !isStaff && actorSubject.oocRank < (definition.mentionMinOocRank ?? 20)) {
+    await ctx.reply(formatFooterMessage('Akses Ditolak', [`• Rank kamu belum cukup untuk men-tag peran ${roleKey}.`]), { mentions: [] });
+    return;
+  }
+
+  // Cooldown atomik sebelum kirim; rollback bila kirim gagal.
+  const now = Date.now();
+  const cooldownKey = `${group}:${roleKey}`;
+  const cooldownMs = Math.max(60, definition.mentionCooldownSec ?? 600) * 1000;
+  const until = tagCooldownUntil.get(cooldownKey) ?? 0;
+  const userUntil = tagUserCooldownUntil.get(ctx.message.senderJid) ?? 0;
+  if (now < until || now < userUntil) {
+    const waitSec = Math.ceil((Math.max(until, userUntil) - now) / 1000);
+    await ctx.reply(formatFooterMessage('Tag Terlalu Cepat', [`• Sabar ya, tag peran ${roleKey} bisa lagi dalam ${waitSec} detik.`]), { mentions: [] });
+    return;
+  }
+  tagCooldownUntil.set(cooldownKey, now + cooldownMs);
+  tagUserCooldownUntil.set(ctx.message.senderJid, now + 60_000);
+
+  const label = `${definition.emoji ? `${definition.emoji} ` : ''}${definition.displayName ?? roleKey}`;
+  try {
+    const chunks: string[][] = [];
+    for (let i = 0; i < memberJids.length; i += 100) chunks.push(memberJids.slice(i, i + 100));
+    for (let i = 0; i < chunks.length; i++) {
+      const chunk = chunks[i]!;
+      const header = i === 0
+        ? `📣 *${label}*${cleanMessage ? `\n${cleanMessage}` : ''}`
+        : `📣 *${label}* (lanjutan)`;
+      const body = largeRole
+        ? `${header}\n(${memberJids.length} anggota di-tag${skippedOptOut ? `, ${skippedOptOut} menolak` : ''})`
+        : `${header}\n${chunk.map((jid) => `@${normalizeDigits(extractUserPart(jid))}`).join(' ')}`;
+      await ctx.reply(body, { mentions: chunk });
+    }
+  } catch (err) {
+    tagCooldownUntil.delete(cooldownKey);
+    tagUserCooldownUntil.delete(ctx.message.senderJid);
+    throw err;
+  }
+  try {
+    await roleService.recordRoleAdminAudit?.(ctx.message.senderJid, 'tag', roleKey, {
+      groupJid: group,
+      ...(groupKind !== undefined ? { groupKind } : {}),
+      reason: `${memberJids.length} mentions`,
+    });
+  } catch {
+    // audit best-effort
+  }
+}
+
 function getRoleService(
   ctx: CommandContext,
   fallbackServices: ServiceRegistry,
@@ -1151,6 +1562,52 @@ const rolesPluginImpl: Plugin = {
   name: 'roles',
   version: '1.0.0',
   load(context: PluginContext): void {
+    const withRoleService = (
+      handler: (ctx: CommandContext, roleService: RoleServiceApi) => Promise<void>,
+    ) => async (ctx: CommandContext): Promise<void> => {
+      const roleService = getRoleService(ctx, context.services);
+      if (!roleService || !ctx.message.senderJid) {
+        await ctx.reply(
+          formatFooterMessage('Layanan Tidak Tersedia', ['• Layanan peran sedang tidak aktif.']),
+          { mentions: [] },
+        );
+        return;
+      }
+      await handler(ctx, roleService);
+    };
+
+    context.commands.register({
+      name: 'createrole',
+      aliases: ['buatrole', 'addrole'],
+      description: 'Buat peran kustom (Moderator/Owner): !createrole <nama> [emoji=..] [mentionable=on|off] [realm=ooc|ic] [rank=0-59]',
+      category: 'community',
+      cooldownMs: 3000,
+      handler: withRoleService((ctx, roleService) => handleCreateRoleCommand(ctx, roleService, context.services)),
+    });
+    context.commands.register({
+      name: 'deleterole',
+      aliases: ['hapusrole', 'delrole'],
+      description: 'Hapus peran kustom (Moderator/Owner)',
+      category: 'community',
+      cooldownMs: 3000,
+      handler: withRoleService((ctx, roleService) => handleDeleteRoleCommand(ctx, roleService)),
+    });
+    context.commands.register({
+      name: 'tag',
+      aliases: ['tagrole'],
+      description: 'Mention anggota berperan tertentu di grup ini: !tag <peran> [pesan]',
+      category: 'community',
+      cooldownMs: 5000,
+      handler: withRoleService((ctx, roleService) => handleTagCommand(ctx, roleService)),
+    });
+    context.commands.register({
+      name: 'tagoptout',
+      description: 'Tolak/terima mention dari tag peran: !tagoptout <on|off|status>',
+      category: 'community',
+      cooldownMs: 3000,
+      handler: withRoleService((ctx, roleService) => handleTagOptOutCommand(ctx, roleService)),
+    });
+
     context.commands.register({
       name: 'role',
       aliases: ['roles', 'peran'],
@@ -1219,6 +1676,15 @@ const rolesPluginImpl: Plugin = {
             return;
           case 'audit':
             await handleAuditCommand(ctx, roleService, actorAliases, metadata, groupKind);
+            return;
+          case 'create':
+            await handleCreateRoleCommand({ ...ctx, args: ctx.args.slice(1) }, roleService, context.services);
+            return;
+          case 'delete':
+            await handleDeleteRoleCommand({ ...ctx, args: ctx.args.slice(1) }, roleService);
+            return;
+          case 'tag':
+            await handleTagCommand({ ...ctx, args: ctx.args.slice(1) }, roleService);
             return;
           default:
             await ctx.reply(

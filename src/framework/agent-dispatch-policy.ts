@@ -50,6 +50,7 @@ export const AGENT_DISPATCH_BLOCKED_COMMANDS = new Set([
   'diag', 'health', // diagnostik internal (daftar service/node/uptime) — bukan untuk AI
   'autocrop', // ubah setting pribadi user — hanya boleh diketik manual
   'reaksi', // opt-in reaksi proaktif per grup — hanya admin manual, bukan agent
+  'role', 'createrole', 'deleterole', 'tag', 'tagoptout', 'automod', // kelola role/tag massal/filter — manual saja
 ])
 
 // Command yang WAJIB diketik manual user (tidak boleh di-dispatch AI maupun

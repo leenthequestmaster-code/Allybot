@@ -127,7 +127,7 @@ test('Automod Hardened: Antilink channel exemption, anti-smuggling, caching, and
     fromMe: false,
   })
   assert.ok(whatsapp.deletedMessages.some((d) => d.key.id === 'msg-ext-link'))
-  assert.match(whatsapp.sentTexts.at(-1)?.text ?? '', /Dilarang mengirim tautan\/link di grup ini/)
+  assert.match(whatsapp.sentTexts.at(-1)?.text ?? '', /tautan\/link dilarang di grup ini\. Peringatan 1\/3/)
 
   // 3. Shortlink without protocol (wa.me) -> DELETED
   await whatsapp.emitMessage({
@@ -391,7 +391,7 @@ test('Automod Hardened: Antitoxic Unicode evasion, homoglyphs, delimiters, leets
   rmSync(root, { recursive: true, force: true })
 })
 
-test('Automod Hardened: Dry-Run harmony prevents destructive action while case is recorded', async () => {
+test('Automod Hardened: Dry-Run harmony deletes+warns, kick ditahan, case tetap tercatat', async () => {
   const root = mkdtempSync(join(tmpdir(), 'allybot-dryrun-harmony-'))
   const dbPath = join(root, 'test.sqlite')
   const whatsapp = createFakeWhatsapp()
@@ -450,8 +450,10 @@ test('Automod Hardened: Dry-Run harmony prevents destructive action while case i
     fromMe: false,
   })
 
-  // 1. Message MUST NOT be deleted (dry-run suppresses destructive action)
-  assert.ok(!whatsapp.deletedMessages.some((d) => d.key.id === 'msg-dryrun-link'))
+  // 1. Filter yang dinyalakan eksplisit tetap enforce delete+warn saat
+  // dry-run (dulu dry-run membungkam automod total = keluhan tidak
+  // memfilter); yang ditahan hanya kick.
+  assert.ok(whatsapp.deletedMessages.some((d) => d.key.id === 'msg-dryrun-link'))
 
   // 2. Case MUST be recorded in GroupSafetyService
   const cases = safetyService.listCases(groupJid, ['open'])

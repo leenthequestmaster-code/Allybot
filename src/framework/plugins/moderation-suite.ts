@@ -15,33 +15,9 @@ import { GroupModerationSuiteService, type BanStcMode } from '../../services/gro
 import { GroupConfigurationService } from '../../services/group-configuration-service.js'
 import type { ProactiveReactionService } from '../../services/proactive-reaction-service.js'
 
-import { normalizeForToxicDetection } from '../../utils/text-normalizer.js'
 import { replyStructured } from '../../services/output-formatter.js'
-import { evaluateMessageLinks } from '../../utils/link-matcher.js'
-
-const TOXIC_PATTERN = /\b(?:kontol|memek|jembut|anjing|bangsat|babi|pantek|itil|ngentot|bajingan|pepek|tolol|goblok|fuck|bitch|asshole|pussy)\b/i
-
-const SAFE_PHRASES: readonly RegExp[] = [
-  /\banjing\s+laut\b/gi,
-  /\bbabi\s+hutan\b/gi,
-  /\bbabi\s+panggang\b/gi,
-  /\bbabi\s+guling\b/gi,
-  /\bpussycat\b/gi,
-  /\bbitchin\b/gi,
-]
-
-function isToxic(text: string): boolean {
-  if (!text) return false
-  const normalized = normalizeForToxicDetection(text)
-  if (!normalized) return false
-
-  let filtered = normalized
-  for (const safe of SAFE_PHRASES) {
-    filtered = filtered.replace(safe, ' ')
-  }
-
-  return TOXIC_PATTERN.test(filtered)
-}
+import { evaluateMessageLinks, hasWhatsAppInviteLink } from '../../utils/link-matcher.js'
+import { isToxicText } from '../../utils/toxic-matcher.js'
 
 function isSafetyDryRun(services: ServiceRegistryLike, groupJid: string): boolean {
   try {
@@ -212,6 +188,261 @@ export function createModerationSuitePlugin(whatsapp: WhatsAppPort): Plugin {
           }
         }
         return { allowed: false, reason: 'muted' }
+      })
+
+      // 0B. Automod Gate: filter antilink/antispam/antitoxic/banstc/antiraid
+      // SEBELUM command dispatch + listener AI (application menjalankan gate
+      // berurutan, lalu Promise.all events+dispatch). Listener lama
+      // message.received balapan dengan AI/command sehingga pesan terlarang
+      // tetap diproses dan delete telat. Gate ini wajib fail-open: registry
+      // memblokir SEMUA pesan bila gate throw.
+      const metadataInflight = new Map<string, Promise<WhatsAppGroupMetadata | undefined>>()
+      const fetchMetadataBounded = (groupJid: string): Promise<WhatsAppGroupMetadata | undefined> => {
+        const existing = metadataInflight.get(groupJid)
+        if (existing) return existing
+        const promise = Promise.race([
+          whatsapp.getGroupMetadata(groupJid).catch(() => undefined),
+          new Promise<undefined>((resolve) => setTimeout(() => resolve(undefined), 1500)),
+        ]).finally(() => metadataInflight.delete(groupJid))
+        metadataInflight.set(groupJid, promise)
+        return promise
+      }
+
+      context.messageGates.register('automod-gate', async (message: CoreMessage) => {
+        try {
+          const group = message.remoteJid
+          if (!isGroupJid(group) || message.fromMe || !message.senderJid) return { allowed: true }
+          const sender = message.senderJid
+          if (whatsapp.userJid && isSameJid(sender, whatsapp.userJid)) return { allowed: true }
+          let suite: GroupModerationSuiteService
+          try {
+            suite = getSuiteService(context.services)
+          } catch {
+            return { allowed: true }
+          }
+          const automod = suite.getAutomod(group)
+          const security = suite.getSecuritySettings(group)
+          const quarantined = security.antiraid && suite.isQuarantined(group, sender)
+          if (!automod.antilink && !automod.antispam && !automod.antitoxic && security.banstc === 'off' && !quarantined) {
+            return { allowed: true }
+          }
+
+          // Owner (semua JID config) + Moderator global bebas semua filter.
+          let privileged = Boolean(context.config.botOwnerJid && isSameJid(sender, context.config.botOwnerJid))
+          if (!privileged) {
+            try {
+              if (context.services.has('roles')) {
+                const roles = context.services.get<{
+                  readonly name: string
+                  resolveSubject(jid: string, ctx?: unknown): { oocRank: number; isOwner: boolean }
+                  isOwner(jid: string): boolean
+                }>('roles')
+                privileged = roles.isOwner(sender) || roles.resolveSubject(sender, { groupJid: group }).oocRank >= 80
+              }
+            } catch {
+              // fail-soft: lanjut sebagai member biasa
+            }
+          }
+          if (privileged) {
+            if (quarantined) suite.removeQuarantine(group, sender)
+            return { allowed: true }
+          }
+
+          const text = (message.moderationText ?? message.text ?? '').trim()
+          const isSticker =
+            message.media?.kind === 'sticker' ||
+            (message.media?.kind === 'document' && message.media.mimeType === 'image/webp')
+          const isMediaMsg = Boolean(
+            message.media?.kind === 'image' || message.media?.kind === 'sticker' ||
+            message.media?.kind === 'video' || message.media?.kind === 'audio' ||
+            message.media?.kind === 'document',
+          )
+
+          // Evaluasi konten sinkron dulu; metadata admin hanya diambil bila
+          // ada pelanggaran potensial (pesan bersih tidak pernah menunggu).
+          type Violation = { filter: string; label: string; spamTier?: 1 | 2; quarantineKick?: boolean }
+          let violation: Violation | undefined
+          let adminExemptible = true
+
+          if (isSticker && security.banstc !== 'off') {
+            violation = { filter: 'banstc', label: 'stiker dilarang di grup ini' }
+            adminExemptible = security.banstc === 'on'
+          }
+
+          if (!violation && quarantined && text && hasWhatsAppInviteLink(text)) {
+            violation = { filter: 'antiraid', label: 'link selama masa karantina pendatang baru', quarantineKick: true }
+          }
+
+          if (!violation && automod.antispam) {
+            const activeSpack = getSpackSession(group)
+            const isSpackMedia = Boolean(
+              isMediaMsg && activeSpack && (!activeSpack.actorJid || isSameJid(activeSpack.actorJid, sender)),
+            )
+            if (!isSpackMedia) {
+              const spamEval = suite.evaluateDetailedSpam(group, sender, text, undefined, Date.now(), isMediaMsg)
+              if (spamEval.violated) {
+                violation = {
+                  filter: 'antispam',
+                  label: spamEval.reason === 'duplicate_hash' ? 'pesan berulang (spam)' : 'terlalu cepat mengirim pesan (spam)',
+                  spamTier: spamEval.tier === 2 ? 2 : 1,
+                }
+              }
+            }
+          }
+
+          if (!violation && automod.antilink && text) {
+            let linkEval = evaluateMessageLinks(text, undefined)
+            if (linkEval.hasForbiddenLinks && hasWhatsAppInviteLink(text)) {
+              // Invite grup sendiri whitelist; fetch hanya saat invite
+              // terdeteksi, timeout pendek agar gate tidak menggantung.
+              const inviteLink = await Promise.race([
+                suite.getCachedGroupInviteLink(group, async () =>
+                  whatsapp.getGroupInviteLink ? whatsapp.getGroupInviteLink(group) : undefined,
+                ).catch(() => undefined),
+                new Promise<undefined>((resolve) => setTimeout(() => resolve(undefined), 800)),
+              ])
+              if (inviteLink) linkEval = evaluateMessageLinks(text, inviteLink)
+            }
+            const channelInStrict =
+              automod.antilinkMode === 'strict' && /whatsapp\.com\/channel\//i.test(text)
+            if (linkEval.hasForbiddenLinks || channelInStrict) {
+              violation = { filter: 'antilink', label: 'tautan/link dilarang di grup ini' }
+              adminExemptible = automod.antilinkMode !== 'strict'
+            }
+          }
+
+          if (!violation && automod.antitoxic && text && isToxicText(text)) {
+            violation = { filter: 'antitoxic', label: 'kata kasar dilarang di grup ini' }
+          }
+
+          if (!violation) return { allowed: true }
+
+          // Admin grup bebas kecuali mode strict (banstc/antilink).
+          let uncertainAdmin = false
+          let senderKnownAdmin = false
+          if (!adminExemptible) {
+            senderKnownAdmin = suite.isSenderAdminCached(group, sender) === true
+          }
+          if (adminExemptible) {
+            let senderIsAdmin = suite.isSenderAdminCached(group, sender)
+            if (senderIsAdmin === undefined) {
+              const metadata = await fetchMetadataBounded(group)
+              if (metadata) {
+                const adminJids = metadata.participants
+                  .filter((p) => p.role === 'admin' || p.role === 'superadmin')
+                  .map((p) => p.jid)
+                suite.cacheGroupAdmins(group, adminJids)
+                const aliases = suite.resolveAliases(sender)
+                senderIsAdmin =
+                  aliases.some((a) => isAdmin(metadata, a)) ||
+                  Boolean(metadata.ownerJid && aliases.some((a) => isSameJid(a, metadata.ownerJid!)))
+              } else {
+                // Metadata gagal/timeout: pesan tetap dihapus, tapi tanpa
+                // warn/kick agar admin yang tak terdeteksi tidak dihukum.
+                uncertainAdmin = true
+                senderIsAdmin = false
+              }
+            }
+            senderKnownAdmin = senderIsAdmin
+            if (senderIsAdmin) {
+              suite.clearSpamBucket(group, sender)
+              return { allowed: true }
+            }
+          }
+
+          // Hapus segera (dimulai sinkron, tidak di-await) lalu blokir
+          // dispatch; warn/notice/kick berjalan async sesudahnya.
+          if (whatsapp.deleteMessage) {
+            void whatsapp
+              .deleteMessage(group, message.rawKey ?? { id: message.id, remoteJid: group, participant: sender, fromMe: false })
+              .catch((err) => context.logger.warn({ err, groupJid: group }, 'automod gate: failed to delete message'))
+          }
+
+          const finalViolation = violation
+          void (async () => {
+            try {
+              const phone = normalizePhone(sender)
+              if (finalViolation.quarantineKick) {
+                suite.recordAudit(group, 'system:automod', 'antiraid-kick', sender, finalViolation.label)
+                if (whatsapp.groupParticipantsUpdate && !isSafetyDryRun(context.services, group)) {
+                  await whatsapp.groupParticipantsUpdate(group, [jidNormalizedUser(sender)], 'remove')
+                  suite.removeQuarantine(group, sender)
+                  await whatsapp.sendText(
+                    group,
+                    `🛡️ [ANTIRAID] @${phone} dikeluarkan karena mengirim link selama masa karantina 24 jam.`,
+                    { mentions: [sender] },
+                  )
+                }
+                return
+              }
+              if (uncertainAdmin) {
+                context.logger.info({ groupJid: group, senderJid: sender, filter: finalViolation.filter }, 'automod deleted without warn (admin status uncertain)')
+                return
+              }
+              if (isSafetyDryRun(context.services, group)) {
+                // Gate memblokir listener group-safety, jadi case dry-run
+                // dicatat dari sini agar harmoni dry-run tetap utuh.
+                try {
+                  const safety = context.services.get<{
+                    readonly name: string
+                    reportCase(group: string, reporter: string, target: string, rule: string, reason: string, msgId?: string, text?: string, now?: number): unknown
+                  }>('group-safety')
+                  const ruleId = finalViolation.filter === 'antilink' ? 'anti-link'
+                    : finalViolation.filter === 'antispam' ? 'anti-spam' : finalViolation.filter
+                  safety.reportCase(group, sender, sender, ruleId, finalViolation.label, message.id, text, Date.now())
+                } catch {
+                  // best-effort
+                }
+              }
+              const warn = suite.addAutomodWarn(group, sender, finalViolation.filter)
+              suite.recordAudit(group, 'system:automod', `automod-${finalViolation.filter}`, sender, `warn ${warn.count}/${warn.limit}: ${finalViolation.label}`)
+              if (finalViolation.spamTier === 2) {
+                suite.mute(group, sender, whatsapp.userJid ?? 'system', 5 * 60 * 1000)
+              }
+              const dryRun = isSafetyDryRun(context.services, group)
+              if (warn.reachedLimit && whatsapp.groupParticipantsUpdate) {
+                if (dryRun) {
+                  // Dry-run safety: delete+warn tetap jalan, kick diturunkan
+                  // jadi log (bukan membungkam filter seperti sebelumnya).
+                  context.logger.info({ groupJid: group, senderJid: sender, filter: finalViolation.filter }, 'automod would-kick suppressed by safety dry-run')
+                } else if (senderKnownAdmin) {
+                  // Admin tidak bisa di-kick bot secara andal; delete+warn saja.
+                  context.logger.info({ groupJid: group, senderJid: sender }, 'automod kick skipped for group admin')
+                } else {
+                  const results = await whatsapp.groupParticipantsUpdate(group, [jidNormalizedUser(sender)], 'remove')
+                  const kicked = !results || results.some((r) => r.status === 'ok' || r.status === '200')
+                  if (!kicked) {
+                    context.logger.warn({ groupJid: group, senderJid: sender, results }, 'automod kick not confirmed')
+                    return
+                  }
+                  suite.clearAutomodWarns(group, sender)
+                  suite.clearStickerStrikes(group, sender)
+                  await whatsapp.sendText(
+                    group,
+                    `🔨 [AUTOMOD] @${phone} dikeluarkan dari grup: ${finalViolation.label} (peringatan ${warn.count}/${warn.limit}).`,
+                    { mentions: [sender] },
+                  )
+                  return
+                }
+              }
+              if (suite.shouldSendAutomodNotice(group, sender, finalViolation.filter)) {
+                const muteNote = finalViolation.spamTier === 2 ? ' Kamu di-mute 5 menit.' : ''
+                await whatsapp.sendText(
+                  group,
+                  `⚠️ @${phone} pesanmu dihapus: ${finalViolation.label}. Peringatan ${warn.count}/${warn.limit}.${muteNote}`,
+                  { mentions: [sender] },
+                )
+              }
+            } catch (err) {
+              context.logger.warn({ err, groupJid: group, senderJid: sender }, 'automod gate follow-up failed')
+            }
+          })()
+
+          return { allowed: false, reason: `automod:${finalViolation.filter}` }
+        } catch (err) {
+          context.logger.warn({ err }, 'automod gate failed open')
+          return { allowed: true }
+        }
       })
 
       // 1. /kick @user
@@ -745,7 +976,7 @@ export function createModerationSuitePlugin(whatsapp: WhatsAppPort): Plugin {
       // 13. /antilink on/off
       context.commands.register({
         name: 'antilink',
-        description: 'Aktifkan atau nonaktifkan filter link otomatis',
+        description: 'Filter link otomatis: on (admin bebas), strict (admin ikut kena), off, status',
         category: 'moderation',
         menuOrder: 14,
         permission: permissionNames.groupAdmin,
@@ -753,14 +984,20 @@ export function createModerationSuitePlugin(whatsapp: WhatsAppPort): Plugin {
           const group = requireGroup(commandContext)
           if (!group) return
 
+          const suite = getSuiteService(commandContext.services)
           const state = commandContext.args[0]?.toLowerCase()
-          if (state !== 'on' && state !== 'off') {
-            await commandContext.reply(`Format: ${commandContext.prefix}antilink <on|off>`)
+          if (state === 'status' || !state) {
+            const current = suite.getAutomod(group)
+            await commandContext.reply(
+              `🛡️ Antilink: *${current.antilinkMode.toUpperCase()}*\n• *on*: link member dihapus (admin bebas)\n• *strict*: link semua orang dihapus (admin ikut kena, Owner/Moderator bebas)\n• *off*: bebas\nFormat: ${commandContext.prefix}antilink <on|strict|off|status>`,
+            )
             return
           }
-
-          const suite = getSuiteService(commandContext.services)
-          suite.setAutomod(group, 'antilink', state === 'on')
+          if (state !== 'on' && state !== 'strict' && state !== 'off') {
+            await commandContext.reply(`Format: ${commandContext.prefix}antilink <on|strict|off|status>`)
+            return
+          }
+          suite.setAntilinkMode(group, state)
           await commandContext.reply(`🛡️ Filter antilink sekarang: *${state.toUpperCase()}*.`)
         },
       })
@@ -776,13 +1013,17 @@ export function createModerationSuitePlugin(whatsapp: WhatsAppPort): Plugin {
           const group = requireGroup(commandContext)
           if (!group) return
 
+          const suite = getSuiteService(commandContext.services)
           const state = commandContext.args[0]?.toLowerCase()
-          if (state !== 'on' && state !== 'off') {
-            await commandContext.reply(`Format: ${commandContext.prefix}antispam <on|off>`)
+          if (state === 'status' || !state) {
+            const current = suite.getAutomod(group)
+            await commandContext.reply(`🛡️ Filter antispam: *${current.antispam ? 'ON' : 'OFF'}*\nFormat: ${commandContext.prefix}antispam <on|off|status>`)
             return
           }
-
-          const suite = getSuiteService(commandContext.services)
+          if (state !== 'on' && state !== 'off') {
+            await commandContext.reply(`Format: ${commandContext.prefix}antispam <on|off|status>`)
+            return
+          }
           suite.setAutomod(group, 'antispam', state === 'on')
           await commandContext.reply(`🛡️ Filter antispam sekarang: *${state.toUpperCase()}*.`)
         },
@@ -799,15 +1040,50 @@ export function createModerationSuitePlugin(whatsapp: WhatsAppPort): Plugin {
           const group = requireGroup(commandContext)
           if (!group) return
 
+          const suite = getSuiteService(commandContext.services)
           const state = commandContext.args[0]?.toLowerCase()
-          if (state !== 'on' && state !== 'off') {
-            await commandContext.reply(`Format: ${commandContext.prefix}antitoxic <on|off>`)
+          if (state === 'status' || !state) {
+            const current = suite.getAutomod(group)
+            await commandContext.reply(`🛡️ Filter antitoxic: *${current.antitoxic ? 'ON' : 'OFF'}*\nFormat: ${commandContext.prefix}antitoxic <on|off|status>`)
             return
           }
-
-          const suite = getSuiteService(commandContext.services)
+          if (state !== 'on' && state !== 'off') {
+            await commandContext.reply(`Format: ${commandContext.prefix}antitoxic <on|off|status>`)
+            return
+          }
           suite.setAutomod(group, 'antitoxic', state === 'on')
           await commandContext.reply(`🛡️ Filter antitoxic sekarang: *${state.toUpperCase()}*.`)
+        },
+      })
+
+      // 15B. /automod status — ringkasan semua filter grup
+      context.commands.register({
+        name: 'automod',
+        aliases: ['filter', 'filters'],
+        description: 'Lihat ringkasan filter otomatis grup (antilink/antispam/antitoxic/banstc/antiraid)',
+        category: 'moderation',
+        menuOrder: 26,
+        permission: permissionNames.groupAdmin,
+        handler: async (commandContext) => {
+          const group = requireGroup(commandContext)
+          if (!group) return
+          const suite = getSuiteService(commandContext.services)
+          const automod = suite.getAutomod(group)
+          const security = suite.getSecuritySettings(group)
+          const dryRun = isSafetyDryRun(commandContext.services, group)
+          await commandContext.reply(
+            [
+              '🛡️ *Filter Otomatis Grup*',
+              `• Antilink: *${automod.antilinkMode.toUpperCase()}*`,
+              `• Antispam: *${automod.antispam ? 'ON' : 'OFF'}*`,
+              `• Antitoxic: *${automod.antitoxic ? 'ON' : 'OFF'}*`,
+              `• Banstc (stiker): *${security.banstc.toUpperCase()}*`,
+              `• Antiraid: *${security.antiraid ? 'ON' : 'OFF'}*`,
+              `• Batas peringatan sebelum kick: *${suite.getWarnLimit(group)}*`,
+              ...(dryRun ? ['• Mode safety dry-run aktif: pesan tetap dihapus + peringatan, kick ditahan.'] : []),
+              'Admin grup bebas kecuali mode strict; Owner/Moderator selalu bebas.',
+            ].join('\n'),
+          )
         },
       })
 
@@ -1229,292 +1505,6 @@ export function createModerationSuitePlugin(whatsapp: WhatsAppPort): Plugin {
         }
       })
 
-      // 2. Inbound Message Filters: Mute, Antilink, Antispam, Antitoxic
-      context.events.on('message.received', async (message: CoreMessage) => {
-        const group = message.remoteJid
-        if (!isGroupJid(group) || message.fromMe || !message.senderJid) return
-
-        const suite = getSuiteService(context.services)
-        const sender = message.senderJid
-        const text = message.text?.trim()
-
-        // Cek Mute
-        if (suite.isMuted(group, sender)) {
-          if (isWerewolfEmergencyStopExempt(suite, group, sender, message)) {
-            return
-          }
-          if (whatsapp.deleteMessage) {
-            try {
-              await whatsapp.deleteMessage(
-                group,
-                message.rawKey ?? {
-                  id: message.id,
-                  remoteJid: group,
-                  participant: sender,
-                  fromMe: false,
-                },
-              )
-            } catch {}
-          }
-          return
-        }
-
-        // Cek Security Settings (banstc & antiraid quarantine)
-        const security = suite.getSecuritySettings(group)
-
-        // 1. banstc (Sticker Policy Enforcement)
-        const isSticker =
-          message.media?.kind === 'sticker' ||
-          (message.media?.kind === 'document' && message.media.mimeType === 'image/webp')
-
-        if (isSticker && security.banstc !== 'off') {
-          // Fast-Path: In strict mode, NOBODY is exempt (not even admins). Instant deletion!
-          if (security.banstc === 'strict') {
-            if (whatsapp.deleteMessage) {
-              void whatsapp
-                .deleteMessage(group, message.rawKey ?? { id: message.id, remoteJid: group, participant: sender })
-                .catch((err) => {
-                  context.logger.warn({ err, groupJid: group }, 'failed to delete banned sticker in strict mode')
-                })
-            }
-
-            const strikes = suite.addStickerStrike(group, sender, 3_600_000)
-            const phone = normalizePhone(sender)
-            if (strikes >= 3) {
-              if (whatsapp.groupParticipantsUpdate) {
-                void whatsapp
-                  .groupParticipantsUpdate(group, [jidNormalizedUser(sender)], 'remove')
-                  .then(async () => {
-                    suite.clearStickerStrikes(group, sender)
-                    await whatsapp.sendText(
-                      group,
-                      `🔨 [BANSTC] @${phone} dikeluarkan dari grup karena melanggar larangan stiker (3/3).`,
-                      { mentions: [sender] },
-                    )
-                  })
-                  .catch((err) => {
-                    context.logger.warn({ err, sender }, 'failed to kick sticker violator in strict mode')
-                  })
-              }
-            }
-            return
-          }
-
-          // In 'on' mode: Admins are exempt. Use fast in-memory cache!
-          let senderIsAdmin = suite.isSenderAdminCached(group, sender)
-          if (senderIsAdmin === undefined) {
-            try {
-              const metadata = await whatsapp.getGroupMetadata(group)
-              const adminJids = metadata.participants
-                .filter((p) => p.role === 'admin' || p.role === 'superadmin')
-                .map((p) => p.jid)
-              suite.cacheGroupAdmins(group, adminJids)
-              senderIsAdmin = suite.isSenderAdminCached(group, sender) ?? false
-            } catch {
-              senderIsAdmin = false
-            }
-          }
-
-          if (!senderIsAdmin) {
-            if (whatsapp.deleteMessage) {
-              void whatsapp
-                .deleteMessage(group, message.rawKey ?? { id: message.id, remoteJid: group, participant: sender })
-                .catch((err) => {
-                  context.logger.warn({ err, groupJid: group }, 'failed to delete banned sticker')
-                })
-            }
-
-            const strikes = suite.addStickerStrike(group, sender, 3_600_000)
-            const phone = normalizePhone(sender)
-            if (strikes >= 3) {
-              if (whatsapp.groupParticipantsUpdate) {
-                void whatsapp
-                  .groupParticipantsUpdate(group, [jidNormalizedUser(sender)], 'remove')
-                  .then(async () => {
-                    suite.clearStickerStrikes(group, sender)
-                    await whatsapp.sendText(
-                      group,
-                      `🔨 [BANSTC] @${phone} dikeluarkan dari grup karena melanggar larangan stiker (3/3).`,
-                      { mentions: [sender] },
-                    )
-                  })
-                  .catch((err) => {
-                    context.logger.warn({ err, sender }, 'failed to kick sticker violator')
-                  })
-              }
-            }
-            return
-          }
-        }
-
-        // 2. antiraid: Newcomer Media & Link Quarantine (24h Window)
-        if (security.antiraid && suite.isQuarantined(group, sender)) {
-          const isOwnerNewcomer = Boolean(context.config.botOwnerJid && isSameJid(sender, context.config.botOwnerJid))
-          if (isOwnerNewcomer) {
-            suite.removeQuarantine(group, sender)
-          } else {
-            let senderIsAdmin = suite.isSenderAdminCached(group, sender) ?? false
-            if (!senderIsAdmin) {
-              try {
-                const metadata = await whatsapp.getGroupMetadata(group)
-                const aliases = suite.resolveAliases(sender)
-                senderIsAdmin = aliases.some((a) => isAdmin(metadata, a))
-              } catch {}
-            }
-
-            if (!senderIsAdmin) {
-              const hasLink = /(?:https?:\/\/|chat\.whatsapp\.com)[^\s<>]+/i.test(text || '')
-
-              if (hasLink) {
-                if (whatsapp.deleteMessage) {
-                  try {
-                    await whatsapp.deleteMessage(group, message.rawKey ?? { id: message.id, remoteJid: group, participant: sender })
-                  } catch {}
-                }
-                const phone = normalizePhone(sender)
-                if (whatsapp.groupParticipantsUpdate) {
-                  try {
-                    await whatsapp.groupParticipantsUpdate(group, [jidNormalizedUser(sender)], 'remove')
-                    suite.removeQuarantine(group, sender)
-                    await whatsapp.sendText(
-                      group,
-                      `🛡️ [ANTIRAID] Akun @${phone} dikeluarkan otomatis karena mengirim link selama masa karantina 24 jam.`,
-                      { mentions: [sender] },
-                    )
-                  } catch (err) {
-                    context.logger.warn({ err, sender }, 'failed to kick quarantined newcomer')
-                  }
-                }
-                return
-              }
-            }
-          }
-        }
-
-        // Cek automod settings dulu (SQLite lookup cepat)
-        const automod = suite.getAutomod(group)
-        if (!automod.antispam && !automod.antilink && !automod.antitoxic) return
-
-        // Bypass cepat untuk Owner & Admin grup (menggunakan cache + alias LID) SEBELUM evaluasi spam agar admin/owner tidak pernah terkena mute otomatis
-        const isBotOwnerSender = Boolean(context.config.botOwnerJid && isSameJid(sender, context.config.botOwnerJid))
-        if (isBotOwnerSender) return
-
-        let senderIsAdmin = suite.isSenderAdminCached(group, sender)
-        if (senderIsAdmin === undefined) {
-          try {
-            const metadata = await whatsapp.getGroupMetadata(group)
-            const adminJids = metadata.participants
-              .filter((p) => p.role === 'admin' || p.role === 'superadmin')
-              .map((p) => p.jid)
-            suite.cacheGroupAdmins(group, adminJids)
-            const aliases = suite.resolveAliases(sender)
-            senderIsAdmin = aliases.some((a) => isAdmin(metadata, a))
-          } catch {
-            senderIsAdmin = false
-          }
-        }
-        if (senderIsAdmin) return
-
-        const isMediaMsg = Boolean(
-          message.media?.kind === 'image' ||
-          message.media?.kind === 'sticker' ||
-          message.media?.kind === 'video',
-        )
-        const activeSpack = getSpackSession(group)
-        const isSpackMedia = Boolean(
-          isMediaMsg &&
-          activeSpack &&
-          (!activeSpack.actorJid || isSameJid(activeSpack.actorJid, sender)),
-        )
-
-        const spamEval = automod.antispam && !isSpackMedia
-          ? suite.evaluateDetailedSpam(group, sender, text || '', undefined, undefined, isMediaMsg)
-          : { violated: false, tier: 0 as const, shouldWarn: false }
-        const isSpam = spamEval.violated
-
-        let linkEval: ReturnType<typeof evaluateMessageLinks> | undefined
-        if (automod.antilink && text) {
-          const inviteLink = await suite.getCachedGroupInviteLink(group, async () => {
-            if (whatsapp.getGroupInviteLink) {
-              return await whatsapp.getGroupInviteLink(group)
-            }
-            return undefined
-          })
-          linkEval = evaluateMessageLinks(text, inviteLink)
-        }
-
-        const isLinkForbidden = Boolean(linkEval?.hasForbiddenLinks)
-        const isToxicContent = automod.antitoxic && text ? isToxic(text) : false
-
-        if (!isSpam && !isLinkForbidden && !isToxicContent) return
-
-        // Dry-run gate: jika group safety mode adalah dry-run, serahkan ke logger case dan jangan lakukan aksi destruktif automod
-        if (isSafetyDryRun(context.services, group)) {
-          context.logger.info(
-            { groupJid: group, senderJid: sender, isSpam, isLinkForbidden, isToxicContent },
-            'automod action suppressed by active safety dry-run',
-          )
-          return
-        }
-
-        // Cek Antispam
-        if (isSpam) {
-          if (whatsapp.deleteMessage) {
-            try {
-              await whatsapp.deleteMessage(group, message.rawKey ?? { id: message.id, remoteJid: group, participant: sender })
-            } catch (err) {
-              context.logger.warn({ err, groupJid: group }, 'failed to delete spam message')
-            }
-          }
-          const phone = normalizePhone(sender)
-          if (spamEval.tier === 1 && spamEval.shouldWarn) {
-            await whatsapp.sendText(
-              group,
-              `⚠️ @${phone} Tenang dulu! Terdeteksi spam / pesan berulang terlalu cepat.`,
-              { mentions: [sender] },
-            )
-          } else if (spamEval.tier === 2) {
-            suite.mute(group, sender, whatsapp.userJid ?? 'system', 5 * 60 * 1000)
-            await whatsapp.sendText(
-              group,
-              `⚠️ @${phone} terdeteksi spam terus menerus dan di-mute otomatis selama 5 menit.`,
-              { mentions: [sender] },
-            )
-          }
-          return
-        }
-
-        // Cek Antilink
-        if (isLinkForbidden) {
-          if (whatsapp.deleteMessage) {
-            try {
-              await whatsapp.deleteMessage(group, message.rawKey ?? { id: message.id, remoteJid: group, participant: sender })
-            } catch (err) {
-              context.logger.warn({ err, groupJid: group }, 'failed to delete link message')
-            }
-          }
-          const phone = normalizePhone(sender)
-          await whatsapp.sendText(
-            group,
-            `⚠️ Dilarang mengirim tautan/link di grup ini, @${phone}. Pesanmu telah dihapus.`,
-            { mentions: [sender] },
-          )
-          return
-        }
-
-        // Cek Antitoxic
-        if (isToxicContent) {
-          context.logger.info({ groupJid: group, senderJid: sender }, 'toxic message deleted silently by automod')
-          try {
-            if (whatsapp.deleteMessage) {
-              await whatsapp.deleteMessage(group, message.rawKey ?? { id: message.id, remoteJid: group, participant: sender })
-            }
-          } catch (err) {
-            context.logger.warn({ err, groupJid: group }, 'failed to delete toxic message')
-          }
-          return
-        }
-      })
     },
   }
 }

@@ -44,6 +44,8 @@ export interface CoreMessage {
   readonly senderJid?: string
   readonly mentionedJids?: readonly string[]
   readonly text?: string
+  /** Teks permukaan moderasi: caption/poll/contact/location/event/interaktif + hasil edit. Tidak dipakai dispatch command/AI. */
+  readonly moderationText?: string
   readonly buttonId?: string
   readonly quotedText?: string
   readonly quotedMessageId?: string

@@ -21,7 +21,7 @@ Skenario: **full** — permukaan terluas yang bisa dihidupkan produksi (semua fl
 | `MENFESS_ENABLED` | `true` |
 | `REMOVEBG_API_KEY` terset | `tidak (maka !removebg hidden)` |
 
-Total: **231 command** (163 terlihat di `!menu`, 68 hidden).
+Total: **236 command** (168 terlihat di `!menu`, 68 hidden).
 
 ## Cara baca
 
@@ -29,7 +29,7 @@ Total: **231 command** (163 terlihat di `!menu`, 68 hidden).
 - Penanda `[hidden]` = command tersembunyi dari menu utama tapi tetap bisa dipakai.
 - Kolom **Akses** diturunkan dari `permission` registry: Member = tanpa permission, Admin grup = `group.admin`, Owner = `bot.owner`, Developer = `developer.mode.*`.
 - Kolom **Kondisi** = kondisi `src/index.ts` yang menghidupkan plugin pemilik command. `Selalu` = diregistrasi tanpa kondisi.
-- Kolom **Contoh** diambil dari `COMMAND_HELP_MAP` bila ada; 150 dari 231 command belum punya entri bantuan di sana dan ditandai '—' — contoh TIDAK dikarang.
+- Kolom **Contoh** diambil dari `COMMAND_HELP_MAP` bila ada; 155 dari 236 command belum punya entri bantuan di sana dan ditandai '—' — contoh TIDAK dikarang.
 
 ## Catatan penting
 
@@ -46,11 +46,15 @@ Nama-nama ini diklaim katalog lama (terakhir diubah 2026-10-10) tetapi tidak ter
 - **tools** (17): `!bookmark`, `!bookmarks`, `!calc`, `!convert`, `!features`, `!find`, `!forget`, `!knowledge`, `!knowledgeexport`, `!lirik`, `!privacy`, `!quote`, `!setknowledge`, `!source`, `!status`, `!text2img`, `!uptime`
 - **your-character** (12): `!cancel`, `!character`, `!consent`, `!daftar`, `!deletecharacter`, `!guider`, `!pause`, `!retry`, `!savecharacter`, `!scene`, `!setscene`, `!timerp`
 
-## community (1)
+## community (5)
 
 | Command | Akses | Kondisi | Fungsi | Contoh |
 |---|---|---|---|---|
+| `!createrole` (addrole, buatrole) | Member | Selalu | Buat peran kustom (Moderator/Owner): !createrole <nama> [emoji=..] [mentionable=on\|off] [realm=ooc\|ic] [rank=0-59] | — |
+| `!deleterole` (delrole, hapusrole) | Member | Selalu | Hapus peran kustom (Moderator/Owner) | — |
 | `!role` (peran, roles) | Member | Selalu | Melihat dan mengelola peran OOC, IC, serta hak akses komunitas | — |
+| `!tag` (tagrole) | Member | Selalu | Mention anggota berperan tertentu di grup ini: !tag <peran> [pesan] | — |
+| `!tagoptout` | Member | Selalu | Tolak/terima mention dari tag peran: !tagoptout <on\|off\|status> | — |
 
 ## developer (31)
 
@@ -146,7 +150,7 @@ Nama-nama ini diklaim katalog lama (terakhir diubah 2026-10-10) tetapi tidak ter
 | `!bypass` (openlink, unshort) | Member | BOT_PROFILE=general | Bypass shortlink atau unshorten URL (bit.ly, dub.sh, sfl.gl, sub2unlock, rekonise) | Format: !bypass <tautan pemendek> |
 | `!terabox` (tb) | Member | BOT_PROFILE=general | Ekstrak file atau stream video dari TeraBox | Format: !terabox <tautan berkas TeraBox> |
 
-## moderation (57)
+## moderation (58)
 
 | Command | Akses | Kondisi | Fungsi | Contoh |
 |---|---|---|---|---|
@@ -180,7 +184,7 @@ Nama-nama ini diklaim katalog lama (terakhir diubah 2026-10-10) tetapi tidak ter
 | `!setwelcome` | Admin grup | Selalu | Set a custom welcome message for the current group | — |
 | `!spstatus` [hidden] | Admin grup | Selalu | Cek status SP (Pasal 34) & jadwal re-entry member | — |
 | `!unlock` | Admin grup | Selalu | Buka kunci grup (semua anggota dapat mengirim pesan) | Cukup ketik !unlock oleh admin grup. |
-| `!antilink` | Admin grup | Selalu | Aktifkan atau nonaktifkan filter link otomatis | Format: !antilink on (untuk mengaktifkan) atau !antilink off (untuk mematikan). |
+| `!antilink` | Admin grup | Selalu | Filter link otomatis: on (admin bebas), strict (admin ikut kena), off, status | Format: !antilink on (untuk mengaktifkan) atau !antilink off (untuk mematikan). |
 | `!cancelsp` (batalsp) [hidden] | Admin grup | Selalu | Batalkan jadwal auto re-entry SP atau reset level SP member | — |
 | `!clearwelcome` | Admin grup | Selalu | Clear the custom welcome message for the current group | — |
 | `!antispam` | Admin grup | Selalu | Aktifkan atau nonaktifkan filter anti-spam otomatis | Format: !antispam on atau !antispam off. |
@@ -200,6 +204,7 @@ Nama-nama ini diklaim katalog lama (terakhir diubah 2026-10-10) tetapi tidak ter
 | `!modstatus` [hidden] | Admin grup | Selalu | Show guarded moderation action status | — |
 | `!setmodmode` [hidden] | Admin grup | Selalu | Set guarded moderation mode for this group (off, dry-run, live) | — |
 | `!auditverify` | Admin grup | Selalu | Verifikasi keutuhan cryptographic hash chain log audit moderasi | — |
+| `!automod` (filter, filters) | Admin grup | Selalu | Lihat ringkasan filter otomatis grup (antilink/antispam/antitoxic/banstc/antiraid) | — |
 | `!reaksi` | Admin grup | Selalu | Aktifkan/nonaktifkan reaksi emoji spontan Chlona di grup ini | — |
 | `!setkotaksaran` (setsaran, setsuggestionbox) | Owner | SUGGEST_ENABLED=true | Atur grup ini sebagai kotak penampung saran (Owner). | — |
 | `!setreportbox` (setkotaklapor) | Owner | SUGGEST_ENABLED=true | Atur grup ini sebagai kotak penampung laporan pelanggaran (Owner). | — |
@@ -322,4 +327,4 @@ Nama-nama ini diklaim katalog lama (terakhir diubah 2026-10-10) tetapi tidak ter
 | `!setmenfess` (menfessquota, setkuotamenfess, setmenfes) [hidden] | Owner | MENFESS_ENABLED=true, BOT_PROFILE=general | Atur kuota harian Menfess untuk pengguna tertentu (Owner only). | — |
 | `!sholat` | Member | BOT_PROFILE=general | Cek jadwal sholat hari ini atau kelola reminder grup | Format: !sholat <nama kota> |
 
-Total: 231 command terdaftar (skenario full, profil general). Regenerasi: `node scripts/generate-command-catalog.mjs`.
+Total: 236 command terdaftar (skenario full, profil general). Regenerasi: `node scripts/generate-command-catalog.mjs`.

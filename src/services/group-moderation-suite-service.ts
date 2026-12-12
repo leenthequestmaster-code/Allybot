@@ -19,10 +19,19 @@ export interface MutedRecord {
   readonly mutedAt: number
 }
 
+export type AntilinkMode = 'off' | 'on' | 'strict'
+
 export interface AutomodSettings {
   readonly antilink: boolean
+  readonly antilinkMode: AntilinkMode
   readonly antispam: boolean
   readonly antitoxic: boolean
+}
+
+export interface AutomodWarnResult {
+  readonly count: number
+  readonly limit: number
+  readonly reachedLimit: boolean
 }
 
 export type BanStcMode = 'off' | 'on' | 'strict'
@@ -51,6 +60,8 @@ export class GroupModerationSuiteService implements Service {
     expiresAt: number
   }>()
   private readonly groupAdminsCache = new Map<string, { adminJids: Set<string>; expiresAt: number }>()
+  private readonly automodNoticeAt = new Map<string, number>()
+  private readonly automodGroupNoticeAt = new Map<string, number>()
   private readonly gcTimer: NodeJS.Timeout
   private services: ServiceRegistryLike | undefined
 
@@ -143,7 +154,23 @@ export class GroupModerationSuiteService implements Service {
         antiraid_enabled INTEGER NOT NULL DEFAULT 1,
         updated_at INTEGER NOT NULL
       );
+
+      CREATE TABLE IF NOT EXISTS group_automod_warns (
+        group_jid TEXT NOT NULL,
+        user_key TEXT NOT NULL,
+        count INTEGER NOT NULL DEFAULT 0,
+        last_reason TEXT,
+        updated_at INTEGER NOT NULL,
+        expires_at INTEGER NOT NULL,
+        PRIMARY KEY (group_jid, user_key)
+      );
     `)
+    // Migrasi guarded: mode antilink strict (admin ikut kena).
+    const cols = this.db.prepare('PRAGMA table_info(group_automod_settings)').all() as Array<{ name: string }>
+    if (!cols.some((c) => c.name === 'antilink_mode')) {
+      this.db.exec("ALTER TABLE group_automod_settings ADD COLUMN antilink_mode TEXT NOT NULL DEFAULT 'off'")
+      this.db.exec("UPDATE group_automod_settings SET antilink_mode = CASE WHEN antilink = 1 THEN 'on' ELSE 'off' END")
+    }
   }
 
   // --- User Identities (JID <-> LID Mapping) ---
@@ -357,21 +384,85 @@ export class GroupModerationSuiteService implements Service {
   }
 
   isBanned(groupJid: string, targetJid: string): boolean {
+    // Exact alias match saja. LIKE substring lama bisa mem-ban orang lain
+    // yang nomornya mengandung digit target.
     const aliases = this.resolveAliases(targetJid)
     const placeholders = aliases.map(() => '?').join(',')
-    const bare = targetJid.split('@')[0]?.split(':')[0]?.replace(/[^0-9]/g, '') ?? ''
-    
-    let row: unknown
-    if (bare.length >= 7) {
-      row = this.db
-        .prepare(`SELECT 1 FROM group_blacklist WHERE group_jid = ? AND (target_jid IN (${placeholders}) OR target_jid LIKE ?) LIMIT 1`)
-        .get(groupJid, ...aliases, `%${bare}%`)
-    } else {
-      row = this.db
-        .prepare(`SELECT 1 FROM group_blacklist WHERE group_jid = ? AND target_jid IN (${placeholders}) LIMIT 1`)
-        .get(groupJid, ...aliases)
-    }
+    const row = this.db
+      .prepare(`SELECT 1 FROM group_blacklist WHERE group_jid = ? AND target_jid IN (${placeholders}) LIMIT 1`)
+      .get(groupJid, ...aliases)
     return Boolean(row)
+  }
+
+  /**
+   * Kunci user kanonik untuk spam/strike/warn/quarantine: PN bila alias
+   * diketahui, selain itu JID utuh (LID tetap @lid). Digits-only lama
+   * memecah hitungan LID vs PN orang yang sama.
+   */
+  canonicalUserKey(identifier: string): string {
+    const aliases = this.resolveAliases(identifier)
+    const pn = aliases.find((a) => a.endsWith('@s.whatsapp.net'))
+    if (pn) return pn.split(':')[0]!
+    const clean = identifier.trim().split(':')[0]!
+    if (clean.includes('@')) return clean
+    return `${clean}@s.whatsapp.net`
+  }
+
+  addAutomodWarn(groupJid: string, senderJid: string, reason: string, now = Date.now()): AutomodWarnResult {
+    const userKey = this.canonicalUserKey(senderJid)
+    const limit = this.getWarnLimit(groupJid)
+    const ttlMs = 24 * 60 * 60 * 1000
+    const tx = this.db.transaction((): number => {
+      const row = this.db
+        .prepare('SELECT count, expires_at FROM group_automod_warns WHERE group_jid = ? AND user_key = ?')
+        .get(groupJid, userKey) as { count: number; expires_at: number } | undefined
+      const count = row && row.expires_at > now ? row.count + 1 : 1
+      this.db
+        .prepare(
+          `INSERT INTO group_automod_warns (group_jid, user_key, count, last_reason, updated_at, expires_at)
+           VALUES (@groupJid, @userKey, @count, @reason, @now, @expiresAt)
+           ON CONFLICT(group_jid, user_key) DO UPDATE SET
+             count = excluded.count, last_reason = excluded.last_reason,
+             updated_at = excluded.updated_at, expires_at = excluded.expires_at`,
+        )
+        .run({ groupJid, userKey, count, reason, now, expiresAt: now + ttlMs })
+      return count
+    })
+    const count = tx()
+    return { count, limit, reachedLimit: count >= limit }
+  }
+
+  getAutomodWarnCount(groupJid: string, senderJid: string, now = Date.now()): number {
+    const userKey = this.canonicalUserKey(senderJid)
+    const row = this.db
+      .prepare('SELECT count, expires_at FROM group_automod_warns WHERE group_jid = ? AND user_key = ?')
+      .get(groupJid, userKey) as { count: number; expires_at: number } | undefined
+    return row && row.expires_at > now ? row.count : 0
+  }
+
+  clearAutomodWarns(groupJid: string, senderJid: string): void {
+    this.db
+      .prepare('DELETE FROM group_automod_warns WHERE group_jid = ? AND user_key = ?')
+      .run(groupJid, this.canonicalUserKey(senderJid))
+  }
+
+  /** Cooldown pengumuman automod: per user+filter 60 dtk, per grup 10 dtk. */
+  shouldSendAutomodNotice(groupJid: string, senderJid: string, filter: string, now = Date.now()): boolean {
+    const userKey = `${groupJid}:${this.canonicalUserKey(senderJid)}:${filter}`
+    const lastUser = this.automodNoticeAt.get(userKey) ?? 0
+    const lastGroup = this.automodGroupNoticeAt.get(groupJid) ?? 0
+    if (now - lastUser < 60_000 || now - lastGroup < 10_000) return false
+    this.automodNoticeAt.set(userKey, now)
+    this.automodGroupNoticeAt.set(groupJid, now)
+    if (this.automodNoticeAt.size > 2000) {
+      for (const [k, v] of this.automodNoticeAt) if (now - v > 120_000) this.automodNoticeAt.delete(k)
+    }
+    return true
+  }
+
+  clearSpamBucket(groupJid: string, senderJid: string): void {
+    this.detailedSpamBuckets.delete(`${groupJid}:${this.canonicalUserKey(senderJid)}`)
+    this.spamHistory.delete(`${groupJid}:${senderJid.split(':')[0]}`)
   }
 
   getRecentGroupMessageIds(groupJid: string, limit: number): string[] {
@@ -538,6 +629,28 @@ export class GroupModerationSuiteService implements Service {
   }
 
   // --- Auto Mod Filters ---
+  setAntilinkMode(groupJid: string, mode: AntilinkMode): void {
+    const now = Date.now()
+    const current = this.getAutomod(groupJid)
+    this.db
+      .prepare(
+        `INSERT INTO group_automod_settings (group_jid, antilink, antispam, antitoxic, antilink_mode, updated_at)
+         VALUES (@groupJid, @antilink, @antispam, @antitoxic, @mode, @now)
+         ON CONFLICT(group_jid) DO UPDATE SET
+           antilink = excluded.antilink,
+           antilink_mode = excluded.antilink_mode,
+           updated_at = excluded.updated_at`,
+      )
+      .run({
+        groupJid,
+        antilink: mode === 'off' ? 0 : 1,
+        antispam: current.antispam ? 1 : 0,
+        antitoxic: current.antitoxic ? 1 : 0,
+        mode,
+        now,
+      })
+  }
+
   setAutomod(groupJid: string, filter: 'antilink' | 'antispam' | 'antitoxic', enabled: boolean): void {
     const now = Date.now()
     const current = this.getAutomod(groupJid)
@@ -547,15 +660,19 @@ export class GroupModerationSuiteService implements Service {
 
     this.db
       .prepare(
-        `INSERT INTO group_automod_settings (group_jid, antilink, antispam, antitoxic, updated_at)
-         VALUES (@groupJid, @antilink, @antispam, @antitoxic, @now)
+        `INSERT INTO group_automod_settings (group_jid, antilink, antispam, antitoxic, antilink_mode, updated_at)
+         VALUES (@groupJid, @antilink, @antispam, @antitoxic, @mode, @now)
          ON CONFLICT(group_jid) DO UPDATE SET
            antilink = excluded.antilink,
            antispam = excluded.antispam,
            antitoxic = excluded.antitoxic,
+           antilink_mode = excluded.antilink_mode,
            updated_at = excluded.updated_at`,
       )
-      .run({ groupJid, antilink, antispam, antitoxic, now })
+      .run({
+        groupJid, antilink, antispam, antitoxic, now,
+        mode: filter === 'antilink' ? (enabled ? 'on' : 'off') : current.antilinkMode,
+      })
   }
 
   ensureGroupDefaults(
@@ -565,11 +682,12 @@ export class GroupModerationSuiteService implements Service {
     const now = Date.now()
     this.db
       .prepare(
-        `INSERT OR IGNORE INTO group_automod_settings (group_jid, antilink, antispam, antitoxic, updated_at)
-         VALUES (@groupJid, @antilink, @antispam, @antitoxic, @now)`,
+        `INSERT OR IGNORE INTO group_automod_settings (group_jid, antilink, antispam, antitoxic, antilink_mode, updated_at)
+         VALUES (@groupJid, @antilink, @antispam, @antitoxic, @mode, @now)`,
       )
       .run({
         groupJid,
+        mode: defaults.antilink ? 'on' : 'off',
         antilink: defaults.antilink ? 1 : 0,
         antispam: defaults.antispam ? 1 : 0,
         antitoxic: defaults.antitoxic ? 1 : 0,
@@ -589,11 +707,15 @@ export class GroupModerationSuiteService implements Service {
 
   getAutomod(groupJid: string): AutomodSettings {
     const row = this.db
-      .prepare('SELECT antilink, antispam, antitoxic FROM group_automod_settings WHERE group_jid = ?')
-      .get(groupJid) as { antilink: number; antispam: number; antitoxic: number } | undefined
-
+      .prepare('SELECT antilink, antispam, antitoxic, antilink_mode FROM group_automod_settings WHERE group_jid = ?')
+      .get(groupJid) as { antilink: number; antispam: number; antitoxic: number; antilink_mode: string | null } | undefined
+    const mode: AntilinkMode =
+      row?.antilink_mode === 'strict' || row?.antilink_mode === 'on' || row?.antilink_mode === 'off'
+        ? row.antilink_mode
+        : row?.antilink ? 'on' : 'off'
     return {
-      antilink: Boolean(row?.antilink),
+      antilink: mode !== 'off',
+      antilinkMode: mode,
       antispam: Boolean(row?.antispam),
       antitoxic: Boolean(row?.antitoxic),
     }
@@ -728,8 +850,7 @@ export class GroupModerationSuiteService implements Service {
 
   // --- Sticker Strikes (1h TTL) ---
   addStickerStrike(groupJid: string, senderJid: string, ttlMs = 3_600_000, now = Date.now()): number {
-    const clean = senderJid.split('@')[0].split(':')[0].replace(/[^0-9]/g, '')
-    const key = `${groupJid}:${clean}`
+    const key = `${groupJid}:${this.canonicalUserKey(senderJid)}`
     const cur = this.stickerStrikes.get(key)
     const count = cur && cur.expiresAt > now ? cur.count + 1 : 1
     const expiresAt = now + ttlMs
@@ -738,8 +859,7 @@ export class GroupModerationSuiteService implements Service {
   }
 
   clearStickerStrikes(groupJid: string, senderJid: string): void {
-    const clean = senderJid.split('@')[0].split(':')[0].replace(/[^0-9]/g, '')
-    this.stickerStrikes.delete(`${groupJid}:${clean}`)
+    this.stickerStrikes.delete(`${groupJid}:${this.canonicalUserKey(senderJid)}`)
   }
 
   // --- Join Velocity Guard & Newcomer Media Quarantine (24h Window) ---
@@ -756,10 +876,9 @@ export class GroupModerationSuiteService implements Service {
     win.timestamps = win.timestamps.filter((t) => t > cutoff)
 
     for (const jid of participants) {
-      const clean = jid.split('@')[0].split(':')[0].replace(/[^0-9]/g, '')
-      if (!clean) continue
+      if (!jid.trim()) continue
       win.timestamps.push(now)
-      const qKey = `${groupJid}:${clean}`
+      const qKey = `${groupJid}:${this.canonicalUserKey(jid)}`
       this.newcomerQuarantine.set(qKey, { joinedAt: now, expiresAt: now + quarantineMs })
     }
 
@@ -771,8 +890,7 @@ export class GroupModerationSuiteService implements Service {
   }
 
   isQuarantined(groupJid: string, senderJid: string, now = Date.now()): boolean {
-    const clean = senderJid.split('@')[0].split(':')[0].replace(/[^0-9]/g, '')
-    const key = `${groupJid}:${clean}`
+    const key = `${groupJid}:${this.canonicalUserKey(senderJid)}`
     const q = this.newcomerQuarantine.get(key)
     if (!q) return false
     if (q.expiresAt <= now) {
@@ -783,8 +901,7 @@ export class GroupModerationSuiteService implements Service {
   }
 
   removeQuarantine(groupJid: string, senderJid: string): void {
-    const clean = senderJid.split('@')[0].split(':')[0].replace(/[^0-9]/g, '')
-    this.newcomerQuarantine.delete(`${groupJid}:${clean}`)
+    this.newcomerQuarantine.delete(`${groupJid}:${this.canonicalUserKey(senderJid)}`)
   }
 
   // --- Sliding-Window + Duplicate Text Hash Anti-Spam ---
@@ -808,8 +925,7 @@ export class GroupModerationSuiteService implements Service {
     shouldWarn: boolean
     reason?: 'rate_limit' | 'duplicate_hash'
   } {
-    const clean = senderJid.split('@')[0].split(':')[0].replace(/[^0-9]/g, '')
-    const key = `${groupJid}:${clean}`
+    const key = `${groupJid}:${this.canonicalUserKey(senderJid)}`
     const ttl = Math.max(config.muteDurationMs, config.warningCooldownMs * 2, 30_000)
 
     let b = this.detailedSpamBuckets.get(key)
