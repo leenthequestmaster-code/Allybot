@@ -150,6 +150,15 @@ async function main(): Promise<void> {
     }),
   )
   framework.registerService(new SandboxComputeService())
+  // Limit free vs Donatur: satu QuotaService untuk semua gate fitur
+  // + pool token chat. Mode dari config (default shadow).
+  const quotaService = new QuotaService(config.DATABASE_PATH, logger, {
+    botOwnerJid: config.BOT_OWNER_JID,
+    additionalOwnerJids: parseAdditionalOwnerJids(config.BOT_ADDITIONAL_OWNER_JIDS),
+    mode: config.QUOTA_MODE,
+    freeTokenPoolLimitTokens: config.AI_DAILY_USAGE_LIMIT_TOKENS,
+    donatorTokenLimitTokens: config.QUOTA_DONATOR_TOKEN_LIMIT_TOKENS,
+  })
   const agentService = new AllysseaAgentService({
     baseUrl: config.AI_BASE_URL,
     modelId: config.AI_MODEL,
@@ -158,6 +167,7 @@ async function main(): Promise<void> {
     dailyUsageLimitTokens: config.AI_DAILY_USAGE_LIMIT_TOKENS,
     dailyUsageDbPath: config.DATABASE_PATH,
     toolRouterEnabled: config.AGENT_TOOL_ROUTER_ENABLED,
+    quotaService,
     logger,
   })
   framework.registerService(agentService)
@@ -181,7 +191,7 @@ async function main(): Promise<void> {
   })
   framework.registerService(arcadeService)
   framework.registerService(new DownloaderService())
-  framework.registerService(new QuotaService(config.DATABASE_PATH, logger, { botOwnerJid: config.BOT_OWNER_JID }))
+  framework.registerService(quotaService)
   const chatHistoryService = new ChatHistoryService(logger, { redis, allybotMemory })
   framework.registerService(chatHistoryService)
   whatsapp.onMessage(async (msg) => {
@@ -256,7 +266,9 @@ async function main(): Promise<void> {
     cooldownMs: config.VIDEO_COOLDOWN_MS,
     dailyLimit: config.VIDEO_DAILY_LIMIT,
     // G1 (P1): !vid ikut limit harian AI (gate di VideoService.enqueue).
-    dailyUsageGate: { isDailyCapReached: () => agentService.isDailyUsageLimitReached() },
+    dailyUsageGate: { isDailyCapReached: (senderJid?: string) => agentService.isDailyUsageLimitReached(undefined, senderJid) },
+    // Bucket ai_video (free 1 / donatur 5 di enforce; shadow mencatat).
+    quotaService,
   }))
   framework.registerPlugin(createSentryPlugin(sentry))
   framework.registerPlugin(technicalPlugin)

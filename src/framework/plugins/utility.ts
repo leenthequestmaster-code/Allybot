@@ -1,8 +1,59 @@
+import { existsSync, readFileSync, statSync } from 'node:fs'
+import { extname, resolve } from 'node:path'
 import type { CommandContext, CommandDefinition, Plugin } from '../contracts.js'
 import { commandDescription } from '../command-copy.js'
 import { registerUtilityFunCommands } from './utility-fun.js'
 import { TypoGuard } from '../typo-guard.js'
 import type { QuotaService } from '../../services/quota-service.js'
+import { MsgBuilder } from '../msg-builder.js'
+
+/**
+ * Tujuan donasi e-wallet !donasi: nomor DANA/GoPay yang Vallen
+ * berikan eksplisit untuk dipublikasikan di bot (13 Des 2026).
+ */
+export const DONATE_EWALLET_NUMBER = '083197859955'
+
+/**
+ * Slot gambar QRIS !donasi (QRIS ditunda Vallen, 13 Des 2026):
+ * path dari env DONATE_QRIS_IMAGE_PATH, atau default
+ * data/donate-qris.png relatif direktori kerja bot. Gambar hanya
+ * dikirim bila file terpasang; bila belum, QRIS tidak diiklankan
+ * di deskripsi donasi.
+ */
+export const DEFAULT_DONATE_QRIS_IMAGE_PATH = 'data/donate-qris.png'
+
+export function resolveDonateQrisImagePath(
+  env: NodeJS.ProcessEnv = process.env,
+  cwd: string = process.cwd(),
+): string {
+  const configured = env.DONATE_QRIS_IMAGE_PATH?.trim()
+  return resolve(cwd, configured || DEFAULT_DONATE_QRIS_IMAGE_PATH)
+}
+
+function readDonateQrisImage(env: NodeJS.ProcessEnv = process.env): { data: Uint8Array; mimeType: string } | undefined {
+  try {
+    const path = resolveDonateQrisImagePath(env)
+    if (!existsSync(path)) return undefined
+    const size = statSync(path).size
+    if (size <= 0 || size > 5 * 1024 * 1024) return undefined
+    const ext = extname(path).toLowerCase()
+    const mimeType = ext === '.jpg' || ext === '.jpeg'
+      ? 'image/jpeg'
+      : ext === '.webp'
+        ? 'image/webp'
+        : 'image/png'
+    return { data: new Uint8Array(readFileSync(path)), mimeType }
+  } catch {
+    return undefined
+  }
+}
+
+function buildDonateOwnerChatUrl(botOwnerJid?: string): string | undefined {
+  if (!botOwnerJid) return undefined
+  const digits = (botOwnerJid.split('@')[0]?.split(':')[0] ?? '').replace(/[^0-9]/g, '')
+  if (digits.length < 8) return undefined
+  return `https://wa.me/${digits}`
+}
 
 const MAX_QUERY_LENGTH = 80
 const MAX_REPLY_LENGTH = 3_500
@@ -413,25 +464,75 @@ export const utilityPlugin: Plugin = {
             ? '🌟 *Status:* Donator Seumur Hidup (Aktif)'
             : '⚪ *Status:* Member Regular'
 
-        await commandContext.reply([
-          '*Donasi Allyssea*',
-          statusText,
-          '',
-          'Dukung server VPS Allybot agar tetap aktif 24/7 bebas gangguan.',
-          '• *Donasi*    : Seikhlasnya',
-          '• *Masa Aktif*: Seumur Hidup (Lifetime)',
-          '',
-          '🎁 *Keuntungan Donator:*',
-          '• Akses fitur aktivator Alight Motion (`!am`)',
-          '• Limit harian download & play tanpa batas (Regular: 10x/hari)',
-          '• Prioritas proses antrean downloader',
-          '',
+        const qrisImage = readDonateQrisImage()
+        const prefix = commandContext.prefix
+        const caraDonasi = [
           '💳 *Cara Donasi:*',
-          '1. Transfer seikhlasnya via E-Wallet (Dana/GoPay/OVO/BCA).',
-          '2. Kontak Owner untuk tujuan transfer: wa.me/6283197859955',
-          '3. Kirim bukti transfer via `!report` atau DM Owner.',
-          '*© Allyssea Roleplay Community*',
-        ].join('\n'))
+          `1. Transfer seikhlasnya ke DANA / GoPay: *${DONATE_EWALLET_NUMBER}*`,
+          ...(qrisImage
+            ? ['   Atau scan QRIS pada gambar yang kukirim sesudah pesan ini.']
+            : []),
+          `2. Kirim bukti pembayaran: kirim foto bukti dengan caption \`${prefix}report bukti donasi\`.`,
+          '3. Status Donator diaktifkan Owner sesudah bukti terverifikasi.',
+          '',
+          '❓ *Metode pembayaran lain / mau bertanya?* Hubungi Owner lewat tombol *Chat Owner* di bawah.',
+        ]
+
+        const builder = MsgBuilder.to(commandContext.message.remoteJid)
+          .text([
+            '*Donasi Allyssea*',
+            statusText,
+            '',
+            'Dukung operasional Allybot agar tetap aktif 24/7 untuk komunitas.',
+            '• *Donasi* : Seikhlasnya',
+            '• *Masa Aktif* : Seumur Hidup (Lifetime)',
+            '',
+            '🎁 *Keuntungan Donatur:*',
+            '• Pin, Pixiv, putar lagu, !hd, download, TTS & pesan suara tanpa batas harian',
+            '• Gambar AI 20x/hari dan video AI 5x/hari (Regular: 5x dan 1x)',
+            '• Jatah chat AI pribadi 10 juta token/hari, tidak ikut pool bersama',
+            '• Akses fitur aktivator Alight Motion (`!am`)',
+            '',
+            ...caraDonasi,
+          ].join('\n'))
+          .footer('© Allyssea Roleplay Community')
+          .button({
+            type: 'copy',
+            text: 'Salin Nomor DANA/GoPay',
+            code: DONATE_EWALLET_NUMBER,
+          })
+          .button({
+            type: 'reply',
+            id: `${prefix}report`,
+            text: '🧾 Kirim Bukti Pembayaran',
+          })
+        const ownerUrl = buildDonateOwnerChatUrl(commandContext.config.botOwnerJid)
+        if (ownerUrl) {
+          builder.button({
+            type: 'url',
+            text: '👤 Chat Owner',
+            url: ownerUrl,
+          })
+        }
+        builder.button({
+          type: 'reply',
+          id: `${prefix}listdonatur`,
+          text: '🌟 Hall of Fame Donatur',
+        })
+        await builder.send(commandContext.whatsapp)
+
+        if (qrisImage && commandContext.whatsapp.sendMedia) {
+          try {
+            await commandContext.whatsapp.sendMedia(commandContext.message.remoteJid, {
+              kind: 'image',
+              data: qrisImage.data,
+              mimeType: qrisImage.mimeType,
+              caption: 'QRIS Donasi Allyssea — nominal seikhlasnya. Terima kasih sudah mendukung! 🌳',
+            })
+          } catch (error) {
+            commandContext.logger.warn({ error }, 'donasi QRIS image send failed')
+          }
+        }
       },
     })
 
@@ -469,7 +570,10 @@ export const utilityPlugin: Plugin = {
           await commandContext.reply('Nomor atau target pengguna tidak valid.')
           return
         }
-        const targetJid = `${cleanPhone}@s.whatsapp.net`
+        // Mention LID dipertahankan apa adanya: QuotaService
+        // mengkanonikkan LID<->PN via identity_map. Mengubah digit
+        // LID jadi @s.whatsapp.net menciptakan nomor palsu.
+        const targetJid = rawTarget.includes('@') ? rawTarget : `${cleanPhone}@s.whatsapp.net`
         const note = commandContext.args.slice(2).join(' ') || undefined
 
         quotaService.setDonator(targetJid, enabled, note)

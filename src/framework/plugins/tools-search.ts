@@ -5,6 +5,7 @@ import type { RedisService } from '../../redis.js'
 import { createAiHandler } from '../../ai-handler.js'
 import { searchIllust, fetchImage, type PixivItem } from '../../services/pixiv.js'
 import { searchPinterestPage, fetchBuffer, type PinterestPin } from '../../services/pinterest.js'
+import { formatQuotaLimitMessage, type QuotaService } from '../../services/quota-service.js'
 
 const SEARCH_COOLDOWN_MS = 3_000
 const MAX_QUERY_LENGTH = 100
@@ -124,6 +125,17 @@ function canonicalPinterestId(pin: PinterestPin): string {
 
 function normalizeSearchQueryKey(query: string): string {
   return query.trim().toLowerCase().replace(/\s+/g, ' ')
+}
+
+function getOptionalQuota(commandContext: CommandContext): QuotaService | undefined {
+  try {
+    if (typeof commandContext.services?.has === 'function' && !commandContext.services.has('quota')) {
+      return undefined
+    }
+    return commandContext.services?.get<QuotaService>('quota')
+  } catch {
+    return undefined
+  }
 }
 
 function getOptionalRedis(commandContext: CommandContext): RedisService | undefined {
@@ -608,15 +620,16 @@ export function createToolsSearchPlugin(deps: ToolsSearchDependencies = {}): Plu
               try {
                 if (typeof commandContext.services?.has === 'function' && !commandContext.services.has('allyssea-agent')) return undefined
                 return commandContext.services.get('allyssea-agent') as unknown as {
-                  isDailyUsageLimitReached(): boolean
-                  assertDailyUsageAvailable(): void
-                  recordExternalUsage(inputTokens: number, outputTokens: number): void
+                  isDailyUsageLimitReached(dateWib?: string, senderJid?: string): boolean
+                  assertDailyUsageAvailable(dateWib?: string, senderJid?: string): void
+                  recordExternalUsage(inputTokens: number, outputTokens: number, dateWib?: string, senderJid?: string): void
                 }
               } catch {
                 return undefined
               }
             })()
-            if (gate?.isDailyUsageLimitReached()) {
+            const googleSenderJid = commandContext.message.senderJid ?? commandContext.message.remoteJid
+            if (gate?.isDailyUsageLimitReached(undefined, googleSenderJid)) {
               aiAnswer = snippets || `Hasil pencarian dapat dibuka di:\n${sourceUrl}`
             } else {
               const prompt = [
@@ -627,9 +640,10 @@ export function createToolsSearchPlugin(deps: ToolsSearchDependencies = {}): Plu
                 'Format jawaban langsung ke intinya (maksimal 2-3 paragraf atau beberapa poin penting).',
               ].join('\n\n')
               aiAnswer = await createAiHandler({
-                checkDailyUsageLimit: () => gate?.assertDailyUsageAvailable(),
-                onUsage: (inputTokens, outputTokens) => gate?.recordExternalUsage(inputTokens, outputTokens),
-              })(prompt)
+                checkDailyUsageLimit: (senderJid) => gate?.assertDailyUsageAvailable(undefined, senderJid),
+                onUsage: (inputTokens, outputTokens, senderJid) =>
+                  gate?.recordExternalUsage(inputTokens, outputTokens, undefined, senderJid),
+              })(prompt, { senderJid: googleSenderJid })
             }
           } catch {
             aiAnswer = snippets || `Hasil pencarian dapat dibuka di:\n${sourceUrl}`
@@ -817,9 +831,22 @@ export function createToolsSearchPlugin(deps: ToolsSearchDependencies = {}): Plu
           return
         }
 
+        // Bucket pin per gambar terkirim (free 50/hari WIB, donatur
+        // tanpa batas di enforce; shadow mencatat saja). Reservasi
+        // boleh parsial: sisa jatah 3 + minta 10 -> kirim 3.
+        const quotaService = getOptionalQuota(commandContext)
+        const quotaReservation = quotaService?.reserveQuota(senderJid, 'pin', parsed.count)
+        if (quotaReservation && !quotaReservation.ok) {
+          await commandContext.react('❌').catch(() => {})
+          await commandContext.reply(formatQuotaLimitMessage('pin', quotaReservation, commandContext.prefix))
+          return
+        }
+        const grantedCount = quotaReservation?.amount ?? parsed.count
+
         const redis = getOptionalRedis(commandContext)
-        const budget = await reserveImageBudget(commandContext, redis, chatJid, senderJid, parsed.count)
+        const budget = await reserveImageBudget(commandContext, redis, chatJid, senderJid, grantedCount)
         if (!budget.allowed) {
+          quotaService?.refundQuota(senderJid, 'pin', grantedCount)
           const limitLabel = budget.scope === 'group' ? 'grup (40 gambar/menit)' : 'kamu (20 gambar/menit)'
           await commandContext.react('❌').catch(() => {})
           await commandContext.reply(
@@ -840,7 +867,7 @@ export function createToolsSearchPlugin(deps: ToolsSearchDependencies = {}): Plu
           const seenKey = `imgseen:pinterest:${chatJid}:${normalizedQuery}`
 
           const batchResult = await collectUniqueBatch<PinterestPin>({
-            requestedCount: parsed.count,
+            requestedCount: grantedCount,
             claimKey,
             seenKey,
             redis,
@@ -935,8 +962,12 @@ export function createToolsSearchPlugin(deps: ToolsSearchDependencies = {}): Plu
         } finally {
           releaseClaims?.()
           inFlightBatch.delete(lockKey)
-          if (sentCount < parsed.count) {
-            await budget.refund(parsed.count - sentCount).catch(() => {})
+          // Commit hanya gambar yang benar-benar terkirim; sisa
+          // reservasi (gagal unduh/kirim) di-refund.
+          quotaService?.commitQuota(senderJid, 'pin', sentCount)
+          quotaService?.refundQuota(senderJid, 'pin', grantedCount - sentCount)
+          if (sentCount < grantedCount) {
+            await budget.refund(grantedCount - sentCount).catch(() => {})
           }
         }
       },
@@ -968,9 +999,20 @@ export function createToolsSearchPlugin(deps: ToolsSearchDependencies = {}): Plu
           return
         }
 
+        // Bucket pixiv per gambar terkirim (sama seperti pin).
+        const quotaService = getOptionalQuota(commandContext)
+        const quotaReservation = quotaService?.reserveQuota(senderJid, 'pixiv', parsed.count)
+        if (quotaReservation && !quotaReservation.ok) {
+          await commandContext.react('❌').catch(() => {})
+          await commandContext.reply(formatQuotaLimitMessage('pixiv', quotaReservation, commandContext.prefix))
+          return
+        }
+        const grantedCount = quotaReservation?.amount ?? parsed.count
+
         const redis = getOptionalRedis(commandContext)
-        const budget = await reserveImageBudget(commandContext, redis, chatJid, senderJid, parsed.count)
+        const budget = await reserveImageBudget(commandContext, redis, chatJid, senderJid, grantedCount)
         if (!budget.allowed) {
+          quotaService?.refundQuota(senderJid, 'pixiv', grantedCount)
           const limitLabel = budget.scope === 'group' ? 'grup (40 gambar/menit)' : 'kamu (20 gambar/menit)'
           await commandContext.react('❌').catch(() => {})
           await commandContext.reply(
@@ -991,7 +1033,7 @@ export function createToolsSearchPlugin(deps: ToolsSearchDependencies = {}): Plu
           const seenKey = `imgseen:pixiv:${chatJid}:${normalizedQuery}`
 
           const batchResult = await collectUniqueBatch<PixivItem>({
-            requestedCount: parsed.count,
+            requestedCount: grantedCount,
             claimKey,
             seenKey,
             redis,
@@ -1094,8 +1136,10 @@ export function createToolsSearchPlugin(deps: ToolsSearchDependencies = {}): Plu
         } finally {
           releaseClaims?.()
           inFlightBatch.delete(lockKey)
-          if (sentCount < parsed.count) {
-            await budget.refund(parsed.count - sentCount).catch(() => {})
+          quotaService?.commitQuota(senderJid, 'pixiv', sentCount)
+          quotaService?.refundQuota(senderJid, 'pixiv', grantedCount - sentCount)
+          if (sentCount < grantedCount) {
+            await budget.refund(grantedCount - sentCount).catch(() => {})
           }
         }
       },

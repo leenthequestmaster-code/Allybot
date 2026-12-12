@@ -72,10 +72,10 @@ export function createRekapPlugin(whatsapp: any, options: RekapPluginOptions = {
 
       // A-H2/G1: !rekap memakai ai-handler (bukan runMemberAgent) — ikut
       // limit harian yang sama. Service tidak ada (mode test) = gate nonaktif.
-      const getDailyUsageGate = (): { assertDailyUsageAvailable(): void; recordExternalUsage(inputTokens: number, outputTokens: number): void } | undefined => {
+      const getDailyUsageGate = (): { assertDailyUsageAvailable(dateWib?: string, senderJid?: string): void; recordExternalUsage(inputTokens: number, outputTokens: number, dateWib?: string, senderJid?: string): void } | undefined => {
         try {
           if (typeof context.services?.has === 'function' && !context.services.has('allyssea-agent')) return undefined
-          return context.services.get('allyssea-agent') as unknown as { assertDailyUsageAvailable(): void; recordExternalUsage(inputTokens: number, outputTokens: number): void }
+          return context.services.get('allyssea-agent') as unknown as { assertDailyUsageAvailable(dateWib?: string, senderJid?: string): void; recordExternalUsage(inputTokens: number, outputTokens: number, dateWib?: string, senderJid?: string): void }
         } catch {
           return undefined
         }
@@ -88,8 +88,9 @@ export function createRekapPlugin(whatsapp: any, options: RekapPluginOptions = {
         systemPrompt: REKAP_SYSTEM_PROMPT,
         maxInputLength: 25_000,
         preserveNewlines: true,
-        checkDailyUsageLimit: () => getDailyUsageGate()?.assertDailyUsageAvailable(),
-        onUsage: (inputTokens, outputTokens) => getDailyUsageGate()?.recordExternalUsage(inputTokens, outputTokens),
+        checkDailyUsageLimit: (senderJid) => getDailyUsageGate()?.assertDailyUsageAvailable(undefined, senderJid),
+        onUsage: (inputTokens, outputTokens, senderJid) =>
+          getDailyUsageGate()?.recordExternalUsage(inputTokens, outputTokens, undefined, senderJid),
       })
 
       context.commands.register({
@@ -215,7 +216,7 @@ export function createRekapPlugin(whatsapp: any, options: RekapPluginOptions = {
           const prompt = `Berikut adalah transkrip ${messages.length} pesan obrolan grup WhatsApp${promptDateLabel}:\n\n${transcript}\n\nBuat ringkasan sesuai panduan sistem.`
 
           try {
-            const summary = await aiHandler(prompt)
+            const summary = await aiHandler(prompt, { senderJid: commandContext.message.senderJid ?? commandContext.message.remoteJid })
             const sanitizedSummary = sanitizeAiOutput(summary)
             if (sanitizedSummary.redactedCount > 0) {
               commandContext.logger.warn(

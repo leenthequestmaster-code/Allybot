@@ -6,6 +6,7 @@ import { spawn } from 'node:child_process'
 import { chromium, type Browser, type BrowserContext, type Page } from 'playwright'
 import { normalizeFlowCookies } from './flow-image-service.js'
 import { DAILY_USAGE_LIMIT_MESSAGE } from './rate-limit-gate.js'
+import { formatQuotaLimitMessage, type QuotaService } from './quota-service.js'
 
 function runFfmpegVideoCli(args: string[], inputBuffer: Buffer, isOpus = false): Promise<Buffer> {
   return new Promise((resolve, reject) => {
@@ -405,7 +406,9 @@ export interface VideoServiceOptions {
    * menolak sebelum reservasi kuota / antrean — tanpa memanggil provider.
    * Tanpa gate, perilaku lama (hanya kuota video sendiri).
    */
-  readonly dailyUsageGate?: { readonly isDailyCapReached: () => boolean }
+  readonly dailyUsageGate?: { readonly isDailyCapReached: (senderJid?: string) => boolean }
+  /** Bucket ai_video free vs Donatur (enforce: free 1, donatur 5). */
+  readonly quotaService?: QuotaService
   /**
    * Maks. job video outstanding (berjalan + menunggu) per user. Default 2:
    * generasi ~1 menit/job, jadi 2 job ≈ 2 menit kerja tertahan per user —
@@ -429,7 +432,9 @@ export class VideoService {
   private readonly provider: VideoProvider
   private readonly cooldownMs: number
   private readonly dailyLimit: number
-  private readonly dailyUsageGate?: { readonly isDailyCapReached: () => boolean }
+  private readonly dailyUsageGate?: { readonly isDailyCapReached: (senderJid?: string) => boolean }
+  /** Bucket ai_video free vs Donatur (enforce: free 1, donatur 5). */
+  readonly quotaService?: QuotaService
   readonly maxQueuePerUser: number
   readonly maxQueueGlobal: number
   private readonly userCooldowns = new Map<string, number>()
@@ -445,6 +450,7 @@ export class VideoService {
     this.cooldownMs = options.cooldownMs ?? 60_000
     this.dailyLimit = options.dailyLimit ?? 10
     this.dailyUsageGate = options.dailyUsageGate
+    this.quotaService = options.quotaService
     this.maxQueuePerUser = options.maxQueuePerUser ?? 2
     this.maxQueueGlobal = options.maxQueueGlobal ?? 10
   }
@@ -466,6 +472,22 @@ export class VideoService {
         reason: `Status: Diproses\nTunggu ${waitSec} detik sebelum membuat video berikutnya.`,
         remaining: 0,
       }
+    }
+
+    // Enforce: bucket ai_video yang menentukan (free 1 / donatur 5 /
+    // owner tanpa batas); ceiling in-memory lama dilewati supaya
+    // tidak dobel-hitung. Shadow/off: ceiling lama persis seperti
+    // sebelumnya, bucket hanya dicatat di enqueue.
+    if (this.quotaService && this.quotaService.mode === 'enforce') {
+      const check = this.quotaService.checkQuota(senderJid, 'ai_video')
+      if (check.remaining <= 0) {
+        return {
+          allowed: false,
+          reason: formatQuotaLimitMessage('ai_video', check),
+          remaining: 0,
+        }
+      }
+      return { allowed: true, remaining: check.remaining === Infinity ? 999999 : check.remaining }
     }
 
     const daily = this.userDailyCounts.get(senderJid)
@@ -552,7 +574,7 @@ export class VideoService {
     // pertama langsung terlihat oleh panggilan kedua (JS single-threaded).
     // G1 (P1): tolak sebelum reservasi kuota / antrean — provider tidak
     // dipanggil sama sekali bila limit harian AI tercapai.
-    if (this.dailyUsageGate?.isDailyCapReached()) {
+    if (this.dailyUsageGate?.isDailyCapReached(senderJid)) {
       throw new Error(DAILY_USAGE_LIMIT_MESSAGE)
     }
 
@@ -573,6 +595,16 @@ export class VideoService {
       )
     }
 
+    // Reservasi bucket ai_video sesudah semua cek antrean lolos,
+    // sebelum job masuk antrean: burst bersamaan tidak bisa lolos
+    // melebihi jatah. Di shadow reservasi dicatat (ceiling lama di
+    // checkQuota yang menolak); di off tidak dicatat. Gagal generate
+    // -> refund di task di bawah.
+    const bucketReservation = this.quotaService?.reserveQuota(senderJid, 'ai_video')
+    if (bucketReservation && !bucketReservation.ok) {
+      throw new Error(formatQuotaLimitMessage('ai_video', bucketReservation))
+    }
+
     const reservedDate = this.reserveUsage(senderJid)
 
     return new Promise<VideoGenerationResult>((resolve, reject) => {
@@ -584,9 +616,11 @@ export class VideoService {
           // pengiriman), bukan dari saat enqueue.
           this.releasePending(senderJid)
           this.userCooldowns.set(senderJid, Date.now())
+          this.quotaService?.commitQuota(senderJid, 'ai_video')
           resolve(result)
         } catch (err) {
           this.refundUsage(senderJid, reservedDate)
+          this.quotaService?.refundQuota(senderJid, 'ai_video')
           reject(err)
         }
       }

@@ -26,6 +26,7 @@ import { isSameJid } from '../permissions.js'
 import { buildNowWibHeader, buildPersonaSystemPrompt, CHLONA_CANONICAL_SAFETY_BLOCK, DEFAULT_CHLONA_PERSONA, type PersonaProfile } from './ai-persona-engine.js'
 import { DailyUsageLimitError, describeAiError, isRateLimitError, noteRateLimit, parseRateLimitResetMs, RateLimitError, rateLimitWaitMs, sleep, waitForRateLimitGate } from './rate-limit-gate.js'
 import { sanitizeAiOutput } from './output-sanitizer.js'
+import type { QuotaService, TokenPoolSnapshot } from './quota-service.js'
 import { formatZodErrorForLlm, getSlimInputSchema } from './wire-schema-slim.js'
 import {
   executeFlowStudio,
@@ -1401,6 +1402,12 @@ export interface AllysseaAgentServiceOptions {
   readonly archiveTokenBudget?: number
   readonly dailyUsageLimitTokens?: number
   readonly dailyUsageDbPath?: string
+  /**
+   * Gate dua jalur token chat (12 Des 2026): free berbagi pool
+   * global, donatur jatah pribadi tidak terikat pool global, owner
+   * unlimited. Tanpa ini perilaku lama persis (satu pool global).
+   */
+  readonly quotaService?: QuotaService
   readonly logger?: Logger
   // Fase 2 token diet (router R2): kill-switch — false = 29 tool penuh
   // (perilaku hari ini). Default true (env AGENT_TOOL_ROUTER_ENABLED).
@@ -1937,6 +1944,9 @@ export class AllysseaAgentService implements Service {
   private readonly archiveTokenBudget: number
   private readonly dailyUsageLimitTokens: number
   private readonly dailyUsageDbPath?: string
+  private readonly quotaService?: QuotaService
+  /** Turn in-flight per pool token (proyeksi gate dua jalur). */
+  private readonly inFlightByPool = new Map<string, number>()
   // Fase 2 token diet (router R2) — kill-switch + direktori arsip (§8).
   private readonly toolRouterEnabled: boolean
   private readonly telemetryArchiveDir?: string
@@ -1980,6 +1990,7 @@ export class AllysseaAgentService implements Service {
       options.dailyUsageLimitTokens ??
       (Number.isFinite(envLimit) && envLimit > 0 ? envLimit : DEFAULT_DAILY_USAGE_LIMIT_TOKENS)
     this.dailyUsageDbPath = options.dailyUsageDbPath
+    this.quotaService = options.quotaService
     this.toolRouterEnabled = options.toolRouterEnabled ?? process.env.AGENT_TOOL_ROUTER_ENABLED !== 'false'
     this.telemetryArchiveDir = options.telemetryArchiveDir
     this.turnDeadlineMs = options.turnDeadlineMs ?? TURN_DEADLINE_MS
@@ -2061,7 +2072,26 @@ export class AllysseaAgentService implements Service {
     }
   }
 
-  recordDailyUsage(inputTokens: number, outputTokens: number, dateWib: string = wibDateString(), countTurn = true): DailyUsageSummary {
+  recordDailyUsage(
+    inputTokens: number,
+    outputTokens: number,
+    dateWib: string = wibDateString(),
+    countTurn = true,
+    tokenPool?: TokenPoolSnapshot,
+  ): DailyUsageSummary {
+    // Akuntansi pool terpisah (free global vs donatur pribadi) dicatat
+    // di samping total global lama: total global tetap sumber laporan
+    // diagnostik + ceiling shadow, pool yang menentukan gate enforce.
+    // Tanpa snapshot (jalur internal/non-agent tanpa pengirim) masuk
+    // pool free — sama seperti dulu semua masuk satu pool global.
+    if (this.quotaService) {
+      try {
+        const snapshot = tokenPool ?? this.quotaService.resolveTokenPool('')
+        this.quotaService.recordTokenUsage(snapshot, inputTokens, outputTokens, dateWib, countTurn)
+      } catch (err) {
+        this.logger?.warn({ err }, 'Token pool accounting failed; global accounting continues')
+      }
+    }
     const db = this.ensureUsageDb()
     let row: { inputTokens: number; outputTokens: number; turns: number }
     if (db) {
@@ -2142,9 +2172,9 @@ export class AllysseaAgentService implements Service {
   }
 
   /** A-H2: true bila turn baru harus ditolak. Fail-open bila pembacaan gagal. */
-  isDailyUsageLimitReached(dateWib: string = wibDateString()): boolean {
+  isDailyUsageLimitReached(dateWib: string = wibDateString(), senderJid?: string): boolean {
     try {
-      this.assertDailyUsageAvailable(dateWib)
+      this.assertDailyUsageAvailable(dateWib, senderJid)
       return false
     } catch (err) {
       if (err instanceof DailyUsageLimitError) return true
@@ -2152,8 +2182,43 @@ export class AllysseaAgentService implements Service {
     }
   }
 
-  /** A-H2: lempar DailyUsageLimitError bila turn baru harus ditolak. */
-  assertDailyUsageAvailable(dateWib: string = wibDateString()): void {
+  /**
+   * A-H2 + gate dua jalur token (12 Des 2026): lempar
+   * DailyUsageLimitError bila turn baru harus ditolak.
+   * - enforce + pengirim dikenal: pool pengirim yang menentukan
+   *   (free = pool global bersama, donatur = jatah pribadi 10 jt
+   *   TIDAK terikat pool global, owner unlimited).
+   * - shadow: ceiling global lama tetap menolak; pool baru hanya
+   *   dicatat + would-reject di-log.
+   * - off / tanpa QuotaService / tanpa pengirim di shadow-off:
+   *   perilaku lama persis. Tanpa pengirim di enforce = pool free
+   *   (jalur internal ikut pool bersama seperti dulu).
+   */
+  assertDailyUsageAvailable(dateWib: string = wibDateString(), senderJid?: string): void {
+    const snapshot = this.quotaService?.resolveTokenPool(senderJid ?? '')
+    if (snapshot && snapshot.mode === 'enforce') {
+      if (!snapshot.poolKey) return
+      try {
+        const check = this.quotaService!.checkTokenPool(
+          snapshot,
+          this.inFlightByPool.get(snapshot.poolKey) ?? 0,
+          dateWib,
+        )
+        if (check.capped) {
+          this.logger?.warn(
+            { date: dateWib, tier: snapshot.tier, totalTokens: check.totalTokens, limitTokens: check.limitTokens },
+            'Daily AI token pool limit reached; rejecting new turn',
+          )
+          throw new DailyUsageLimitError()
+        }
+        return
+      } catch (err) {
+        if (err instanceof DailyUsageLimitError) throw err
+        this.logger?.warn({ err }, 'Token pool gate read failed; failing open')
+        return
+      }
+    }
+
     let summary: DailyUsageSummary
     try {
       summary = this.getDailyUsage(dateWib)
@@ -2163,6 +2228,21 @@ export class AllysseaAgentService implements Service {
       // fallback in-memory di ensureUsageDb.
       this.logger?.warn({ err }, 'Daily usage gate read failed; failing open')
       return
+    }
+    if (snapshot && snapshot.mode === 'shadow' && snapshot.poolKey) {
+      try {
+        const check = this.quotaService!.checkTokenPool(
+          snapshot,
+          this.inFlightByPool.get(snapshot.poolKey) ?? 0,
+          dateWib,
+        )
+        if (check.capped) {
+          this.logger?.info(
+            { date: dateWib, tier: snapshot.tier, totalTokens: check.totalTokens, limitTokens: check.limitTokens },
+            'quota shadow: turn ini akan ditolak pool token di mode enforce',
+          )
+        }
+      } catch {}
     }
     if (projectDailyUsage(summary, this.inFlightTurns).capped) {
       // Log hanya hitungan + tanggal (tanpa isi pesan / identitas user).
@@ -2177,12 +2257,18 @@ export class AllysseaAgentService implements Service {
   /** G1: catat token jalur AI non-agent (ai-handler, vision, rekap,
    * tools-search, konsolidasi) ke akuntansi harian yang sama dengan turn
    * agent — tanpa menghitung turn (countTurn=false). */
-  recordExternalUsage(inputTokens: number, outputTokens: number, dateWib: string = wibDateString()): DailyUsageSummary {
+  recordExternalUsage(
+    inputTokens: number,
+    outputTokens: number,
+    dateWib: string = wibDateString(),
+    senderJid?: string,
+  ): DailyUsageSummary {
     return this.recordDailyUsage(
       Math.max(0, Math.floor(inputTokens)),
       Math.max(0, Math.floor(outputTokens)),
       dateWib,
       false,
+      senderJid !== undefined ? this.quotaService?.resolveTokenPool(senderJid) : undefined,
     )
   }
 
@@ -2226,8 +2312,12 @@ export class AllysseaAgentService implements Service {
     if (!this.apiKey.trim()) {
       throw new Error('AI_API_KEY tidak tersedia untuk AllysseaAgentService')
     }
+    // Snapshot pool token SEKALI per request (immutable): tier/pool
+    // tidak berubah di tengah turn walau status donatur berubah.
+    const senderJid = input.message.senderJid ?? input.message.remoteJid
+    const tokenPool = this.quotaService?.resolveTokenPool(senderJid)
     // A-H2: gate limit harian di awal (sebelum semaphore/deadline).
-    this.assertDailyUsageAvailable()
+    this.assertDailyUsageAvailable(undefined, senderJid)
     // A-H4/G2: semaphore penuh -> tolak jujur (bukan antrean). Ditolak
     // sebelum inFlightTurns naik, jadi tidak ada hitungan yang bocor.
     if (!this.turnSemaphore.tryAcquire()) {
@@ -2253,13 +2343,16 @@ export class AllysseaAgentService implements Service {
     const deadlineController = new AbortController()
     const deadlineTimer = setTimeout(() => deadlineController.abort(), this.turnDeadlineMs)
     this.inFlightTurns += 1
+    if (tokenPool?.poolKey) {
+      this.inFlightByPool.set(tokenPool.poolKey, (this.inFlightByPool.get(tokenPool.poolKey) ?? 0) + 1)
+    }
     // Fase 1 audit latensi: pemanggil (plugin ai) bisa mengambil alih
     // reaksi turn (⏳ seketika di awal penanganan, ✅ setelah balasan
     // terkirim) — dalam mode itu agent tidak bereaksi sama sekali.
     const reactionsSuppressed = input.suppressTurnReactions === true
     if (!reactionsSuppressed) this.reactToTrigger(input, '⏳')
     try {
-      const result = await this.runMemberAgentTurn(input, deadlineController.signal)
+      const result = await this.runMemberAgentTurn(input, deadlineController.signal, tokenPool)
       if (!reactionsSuppressed) this.reactToTrigger(input, '✅')
       return result
     } catch (error) {
@@ -2270,6 +2363,11 @@ export class AllysseaAgentService implements Service {
       this.perChatTurnCounter.release(chatJid)
       this.turnSemaphore.release()
       this.inFlightTurns -= 1
+      if (tokenPool?.poolKey) {
+        const left = (this.inFlightByPool.get(tokenPool.poolKey) ?? 1) - 1
+        if (left <= 0) this.inFlightByPool.delete(tokenPool.poolKey)
+        else this.inFlightByPool.set(tokenPool.poolKey, left)
+      }
     }
   }
 
@@ -2300,7 +2398,11 @@ export class AllysseaAgentService implements Service {
   // Isi turn agent (dulu badan runMemberAgent — dipindah ke method
   // sendiri supaya wrapper gate + semaphore + deadline di atas bisa
   // memakai try/finally tanpa meng-indent ulang ~2.000 baris).
-  private async runMemberAgentTurn(input: AgentRunInput, turnSignal: AbortSignal): Promise<AgentRunResult> {
+  private async runMemberAgentTurn(
+    input: AgentRunInput,
+    turnSignal: AbortSignal,
+    tokenPool?: TokenPoolSnapshot,
+  ): Promise<AgentRunResult> {
     // P2.7 + Fase 4: jangan hantam kuota yang baru saja habis, tapi
     // jangan tidur lama di jalur interaktif. Reset >8 detik gagal
     // cepat dengan pesan jujur (info waktu tunggu); reset singkat
@@ -4719,7 +4821,7 @@ export class AllysseaAgentService implements Service {
         // M2-a: hitung SEMUA percobaan (primer, retry 429, retry
         // anti-menyerah, fallback) — bukan hanya percobaan terakhir.
         // turns tidak dihitung di sini (sekali per turn di bawah).
-        this.recordDailyUsage(usage.inputTokens ?? 0, usage.outputTokens ?? 0, wibDateString(), false)
+        this.recordDailyUsage(usage.inputTokens ?? 0, usage.outputTokens ?? 0, wibDateString(), false, tokenPool)
         attemptCount += 1
         attemptInputTokens += usage.inputTokens ?? 0
         attemptOutputTokens += usage.outputTokens ?? 0
@@ -4897,7 +4999,7 @@ export class AllysseaAgentService implements Service {
     // P1: akuntansi biaya harian — token tiap percobaan sudah dicatat di
     // runWithModel (M2-a); panggilan ini hanya menghitung 1 turn (0 token)
     // lalu membaca total hari ini (SQLite bila tersedia, bila tidak in-memory).
-    const dailyUsage = this.recordDailyUsage(0, 0)
+    const dailyUsage = this.recordDailyUsage(0, 0, wibDateString(), true, tokenPool)
     this.logger?.info(
       { agentTelemetry: telemetry, dailyTotalTokens: dailyUsage.totalTokens },
       'Chlona agentic turn completed',

@@ -14,7 +14,7 @@ import { deliverMedia, MAX_CAROUSEL_ITEMS } from '../../services/downloader/deli
 import { CircuitOpenError, detectPlatform, resolveBypass } from '../../services/downloader/index.js'
 import { scrapeTeraBox } from '../../services/downloader/scrapr-core/terabox.js'
 import type { SearchResult } from '../../services/downloader/types.js'
-import type { QuotaService } from '../../services/quota-service.js'
+import { formatQuotaLimitMessage, type QuotaService } from '../../services/quota-service.js'
 
 /* ── Error messages (Indonesian, casual) ── */
 
@@ -160,7 +160,7 @@ export const downloaderPlugin: Plugin = {
         const senderJid = ctx.message.senderJid ?? ctx.message.remoteJid
         const reservation = quotaService?.reserveQuota(senderJid, 'downloader')
         if (reservation && !reservation.ok) {
-          await ctx.reply(`Limit harian download kamu sudah habis (0/${reservation.limit}). Donasi seikhlasnya via !donasi untuk menaikkan limit menjadi tanpa batas seumur hidup!`)
+          await ctx.reply(formatQuotaLimitMessage('downloader', reservation, ctx.prefix))
           return
         }
 
@@ -352,7 +352,7 @@ export const downloaderPlugin: Plugin = {
           const senderJid = ctx.message.senderJid ?? ctx.message.remoteJid
           const reservation = quotaService?.reserveQuota(senderJid, 'downloader')
           if (reservation && !reservation.ok) {
-            await ctx.reply(`Limit harian download kamu sudah habis (0/${reservation.limit}). Donasi seikhlasnya via !donasi untuk menaikkan limit menjadi tanpa batas seumur hidup!`)
+            await ctx.reply(formatQuotaLimitMessage('downloader', reservation, ctx.prefix))
             return
           }
 

@@ -136,7 +136,7 @@ test('T4-01: !sc rejected at quota 0/2 — no resolve, no download, quota untouc
     assert.equal(h.quota.checkQuota(FREE_USER, 'downloader').used, 2)
 
     await h.commands.dispatch(message(`!sc ${SC_URL}`, FREE_USER))
-    assert.match(h.sent.at(-1)?.text ?? '', /Limit harian download kamu sudah habis \(0\/2\)/)
+    assert.match(h.sent.at(-1)?.text ?? '', /Jatah download kamu hari ini sudah habis \(2x\/hari\)/)
     assert.equal(h.scResolveCalls.length, 0, 'exhausted user must not trigger a resolve')
     assert.equal(h.sent.filter((m) => m.type === 'media').length, 0)
     assert.equal(h.quota.checkQuota(FREE_USER, 'downloader').used, 2)

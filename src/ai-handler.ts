@@ -46,6 +46,8 @@ export interface AiConversationMessage {
 export interface AiCallOptions {
   readonly history?: readonly AiConversationMessage[]
   readonly systemPrompt?: string
+  /** Pengirim untuk gate dua jalur token (pool free vs donatur). */
+  readonly senderJid?: string
 }
 
 export type CompletionRequest = {
@@ -81,10 +83,10 @@ export interface AiHandlerOptions {
   readonly preserveNewlines?: boolean
   // A-H2/G1: dipanggil sebelum tiap pemanggilan model; lempar
   // DailyUsageLimitError bila limit harian tercapai (ditolak, bukan antre).
-  readonly checkDailyUsageLimit?: () => void
+  readonly checkDailyUsageLimit?: (senderJid?: string) => void
   // G1: dipanggil dengan pemakaian token nyata tiap respons provider yang
   // berhasil, supaya jalur non-agent ikut dihitung dalam limit harian.
-  readonly onUsage?: (inputTokens: number, outputTokens: number) => void
+  readonly onUsage?: (inputTokens: number, outputTokens: number, senderJid?: string) => void
 }
 
 export type AiErrorCode = 'missing_api_key' | 'invalid_input' | 'provider_unavailable' | 'rate_limited' | 'timeout' | 'empty_response'
@@ -236,7 +238,7 @@ export function createAiHandler(options: AiHandlerOptions = {}): (message: strin
     // A-H2/G1: gate limit harian sebelum membakar token apa pun. Error
     // ini dilempar apa adanya (tidak dikonversi ke AiHandlerError) supaya
     // pemanggil bisa memetakan ke pesan penolakan §9.2.
-    options.checkDailyUsageLimit?.()
+    options.checkDailyUsageLimit?.(callOptions?.senderJid)
 
     const extraPayload: Partial<CompletionRequest> = {
       ...(callOptions?.history && callOptions.history.length > 0 ? { history: callOptions.history } : {}),
@@ -246,7 +248,7 @@ export function createAiHandler(options: AiHandlerOptions = {}): (message: strin
     let primaryError: unknown
     try {
       const primaryRes = await transport({ model: primaryModel, userMessage: input, ...extraPayload })
-      if (primaryRes.usage) options.onUsage?.(primaryRes.usage.inputTokens, primaryRes.usage.outputTokens)
+      if (primaryRes.usage) options.onUsage?.(primaryRes.usage.inputTokens, primaryRes.usage.outputTokens, callOptions?.senderJid)
       const primary = boundedOutput(primaryRes.content ?? '')
       if (primary) return primary
       primaryError = new Error('EmptyProviderResponse')
@@ -262,10 +264,10 @@ export function createAiHandler(options: AiHandlerOptions = {}): (message: strin
     if (!fallbackEnabled) throw toHonestAiError(primaryError)
 
     // A-H2/G1: cek ulang sebelum fallback membakar token kedua.
-    options.checkDailyUsageLimit?.()
+    options.checkDailyUsageLimit?.(callOptions?.senderJid)
     try {
       const fallbackRes = await fallbackTransport!({ model: fallbackModel, userMessage: input, ...extraPayload })
-      if (fallbackRes.usage) options.onUsage?.(fallbackRes.usage.inputTokens, fallbackRes.usage.outputTokens)
+      if (fallbackRes.usage) options.onUsage?.(fallbackRes.usage.inputTokens, fallbackRes.usage.outputTokens, callOptions?.senderJid)
       const fallback = boundedOutput(fallbackRes.content ?? '')
       if (fallback) return fallback
       throw new Error('EmptyProviderResponse')

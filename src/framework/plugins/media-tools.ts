@@ -21,6 +21,7 @@ import {
   cancelSpackSession,
 } from '../../services/spack-session.js'
 import { FfmpegMediaTransformer, type MediaTransformer } from '../../media.js'
+import { formatQuotaLimitMessage, type QuotaService } from '../../services/quota-service.js'
 
 export function registerMediaToolCommands(
   context: PluginContext,
@@ -548,10 +549,23 @@ export function registerMediaToolCommands(
 
           if (!commandContext.whatsapp.downloadMedia || !commandContext.whatsapp.sendMedia) return
 
+          // Bucket hd (free 10/hari WIB, donatur tanpa batas di
+          // enforce; shadow mencatat saja) sesudah validasi input.
+          const quotaService = commandContext.services?.has?.('quota')
+            ? commandContext.services.get<QuotaService>('quota')
+            : undefined
+          const senderJid = commandContext.message.senderJid ?? commandContext.message.remoteJid
+          const reservation = quotaService?.reserveQuota(senderJid, 'hd')
+          if (reservation && !reservation.ok) {
+            await commandContext.reply(formatQuotaLimitMessage('hd', reservation, commandContext.prefix))
+            return
+          }
+
           // Semaphore HD 1 slot global, pola G2 (cermin STT): coba-ambil
           // SEBELUM kerja berat; penuh → tolak jujur, BUKAN antrean (D4).
           const releaseUpscaleSlot = tryAcquireUpscaleSlot()
           if (!releaseUpscaleSlot) {
+            quotaService?.refundQuota(senderJid, 'hd')
             commandContext.logger.warn('hd upscale busy')
             await commandContext.reply('Lagi ada yang pakai HD nih, coba lagi sebentar ya~ 🙏')
             return
@@ -593,7 +607,9 @@ export function registerMediaToolCommands(
               fileName: `hd-${outSide}.png`,
               caption: `HD • ${upscaled.model} • ${(upscaled.latencyMs / 1000).toFixed(1)}s${ramNote}`,
             })
+            quotaService?.commitQuota(senderJid, 'hd')
           } catch (error) {
+            quotaService?.refundQuota(senderJid, 'hd')
             commandContext.logger.warn({ error }, 'hd upscale failed')
             const msg = error instanceof Error ? error.message : 'Gagal memproses gambar.'
             await commandContext.reply(`Waduh, proses HD belum berhasil nih: ${msg} 🙏`)

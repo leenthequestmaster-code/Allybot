@@ -1,5 +1,5 @@
 import type { CommandContext, PluginContext } from '../contracts.js'
-import type { QuotaService } from '../../services/quota-service.js'
+import { formatQuotaLimitMessage, type QuotaService } from '../../services/quota-service.js'
 import {
   MEDIA_COMMAND_COOLDOWN_MS,
   defaultDownloadYouTubeMedia,
@@ -43,7 +43,7 @@ export function registerMediaDownloaderCommands(
           const senderJid = commandContext.message.senderJid ?? commandContext.message.remoteJid
           const reservation = quotaService?.reserveQuota(senderJid, 'downloader')
           if (reservation && !reservation.ok) {
-            await commandContext.reply(`Limit harian download kamu sudah habis (0/${reservation.limit}). Donasi seikhlasnya via !donasi untuk menaikkan limit menjadi tanpa batas seumur hidup!`)
+            await commandContext.reply(formatQuotaLimitMessage('downloader', reservation, commandContext.prefix))
             return
           }
 
@@ -86,7 +86,7 @@ export function registerMediaDownloaderCommands(
           const senderJid = commandContext.message.senderJid ?? commandContext.message.remoteJid
           const reservation = quotaService?.reserveQuota(senderJid, 'downloader')
           if (reservation && !reservation.ok) {
-            await commandContext.reply(`Limit harian download kamu sudah habis (0/${reservation.limit}). Donasi seikhlasnya via !donasi untuk menaikkan limit menjadi tanpa batas seumur hidup!`)
+            await commandContext.reply(formatQuotaLimitMessage('downloader', reservation, commandContext.prefix))
             return
           }
 
@@ -140,7 +140,7 @@ export function registerMediaDownloaderCommands(
           if (!commandContext.whatsapp.sendMedia) return
           const reservation = quotaService?.reserveQuota(senderJid, 'downloader')
           if (reservation && !reservation.ok) {
-            await commandContext.reply(`Limit harian download kamu sudah habis (0/${reservation.limit}). Donasi seikhlasnya via !donasi untuk menaikkan limit menjadi tanpa batas seumur hidup!`)
+            await commandContext.reply(formatQuotaLimitMessage('downloader', reservation, commandContext.prefix))
             return
           }
 
@@ -185,7 +185,7 @@ export function registerMediaDownloaderCommands(
           const senderJid = commandContext.message.senderJid ?? commandContext.message.remoteJid
           const reservation = quotaService?.reserveQuota(senderJid, 'downloader')
           if (reservation && !reservation.ok) {
-            await commandContext.reply(`Limit harian download kamu sudah habis (0/${reservation.limit}). Donasi seikhlasnya via !donasi untuk menaikkan limit menjadi tanpa batas seumur hidup!`)
+            await commandContext.reply(formatQuotaLimitMessage('downloader', reservation, commandContext.prefix))
             return
           }
 
@@ -250,7 +250,7 @@ export function registerMediaDownloaderCommands(
           if (!commandContext.whatsapp.sendMedia) return
           const reservation = quotaService?.reserveQuota(senderJid, 'downloader')
           if (reservation && !reservation.ok) {
-            await commandContext.reply(`Limit harian download kamu sudah habis (0/${reservation.limit}). Donasi seikhlasnya via !donasi untuk menaikkan limit menjadi tanpa batas seumur hidup!`)
+            await commandContext.reply(formatQuotaLimitMessage('downloader', reservation, commandContext.prefix))
             return
           }
 
