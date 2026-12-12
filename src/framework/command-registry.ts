@@ -20,6 +20,10 @@ import { isGroupJid } from './validation.js'
 import { isSameJid } from '../permissions.js'
 import { TypoGuard } from './typo-guard.js'
 import {
+  decideOutputText,
+  type StructuredOutput,
+} from '../services/output-formatter.js'
+import {
   CommandDispatchDenied,
   composeMiddleware,
   createCooldownMiddleware,
@@ -88,6 +92,29 @@ export class CommandRegistry implements CommandRegistryLike {
       createCooldownMiddleware(),
       ...extraMiddleware,
     ])
+  }
+
+  /**
+   * Kirim teks framework (penolakan scope/OOC/typo) lewat keputusan
+   * formatter: shadow-compare saja, teks legacy terkirim persis.
+   * Tanpa struktur, mode `on` pun tidak mengubah teks ini.
+   */
+  private async sendFrameworkText(
+    message: CoreMessage,
+    text: string,
+    meta: { category?: string; command?: string; prefix?: string } = {},
+  ): Promise<void> {
+    const decision = decideOutputText({
+      legacyText: text,
+      category: meta.category,
+      command: meta.command,
+      prefix: meta.prefix,
+      source: 'sendText',
+      logger: this.logger,
+    })
+    await this.whatsapp.sendText(message.remoteJid, decision.text, {
+      outputFormatterHandled: true,
+    })
   }
 
   register(command: CommandDefinition): () => void {
@@ -210,12 +237,12 @@ export class CommandRegistry implements CommandRegistryLike {
 
     if (!isOwner) {
       if (effectiveScope === 'group' && !isGroup) {
-        await this.whatsapp.sendText(message.remoteJid, 'Perintah ini cuma bisa dijalankan di dalam grup ya~ 🙏')
+        await this.sendFrameworkText(message, 'Perintah ini cuma bisa dijalankan di dalam grup ya~ 🙏', { category: command.category, command: command.name, prefix })
         return { status: 'denied', command: command.name, reason: 'scope-group', dispatchId }
       }
 
       if (effectiveScope === 'private' && isGroup) {
-        await this.whatsapp.sendText(message.remoteJid, 'Perintah ini cuma bisa dijalankan di private chat ya~ 🙏')
+        await this.sendFrameworkText(message, 'Perintah ini cuma bisa dijalankan di private chat ya~ 🙏', { category: command.category, command: command.name, prefix })
         return { status: 'denied', command: command.name, reason: 'scope-private', dispatchId }
       }
 
@@ -239,9 +266,10 @@ export class CommandRegistry implements CommandRegistryLike {
           || command.category === 'group'
           || OOC_LIMITED_ALLOWED_COMMANDS.has(command.name.toLowerCase())
         if (!isAllowedOoc) {
-          await this.whatsapp.sendText(
-            message.remoteJid,
+          await this.sendFrameworkText(
+            message,
             `⚠️ Grup *OOC* hanya mengizinkan AI Chlona, *${inputPrefix}menu*, *${inputPrefix}report/${inputPrefix}suggest*, *${inputPrefix}afk*, & moderasi. Untuk Game, Media & Downloader lengkap, silakan gunakan *Voice & Bot Room*.`,
+            { category: command.category, command: command.name, prefix },
           )
           return { status: 'denied', command: command.name, reason: 'context-ooc-limited', dispatchId }
         }
@@ -268,9 +296,10 @@ export class CommandRegistry implements CommandRegistryLike {
             const invite = this.config.officialOocInviteLink
               ? `\n\nGabung di sini: ${this.config.officialOocInviteLink}`
               : ''
-            await this.whatsapp.sendText(
-              message.remoteJid,
+            await this.sendFrameworkText(
+              message,
               `Kamu harus bergabung ke grup resmi OOC Allyssea dulu untuk menggunakan fitur Allybot.${invite}`,
+              { category: command.category, command: command.name, prefix },
             )
             return { status: 'denied', command: command.name, reason: 'not-ooc-member', dispatchId }
           }
@@ -313,6 +342,32 @@ export class CommandRegistry implements CommandRegistryLike {
       typingStartTimer.unref?.()
     }
 
+    const replyLogger = this.logger.child({ command: command.name, messageId: message.id })
+    // Choke point formatter (spek v0.1): default shadow — render baru
+    // dihitung + selisih di-log (hash/panjang/kategori, tanpa isi/JID),
+    // teks legacy terkirim persis. Mode on hanya menerapkan struktur
+    // kategori termigrasi.
+    const deliverReply = async (
+      legacyText: string,
+      structured: StructuredOutput | undefined,
+      options?: WhatsAppSendOptions,
+    ): Promise<void> => {
+      cleanupTyping()
+      const decision = decideOutputText({
+        legacyText,
+        structured,
+        category: command.category,
+        command: command.name,
+        prefix,
+        source: 'reply',
+        logger: replyLogger,
+      })
+      await this.whatsapp.sendText(message.remoteJid, decision.text, {
+        ...options,
+        outputFormatterHandled: true,
+      })
+      replyDelivered = true
+    }
     const context: CommandContext = {
       message,
       ...(dispatchOptions ? { dispatchOptions } : {}),
@@ -320,13 +375,18 @@ export class CommandRegistry implements CommandRegistryLike {
       commandName: command.name,
       prefix,
       config: this.config,
-      logger: this.logger.child({ command: command.name, messageId: message.id }),
+      logger: replyLogger,
       services: this.services,
       whatsapp: this.whatsapp,
       reply: async (replyText, options?: WhatsAppSendOptions) => {
-        cleanupTyping()
-        await this.whatsapp.sendText(message.remoteJid, replyText, options)
-        replyDelivered = true
+        await deliverReply(replyText, undefined, options)
+      },
+      replyStructured: async (
+        structured: StructuredOutput,
+        legacyText: string,
+        options?: WhatsAppSendOptions,
+      ) => {
+        await deliverReply(legacyText, structured, options)
       },
       react: async (emoji: string) => {
         if (this.whatsapp.sendReaction) {
@@ -454,7 +514,7 @@ export class CommandRegistry implements CommandRegistryLike {
     const replyText = `Command *${inputPrefix}${token}* tidak ditemukan.\nMungkin maksud kamu: ${formattedList}?`
 
     try {
-      await this.whatsapp.sendText(message.remoteJid, replyText)
+      await this.sendFrameworkText(message, replyText, { prefix: inputPrefix })
       return true
     } catch (err) {
       this.logger.debug({ err, token }, 'failed sending typo suggestion message')

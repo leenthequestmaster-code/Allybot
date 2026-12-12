@@ -1,4 +1,5 @@
 import type { Logger } from 'pino'
+import type { StructuredOutput } from '../services/output-formatter.js'
 
 export type CoreConnectionStatus =
   | 'idle'
@@ -97,6 +98,12 @@ export interface WhatsAppSendOptions {
    * 'low' untuk broadcast/DM massal/edit streaming.
    */
   readonly priority?: WhatsAppSendPriority
+  /**
+   * Internal: teks sudah melewati keputusan formatter terpusat
+   * (context.reply / sendStructuredText), jadi choke point sendText
+   * tidak shadow-compare dua kali. Handler tidak perlu mengisinya.
+   */
+  readonly outputFormatterHandled?: boolean
 }
 
 /** Key pesan yang baru terkirim; cukup untuk edit/reaction berikutnya. */
@@ -293,6 +300,17 @@ export interface CommandContext {
   readonly services: ServiceRegistryLike
   readonly whatsapp: WhatsAppPort
   reply(text: string, options?: WhatsAppSendOptions): Promise<void>
+  /**
+   * Serahkan struktur formatter + teks legacy persis. Mode shadow/off
+   * mengirim legacy; mode on hanya menerapkan struktur untuk kategori
+   * termigrasi (spek format output v0.1). Opsional agar konteks
+   * lama/mock tetap valid — pakai helper `replyStructured`.
+   */
+  replyStructured?(
+    structured: StructuredOutput,
+    legacyText: string,
+    options?: WhatsAppSendOptions,
+  ): Promise<void>
   react(emoji: string): Promise<void>
   sendPresence?(type: WhatsAppPresenceType): Promise<void>
 }
