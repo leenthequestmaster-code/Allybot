@@ -267,6 +267,7 @@ export interface FrameworkConfig {
   readonly officialOocGroupJid?: string
   readonly officialOocInviteLink?: string
   readonly officialGroupJids?: readonly string[]
+  readonly rolePermissionMode?: string
 }
 
 // Rasio aspek native jalur gambar (tombol aspect ratio permukaan image).

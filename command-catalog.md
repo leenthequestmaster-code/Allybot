@@ -46,6 +46,12 @@ Nama-nama ini diklaim katalog lama (terakhir diubah 2026-10-10) tetapi tidak ter
 - **tools** (17): `!bookmark`, `!bookmarks`, `!calc`, `!convert`, `!features`, `!find`, `!forget`, `!knowledge`, `!knowledgeexport`, `!lirik`, `!privacy`, `!quote`, `!setknowledge`, `!source`, `!status`, `!text2img`, `!uptime`
 - **your-character** (12): `!cancel`, `!character`, `!consent`, `!daftar`, `!deletecharacter`, `!guider`, `!pause`, `!retry`, `!savecharacter`, `!scene`, `!setscene`, `!timerp`
 
+## community (1)
+
+| Command | Akses | Kondisi | Fungsi | Contoh |
+|---|---|---|---|---|
+| `!role` (peran, roles) | Member | Selalu | Melihat dan mengelola peran OOC, IC, serta hak akses komunitas | — |
+
 ## developer (31)
 
 | Command | Akses | Kondisi | Fungsi | Contoh |
@@ -111,7 +117,7 @@ Nama-nama ini diklaim katalog lama (terakhir diubah 2026-10-10) tetapi tidak ter
 | `!werewolf` (ww) | Member | BOT_PROFILE=general | Werewolf v2: 25 peran, 3 faksi, investigasi siang, voting rahasia DM & Upacara Penghargaan | Format: !ww start (buka/mulai) \| !ww join \| !ww reveal \| siap vote \| !ww status \| !ww stop |
 | `!arcade` (arcadelb, arcadestats) | Member | BOT_PROFILE=general | Lihat leaderboard skor dan statistik 7 Minigames Arcade | Cukup ketik !arcade. |
 
-## group (15)
+## group (14)
 
 | Command | Akses | Kondisi | Fungsi | Contoh |
 |---|---|---|---|---|
@@ -122,7 +128,6 @@ Nama-nama ini diklaim katalog lama (terakhir diubah 2026-10-10) tetapi tidak ter
 | `!members` (memberlist) | Member | Selalu | List group members with pagination | — |
 | `!memberinfo` | Member | Selalu | Show role information for a mentioned member | — |
 | `!rules` | Member | Selalu | Show the current group rules | Cukup ketik !rules di dalam grup. |
-| `!role` | Member | Selalu | Show your role or the role of a mentioned member | — |
 | `!permissions` | Member | Selalu | Show the basic permissions associated with your group role | — |
 | `!suggest` (saran) | Member | SUGGEST_ENABLED=true | Kirim kritik atau saran secara anonim ke pengurus bot. | — |
 | `!report` (lapor) | Member | SUGGEST_ENABLED=true | Laporkan pelanggaran ke pengurus secara aman dengan bukti. | — |

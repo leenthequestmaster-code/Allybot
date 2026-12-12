@@ -4,6 +4,11 @@ import pino from 'pino'
 import { ApplicationFramework } from '../dist/framework/application.js'
 import { createPermissionResolver } from '../dist/permissions.js'
 import { groupPlugin } from '../dist/framework/plugins/group.js'
+import { rolesPlugin } from '../dist/framework/plugins/roles.js'
+import { RoleService } from '../dist/services/role-service.js'
+import { mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { loadConfig, publicConfig } from '../dist/config.js'
 
 const logger = pino({ level: 'silent' })
@@ -157,12 +162,14 @@ test('group role and permissions identify the configured bot owner', async () =>
   const core = new PermissionCore()
   const ownerJid = '628120000009@s.whatsapp.net'
   const app = appFor(core, ownerJid)
+  const root = mkdtempSync(join(tmpdir(), 'allybot-permissions-roles-'))
+  app.registerService(new RoleService(join(root, 'roles.sqlite'), logger, { botOwnerJid: ownerJid }))
   app.registerPlugin(groupPlugin)
+  app.registerPlugin(rolesPlugin)
   await app.start()
 
-  await core.emitMessage(message('owner-role', core.metadata.jid, ownerJid, '!role'))
-  assert.match(core.sent[0].text, /User\*\s*:\s*@628120000009/i)
-  assert.match(core.sent[0].text, /Role\*\s*:\s*Bot Owner/i)
+  await core.emitMessage(message('owner-role', core.metadata.jid, ownerJid, '!role info'))
+  assert.match(core.sent[0].text, /Owner/i)
 
   await core.emitMessage(message('owner-permissions', core.metadata.jid, ownerJid, '!permissions'))
   assert.match(core.sent[1].text, /Role\*?\s*:\s*Bot Owner/i)

@@ -52,6 +52,8 @@ import { DownloaderService } from "./services/downloader-service.js"
 import { VideoService, FlowVideoProvider, MockVideoProvider } from './services/video-service.js'
 import { createVideoPlugin } from './framework/plugins/video.js' 
 import { QuotaService } from './services/quota-service.js'
+import { RoleService } from './services/role-service.js'
+import { rolesPlugin } from './framework/plugins/roles.js'
 import { GatekeeperService } from './services/gatekeeper-service.js'
 import { RemoteOpsService } from './services/remote-ops-service.js'
 import { ChatHistoryService } from './services/chat-history-service.js'
@@ -102,6 +104,7 @@ async function main(): Promise<void> {
       commandPrefix: config.COMMAND_PREFIX,
       defaultCooldownMs: config.DEFAULT_COMMAND_COOLDOWN_MS,
       botOwnerJid: config.BOT_OWNER_JID,
+      rolePermissionMode: config.ROLE_PERMISSION_MODE,
       databasePath: config.DATABASE_PATH,
       codebaseExportEnabled: config.CODEBASE_EXPORT_ENABLED,
       codebaseExportPath: config.CODEBASE_EXPORT_PATH,
@@ -192,6 +195,11 @@ async function main(): Promise<void> {
   framework.registerService(arcadeService)
   framework.registerService(new DownloaderService())
   framework.registerService(quotaService)
+  // Roles & moderation fase 1-2: fondasi role + permission shadow.
+  framework.registerService(new RoleService(config.DATABASE_PATH, logger, {
+    botOwnerJid: config.BOT_OWNER_JID,
+    additionalOwnerJids: parseAdditionalOwnerJids(config.BOT_ADDITIONAL_OWNER_JIDS),
+  }))
   const chatHistoryService = new ChatHistoryService(logger, { redis, allybotMemory })
   framework.registerService(chatHistoryService)
   whatsapp.onMessage(async (msg) => {
@@ -282,6 +290,7 @@ async function main(): Promise<void> {
   framework.registerPlugin(menuPlugin)
   framework.registerPlugin(groupPlugin)
   framework.registerPlugin(createCommunityPlugin(whatsapp))
+  framework.registerPlugin(rolesPlugin)
   framework.registerPlugin(remoteOpsPlugin)
   framework.registerPlugin(createWelcomeLeavePlugin(whatsapp))
   framework.registerPlugin(createGroupSafetyPlugin(whatsapp))

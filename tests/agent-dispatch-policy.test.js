@@ -36,6 +36,7 @@ import { mediaPlugin } from '../dist/framework/plugins/media.js'
 import { toolsSearchPlugin } from '../dist/framework/plugins/tools-search.js'
 import { createAfkPlugin } from '../dist/framework/plugins/afk.js'
 import { createCommunityPlugin } from '../dist/framework/plugins/community.js'
+import { rolesPlugin } from '../dist/framework/plugins/roles.js'
 import { remoteOpsPlugin } from '../dist/framework/plugins/remote-ops.js'
 import { createSuggestPlugin } from '../dist/framework/plugins/suggest.js'
 import { createMenfessPlugin } from '../dist/framework/plugins/menfess.js'
@@ -183,7 +184,7 @@ const logger = pino({ level: 'silent' })
 const SERVICE_NAMES = [
   'afk', 'suggestion', 'group-configuration', 'developer-mode', 'platform-guardrails',
   'group-moderation', 'redis', 'group-safety', 'group-moderation-suite', 'chat-history',
-  'downloader', 'quota', 'community', 'chess', 'minigames', 'arcade', 'reminder',
+  'downloader', 'quota', 'roles', 'community', 'chess', 'minigames', 'arcade', 'reminder',
   'note', 'aegis-queue', 'menfess', 'video',
 ]
 
@@ -264,6 +265,7 @@ test('matriks 231 command: allowed vs blocked sesuai policy (registry live)', as
   framework.registerPlugin(menuPlugin)
   framework.registerPlugin(groupPlugin)
   framework.registerPlugin(createCommunityPlugin(whatsapp))
+  framework.registerPlugin(rolesPlugin)
   framework.registerPlugin(remoteOpsPlugin)
   framework.registerPlugin(createWelcomeLeavePlugin(whatsapp))
   framework.registerPlugin(createGroupSafetyPlugin(whatsapp))

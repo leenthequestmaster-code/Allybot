@@ -104,6 +104,10 @@ const envSchema = z.object({
   // Kosong = pakai data/donate-qris.png bila file itu ada; bila
   // belum terpasang, QRIS tidak diiklankan di deskripsi donasi.
   DONATE_QRIS_IMAGE_PATH: z.string().min(1).optional(),
+  // Roles & moderation fase 1-2: permission shadow (default) membandingkan
+  // evaluator role baru dengan legacy tanpa mengubah keputusan; enforce
+  // hanya lewat config eksplisit sesudah evaluasi shadow.
+  ROLE_PERMISSION_MODE: z.enum(['legacy', 'shadow', 'enforce']).default('shadow'),
 })
 
 export type AppConfig = z.infer<typeof envSchema>
