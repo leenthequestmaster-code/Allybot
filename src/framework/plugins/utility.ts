@@ -5,13 +5,20 @@ import { commandDescription } from '../command-copy.js'
 import { registerUtilityFunCommands } from './utility-fun.js'
 import { TypoGuard } from '../typo-guard.js'
 import type { QuotaService } from '../../services/quota-service.js'
+import { MsgBuilder } from '../msg-builder.js'
 
 /**
- * Slot gambar QRIS !donasi (Vallen belum punya QRIS, 12 Des 2026):
+ * Tujuan donasi e-wallet !donasi: nomor DANA/GoPay yang Vallen
+ * berikan eksplisit untuk dipublikasikan di bot (13 Des 2026).
+ */
+export const DONATE_EWALLET_NUMBER = '083197859955'
+
+/**
+ * Slot gambar QRIS !donasi (QRIS ditunda Vallen, 13 Des 2026):
  * path dari env DONATE_QRIS_IMAGE_PATH, atau default
- * data/donate-qris.png relatif direktori kerja bot. Tidak ada data
- * pembayaran yang di-hardcode di kode — gambar dipasang operator
- * sebagai file, lalu restart. File tidak ada = QRIS menyusul.
+ * data/donate-qris.png relatif direktori kerja bot. Gambar hanya
+ * dikirim bila file terpasang; bila belum, QRIS tidak diiklankan
+ * di deskripsi donasi.
  */
 export const DEFAULT_DONATE_QRIS_IMAGE_PATH = 'data/donate-qris.png'
 
@@ -39,6 +46,13 @@ function readDonateQrisImage(env: NodeJS.ProcessEnv = process.env): { data: Uint
   } catch {
     return undefined
   }
+}
+
+function buildDonateOwnerChatUrl(botOwnerJid?: string): string | undefined {
+  if (!botOwnerJid) return undefined
+  const digits = (botOwnerJid.split('@')[0]?.split(':')[0] ?? '').replace(/[^0-9]/g, '')
+  if (digits.length < 8) return undefined
+  return `https://wa.me/${digits}`
 }
 
 const MAX_QUERY_LENGTH = 80
@@ -451,35 +465,61 @@ export const utilityPlugin: Plugin = {
             : '⚪ *Status:* Member Regular'
 
         const qrisImage = readDonateQrisImage()
-        const caraDonasi = qrisImage
-          ? [
-              '💳 *Cara Donasi:*',
-              '1. Scan QRIS pada gambar yang kukirim sesudah pesan ini, nominal seikhlasnya.',
-              '2. Kirim bukti transfer via `!report` atau DM Owner supaya status Donator diaktifkan.',
-            ]
-          : [
-              '💳 *Cara Donasi:*',
-              'Donasi via QRIS menyusul — gambar QRIS-nya belum terpasang.',
-              'Sementara ini tanya Owner dulu ya untuk tujuan transfernya, lalu kirim bukti via `!report` atau DM Owner.',
-            ]
+        const prefix = commandContext.prefix
+        const caraDonasi = [
+          '💳 *Cara Donasi:*',
+          `1. Transfer seikhlasnya ke DANA / GoPay: *${DONATE_EWALLET_NUMBER}*`,
+          ...(qrisImage
+            ? ['   Atau scan QRIS pada gambar yang kukirim sesudah pesan ini.']
+            : []),
+          `2. Kirim bukti pembayaran: kirim foto bukti dengan caption \`${prefix}report bukti donasi\`.`,
+          '3. Status Donator diaktifkan Owner sesudah bukti terverifikasi.',
+          '',
+          '❓ *Metode pembayaran lain / mau bertanya?* Hubungi Owner lewat tombol *Chat Owner* di bawah.',
+        ]
 
-        await commandContext.reply([
-          '*Donasi Allyssea*',
-          statusText,
-          '',
-          'Dukung server Allybot agar tetap aktif 24/7 bebas gangguan.',
-          '• *Donasi* : Seikhlasnya',
-          '• *Masa Aktif* : Seumur Hidup (Lifetime)',
-          '',
-          '🎁 *Keuntungan Donator:*',
-          '• Pin, Pixiv, putar lagu, !hd, download, dan pesan suara tanpa batas harian',
-          '• Gambar AI 20x/hari dan video AI 5x/hari (Regular: 5x dan 1x)',
-          '• Jatah chat AI pribadi jauh lebih besar, tidak ikut pool bersama',
-          '• Akses fitur aktivator Alight Motion (`!am`)',
-          '',
-          ...caraDonasi,
-          '*© Allyssea Roleplay Community*',
-        ].join('\n'))
+        const builder = MsgBuilder.to(commandContext.message.remoteJid)
+          .text([
+            '*Donasi Allyssea*',
+            statusText,
+            '',
+            'Dukung operasional Allybot agar tetap aktif 24/7 untuk komunitas.',
+            '• *Donasi* : Seikhlasnya',
+            '• *Masa Aktif* : Seumur Hidup (Lifetime)',
+            '',
+            '🎁 *Keuntungan Donatur:*',
+            '• Pin, Pixiv, putar lagu, !hd, download, TTS & pesan suara tanpa batas harian',
+            '• Gambar AI 20x/hari dan video AI 5x/hari (Regular: 5x dan 1x)',
+            '• Jatah chat AI pribadi 10 juta token/hari, tidak ikut pool bersama',
+            '• Akses fitur aktivator Alight Motion (`!am`)',
+            '',
+            ...caraDonasi,
+          ].join('\n'))
+          .footer('© Allyssea Roleplay Community')
+          .button({
+            type: 'copy',
+            text: 'Salin Nomor DANA/GoPay',
+            code: DONATE_EWALLET_NUMBER,
+          })
+          .button({
+            type: 'reply',
+            id: `${prefix}report`,
+            text: '🧾 Kirim Bukti Pembayaran',
+          })
+        const ownerUrl = buildDonateOwnerChatUrl(commandContext.config.botOwnerJid)
+        if (ownerUrl) {
+          builder.button({
+            type: 'url',
+            text: '👤 Chat Owner',
+            url: ownerUrl,
+          })
+        }
+        builder.button({
+          type: 'reply',
+          id: `${prefix}listdonatur`,
+          text: '🌟 Hall of Fame Donatur',
+        })
+        await builder.send(commandContext.whatsapp)
 
         if (qrisImage && commandContext.whatsapp.sendMedia) {
           try {

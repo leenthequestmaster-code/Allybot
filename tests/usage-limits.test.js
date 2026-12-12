@@ -342,7 +342,7 @@ function donasiHarness(quota) {
   return { sent, media, registry }
 }
 
-test('!donasi tanpa gambar QRIS: benefit limit + QRIS menyusul, tanpa data pembayaran', async () => {
+test('!donasi tanpa gambar QRIS: nomor DANA/GoPay + !report + tombol, QRIS tidak diiklankan', async () => {
   const { quota, cleanup } = makeQuota({ mode: 'shadow' })
   const prevEnv = process.env.DONATE_QRIS_IMAGE_PATH
   process.env.DONATE_QRIS_IMAGE_PATH = join(tmpdir(), 'qris-belum-ada-xyz.png')
@@ -357,8 +357,14 @@ test('!donasi tanpa gambar QRIS: benefit limit + QRIS menyusul, tanpa data pemba
     assert.match(text, /Donasi Allyssea/)
     assert.match(text, /Gambar AI 20x\/hari dan video AI 5x\/hari/)
     assert.match(text, /tanpa batas harian/)
-    assert.match(text, /QRIS menyusul/)
-    assert.doesNotMatch(text, /wa\.me|Dana|GoPay|OVO|BCA|\d{10,}/, 'tidak ada nomor/rekening/e-wallet hardcode')
+    assert.match(text, /DANA \/ GoPay: \*083197859955\*/)
+    assert.match(text, /!report bukti donasi/)
+    assert.match(text, /Metode pembayaran lain/)
+    assert.match(text, /Salin Nomor DANA\/GoPay: 083197859955/, 'tombol salin nomor (fallback teks)')
+    assert.match(text, /Kirim Bukti Pembayaran/, 'tombol kirim bukti !report')
+    assert.match(text, /Chat Owner/, 'tombol hubungi owner')
+    assert.match(text, /Hall of Fame Donatur/, 'tombol listdonatur')
+    assert.doesNotMatch(text, /QRIS/, 'QRIS belum terpasang tidak diiklankan')
   } finally {
     if (prevEnv === undefined) delete process.env.DONATE_QRIS_IMAGE_PATH
     else process.env.DONATE_QRIS_IMAGE_PATH = prevEnv
@@ -381,7 +387,8 @@ test('!donasi dengan gambar QRIS terpasang: gambar terkirim', async () => {
       id: 'd2', remoteJid: FREE, senderJid: FREE, text: '!donasi',
       timestamp: Date.now(), fromMe: false,
     })
-    assert.match(sent.at(-1)?.text ?? '', /Scan QRIS/)
+    assert.match(sent.at(-1)?.text ?? '', /DANA \/ GoPay: \*083197859955\*/)
+    assert.match(sent.at(-1)?.text ?? '', /scan QRIS/)
     assert.equal(media.length, 1)
     assert.equal(media[0].payload.kind, 'image')
     assert.equal(media[0].payload.mimeType, 'image/png')

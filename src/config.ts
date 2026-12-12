@@ -102,7 +102,7 @@ const envSchema = z.object({
   QUOTA_DONATOR_TOKEN_LIMIT_TOKENS: boundedInt(100_000, 100_000_000).default(10_000_000),
   // Slot gambar QRIS untuk !donasi: path file gambar opsional.
   // Kosong = pakai data/donate-qris.png bila file itu ada; bila
-  // keduanya tidak ada, !donasi menyebut QRIS menyusul/tanya owner.
+  // belum terpasang, QRIS tidak diiklankan di deskripsi donasi.
   DONATE_QRIS_IMAGE_PATH: z.string().min(1).optional(),
 })
 
