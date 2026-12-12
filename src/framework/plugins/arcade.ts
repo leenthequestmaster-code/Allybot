@@ -19,6 +19,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import type {
   CommandContext,
+  CoreGroupParticipantUpdate,
   CoreMessage,
   Plugin,
   PluginContext,
@@ -242,8 +243,11 @@ export function isArcadeMoveOrDm(
 
   const isDm = msg.isDirectMessage ?? !msg.remoteJid.endsWith('@g.us');
   if (isDm && msg.senderJid) {
-    const dmSession = service.getActiveSessionForPlayerDm(msg.senderJid);
-    if (!dmSession) return false;
+    const dmSessions =
+      service.getActiveSessionsForPlayerDm?.(msg.senderJid) ??
+      [service.getActiveSessionForPlayerDm(msg.senderJid)].filter(Boolean);
+    if (dmSessions.length === 0) return false;
+    for (const dmSession of dmSessions) {
     if (dmSession.gameType === 'lms_quiz' && /^(?:[!./?]?(?:lms|jawab|answer)\s+)?[A-Da-d]$/.test(text)) {
       return true;
     }
@@ -284,6 +288,10 @@ export function isArcadeMoveOrDm(
       if (dmSession.state?.status === 'role_distribution' && WW_SERVANT_DM_RE.test(text)) {
         return true;
       }
+      if (/^(?:[!./?]?(?:ww|werewolf)\s+)?(?:kartu|peranku)$/i.test(text)) {
+        return true;
+      }
+    }
     }
     return false;
   }
@@ -411,6 +419,8 @@ const WEREWOLF_SUB_ACTIONS: ReadonlyMap<string, WerewolfAction['type']> = new Ma
   ['siap', 'READY_TO_VOTE'],
   ['siapvote', 'READY_TO_VOTE'],
   ['ready', 'READY_TO_VOTE'],
+  ['kartu', 'SHOW_ROLE_CARD'],
+  ['peranku', 'SHOW_ROLE_CARD'],
 ]);
 
 function actionOf(action: BaseGameAction): ArcadeActionResolution {
@@ -736,6 +746,7 @@ export function createArcadePlugin(
   };
 
   let gatekeeperRef: GatekeeperService | undefined;
+  let loggerRef: PluginContext['logger'] | undefined;
   let moderationSuiteRef: GroupModerationSuiteService | undefined = options.moderationSuite;
   const rawJidByNormalized = new Map<string, string>();
   const arenaTrackers = new Map<string, ArenaGroupTracker>();
@@ -1119,7 +1130,8 @@ export function createArcadePlugin(
       await attempt();
       return true;
     } catch {
-      // Silent 1x retry — NEVER spam group with "Gagal mengirim DM rahasia"!
+      // Retry diam-diam 1x; kegagalan final ditangani pemanggil (W-M4:
+      // dicatat + diumumkan sekali per pemain per game, tanpa isi DM).
       const ok = await abortableSleep(timing.roleDmRetryDelayMs, signal);
       if (!ok) return false;
       try {
@@ -1131,20 +1143,70 @@ export function createArcadePlugin(
     }
   };
 
+  // W-M4: pengumuman DM gagal dibatasi sekali per pemain per game agar
+  // grup tidak di-spam tiap fase, tapi kegagalan tidak lagi hilang diam-diam.
+  const dmFailureAnnounced = new Map<string, { gameId: string; recipients: Set<string> }>();
+
+  const notifyWerewolfDmFailure = async (
+    dm: WerewolfDirectMessage,
+    activeWhatsapp: WhatsAppPort,
+    groupJid?: string,
+  ): Promise<void> => {
+    const svc = getSharedService(options);
+    const session = groupJid ? svc.getActiveSession(groupJid) : undefined;
+    const state =
+      session?.gameType === 'werewolf' ? (session.state as WerewolfState) : undefined;
+    const player = state?.players.find((pl) => sameUserViaAliases(pl.jid, dm.recipientJid));
+    // Log tanpa JID mentah / isi DM / peran — cukup penanda kursi pemain.
+    loggerRef?.warn(
+      { event: 'werewolf_dm_delivery_failed', seat: player?.seat },
+      'DM Werewolf gagal terkirim setelah retry',
+    );
+    if (!groupJid || !session || session.gameType !== 'werewolf') return;
+    let tracker = dmFailureAnnounced.get(groupJid);
+    if (!tracker || tracker.gameId !== session.gameId) {
+      tracker = { gameId: session.gameId, recipients: new Set<string>() };
+      dmFailureAnnounced.set(groupJid, tracker);
+    }
+    const recipientKey = player?.jid ?? dm.recipientJid;
+    if (tracker.recipients.has(recipientKey)) return;
+    tracker.recipients.add(recipientKey);
+    const who = player ? `*#${player.seat} ${player.name}*` : 'seorang pemain';
+    await sendBeat(
+      groupJid,
+      [
+        '📩 *DM TIDAK TERKIRIM*',
+        `DM rahasia untuk ${who} gagal terkirim setelah dicoba ulang. Isi DM tidak diumumkan di sini.`,
+        'Pemain tersebut: periksa pengaturan privasi / blokir bot, lalu kirim `ww kartu` lewat DM ke bot untuk meminta ulang kartu peranmu.',
+      ].join('\n'),
+      activeWhatsapp,
+      { mentions: player ? [player.jid] : undefined, delayMs: 0 },
+    );
+  };
+
   const sendSequentialDms = async (
     dms: readonly WerewolfDirectMessage[] | undefined,
     activeWhatsapp: WhatsAppPort,
     delayMs: number,
     signal?: AbortSignal,
+    notifyGroupJid?: string,
   ): Promise<boolean> => {
     if (!dms || dms.length === 0) return !signal?.aborted;
+    const failed: WerewolfDirectMessage[] = [];
     for (let i = 0; i < dms.length; i += 1) {
       if (signal?.aborted) return false;
-      await sendSingleDmWithSilentRetry(dms[i], activeWhatsapp, signal);
+      const ok = await sendSingleDmWithSilentRetry(dms[i], activeWhatsapp, signal);
+      if (!ok && !signal?.aborted) failed.push(dms[i]);
       if (i < dms.length - 1 && delayMs > 0) {
-        const ok = await abortableSleep(delayMs, signal);
-        if (!ok) return false;
+        const slept = await abortableSleep(delayMs, signal);
+        if (!slept) return false;
       }
+    }
+    if (signal?.aborted) return false;
+    // Kegagalan DM tidak menghentikan fase: catat + beri tahu grup sekali
+    // per pemain per game (W-M4), permainan tetap lanjut ke timer fase.
+    for (const dm of failed) {
+      await notifyWerewolfDmFailure(dm, activeWhatsapp, notifyGroupJid);
     }
     return !signal?.aborted;
   };
@@ -1397,6 +1459,7 @@ export function createArcadePlugin(
       activeWhatsapp,
       timing.nightDmDelayMs,
       signal,
+        groupJid,
     );
     if (!dmsOk || !svc.isSessionGenerationCurrent(groupJid, generation)) return;
 
@@ -1444,6 +1507,7 @@ export function createArcadePlugin(
       activeWhatsapp,
       0,
       signal,
+        groupJid,
     );
     if (!dmsOk || !svc.isSessionGenerationCurrent(groupJid, generation)) return;
 
@@ -1485,7 +1549,7 @@ export function createArcadePlugin(
     // langkah 1 runDawnTransitionSequence) memanggil dengan
     // deliverDirectMessages=false agar tidak terkirim dua kali.
     if (deliverDirectMessages) {
-      const dmsOk = await sendSequentialDms(dayOut.result?.directMessages, activeWhatsapp, 0, signal);
+      const dmsOk = await sendSequentialDms(dayOut.result?.directMessages, activeWhatsapp, 0, signal, groupJid);
       if (!dmsOk || !svc.isSessionGenerationCurrent(groupJid, generation) || signal.aborted) return;
     }
 
@@ -1558,6 +1622,7 @@ export function createArcadePlugin(
       activeWhatsapp,
       Math.min(timing.nightDmDelayMs, 500),
       signal,
+        groupJid,
     );
     if (!svc.isSessionGenerationCurrent(groupJid, generation) || signal.aborted) return;
 
@@ -1660,6 +1725,7 @@ export function createArcadePlugin(
       activeWhatsapp,
       timing.voteDmDelayMs,
       signal,
+        groupJid,
     );
     if (!ballotsOk || !svc.isSessionGenerationCurrent(groupJid, generation)) return;
 
@@ -1699,6 +1765,7 @@ export function createArcadePlugin(
       activeWhatsapp,
       Math.min(timing.voteDmDelayMs, 500),
       signal,
+        groupJid,
     );
     if (!svc.isSessionGenerationCurrent(groupJid, generation) || signal.aborted) return;
 
@@ -1825,6 +1892,7 @@ export function createArcadePlugin(
       activeWhatsapp,
       timing.roleDmDelayMs,
       signal,
+        groupJid,
     );
     if (!dmsOk || !svc.isSessionGenerationCurrent(groupJid, generation)) return;
 
@@ -1834,14 +1902,18 @@ export function createArcadePlugin(
     const roleState = roleOut.result.state as WerewolfState | undefined;
     const servant = roleState?.players.find((p) => !p.isEliminated && p.role === 'servant');
     if (servant && roleState) {
-      await sendSingleDmWithSilentRetry(buildServantChoiceDm(roleState, servant), activeWhatsapp, signal);
+      const servantDm = buildServantChoiceDm(roleState, servant);
+      const servantDmOk = await sendSingleDmWithSilentRetry(servantDm, activeWhatsapp, signal);
+      if (!servantDmOk && !signal.aborted) {
+        await notifyWerewolfDmFailure(servantDm, activeWhatsapp, groupJid);
+      }
       if (!svc.isSessionGenerationCurrent(groupJid, generation) || signal.aborted) return;
       const choiceDeadline = Date.now() + timing.servantChoiceTimeoutMs;
       while (Date.now() < choiceDeadline) {
         if (!svc.isSessionGenerationCurrent(groupJid, generation) || signal.aborted) return;
         const curState = svc.getActiveSession(groupJid)?.state as WerewolfState | undefined;
         const curServant = curState?.players.find((p) => p.jid === servant.jid);
-        if (curServant?.servantMasterJid) break;
+        if (curServant?.servantMasterJid || curServant?.isEliminated) break;
         if (curState?.status !== 'role_distribution') break;
         const slept = await abortableSleep(500, signal);
         if (!slept) return;
@@ -1855,7 +1927,7 @@ export function createArcadePlugin(
           renderPng: false,
           action: { type: 'RESOLVE_SERVANT_CHOICE', playerJid: finalState.hostJid },
         });
-        await sendSequentialDms(resolved.result?.directMessages, activeWhatsapp, 0, signal);
+        await sendSequentialDms(resolved.result?.directMessages, activeWhatsapp, 0, signal, groupJid);
         if (!svc.isSessionGenerationCurrent(groupJid, generation) || signal.aborted) return;
       }
     }
@@ -1912,6 +1984,16 @@ export function createArcadePlugin(
     const wwState = out.result.state as WerewolfState | undefined;
     const newStatus = wwState?.status;
 
+    // W-M4: kirim ulang kartu peran (`ww kartu`) bukan transisi fase —
+    // kirim DM-nya saja, jangan jalankan ulang sekuens fase berjalan.
+    if (
+      out.result.broadcastMessage === '' &&
+      out.result.directMessages?.some((dm) => dm.text.startsWith('*PERANMU:'))
+    ) {
+      await sendSequentialDms(out.result.directMessages, activeWhatsapp, 0, undefined, groupJid);
+      return;
+    }
+
     // 1. Lobby -> Prologue: kick off sequential pacing runner asynchronously
     if (prevStatus === 'lobby' && newStatus === 'prologue') {
       const bumped = svc.bumpSessionGeneration(groupJid);
@@ -1930,7 +2012,7 @@ export function createArcadePlugin(
 
     // 2. Night -> Night (individual actor DM confirmation)
     if (prevStatus === 'night' && newStatus === 'night') {
-      await sendSequentialDms(out.result.directMessages, activeWhatsapp, 0);
+      await sendSequentialDms(out.result.directMessages, activeWhatsapp, 0, undefined, groupJid);
       return;
     }
 
@@ -2076,7 +2158,7 @@ export function createArcadePlugin(
     if (prevStatus === 'day_vote_dm' && newStatus === 'day_vote_dm' && wwState) {
       const curSession = svc.getActiveSession(groupJid);
       const curSignal = curSession?.abortController.signal;
-      await sendSequentialDms(out.result.directMessages, activeWhatsapp, 0, curSignal);
+      await sendSequentialDms(out.result.directMessages, activeWhatsapp, 0, curSignal, groupJid);
       if (!curSession || curSignal?.aborted) return;
       const votedCount = Object.keys(wwState.dayVotes).length;
       const aliveCount = getAliveWerewolfPlayers(wwState).length;
@@ -2112,7 +2194,7 @@ export function createArcadePlugin(
     if (newStatus === 'epilogue_win' && prevStatus !== 'epilogue_win') {
       const bumped = svc.bumpSessionGeneration(groupJid);
       if (!bumped) return;
-      await sendSequentialDms(out.result.directMessages, activeWhatsapp, 0, bumped.signal);
+      await sendSequentialDms(out.result.directMessages, activeWhatsapp, 0, bumped.signal, groupJid);
       if (!svc.isSessionGenerationCurrent(groupJid, bumped.generation) || bumped.signal.aborted) {
         return;
       }
@@ -2135,6 +2217,137 @@ export function createArcadePlugin(
 
     // Default fallback (e.g., JOIN, STATUS, lobby timeout)
     await dispatchOutput(ctx, out, activeWhatsapp, fallbackChatJid);
+  };
+
+
+  /**
+   * W-H5: peserta keluar/dikeluarkan dari grup saat Werewolf berjalan.
+   * Event datang dari framework (`group.participants.changed`, action
+   * 'remove' mencakup keluar sendiri maupun dikeluarkan admin — Baileys
+   * tidak membedakannya, jadi pengumuman memakai kata netral "keluar").
+   */
+  const handleWerewolfParticipantsRemoved = async (
+    groupJid: string,
+    participantJids: readonly string[],
+    activeWhatsapp: WhatsAppPort,
+  ): Promise<void> => {
+    const svc = getSharedService(options);
+    for (const participantJid of participantJids) {
+      const session = svc.getActiveSession(groupJid);
+      if (!session || session.gameType !== 'werewolf') return;
+      const wwState = session.state as WerewolfState;
+      const matched = findWerewolfPlayerByAliases(wwState, participantJid);
+      if (!matched) continue;
+      const prevStatus = wwState.status;
+      const expectedGameId = session.gameId;
+
+      const out = await svc.dispatchAction({
+        groupJid,
+        renderPng: false,
+        action: {
+          type: 'PLAYER_LEFT',
+          playerJid: matched.jid,
+          payload: { targetJid: matched.jid },
+        },
+      });
+      if (!out.result?.success) continue;
+      const newState = out.result.state as WerewolfState;
+      loggerRef?.info(
+        { event: 'werewolf_player_left', seat: matched.seat, phase: prevStatus },
+        'Pemain Werewolf keluar grup dan ditangani',
+      );
+
+      if (newState.status === 'epilogue_win' && prevStatus !== 'epilogue_win') {
+        const bumped = svc.bumpSessionGeneration(groupJid);
+        if (!bumped) return;
+        await sendSequentialDms(
+          out.result.directMessages,
+          activeWhatsapp,
+          0,
+          bumped.signal,
+          groupJid,
+        );
+        if (!svc.isSessionGenerationCurrent(groupJid, bumped.generation) || bumped.signal.aborted) {
+          return;
+        }
+        await syncDeadWerewolfPlayers(groupJid, newState, activeWhatsapp, svc, bumped.generation);
+        if (!svc.isSessionGenerationCurrent(groupJid, bumped.generation) || bumped.signal.aborted) {
+          return;
+        }
+        void runEpilogueAndAwardSequence(
+          groupJid,
+          bumped.generation,
+          bumped.signal,
+          out,
+          activeWhatsapp,
+          svc,
+        ).catch(() => undefined);
+        return;
+      }
+
+      const curSession = svc.getActiveSession(groupJid);
+      const curSignal = curSession?.abortController.signal;
+      await sendSequentialDms(out.result.directMessages, activeWhatsapp, 0, curSignal, groupJid);
+
+      if (out.result.isGameOver) {
+        // Lobi dibatalkan (host keluar) atau permainan dibatalkan jujur:
+        // umumkan, lalu pulihkan grup seperti pembatalan biasa.
+        if (out.result.broadcastMessage) {
+          await sendBeat(groupJid, out.result.broadcastMessage, activeWhatsapp, {
+            mentions: out.result.mentions,
+            delayMs: 0,
+          });
+        }
+        resetArenaTracker(groupJid, expectedGameId);
+        // Lobi belum mengunci/mute grup; restore hanya untuk game berjalan.
+        if (prevStatus !== 'lobby') {
+          await svc.restoreWerewolfGroup(groupJid, activeWhatsapp, { expectedGameId });
+        }
+        return;
+      }
+
+      if (!curSession || curSignal?.aborted) return;
+      await syncDeadWerewolfPlayers(groupJid, newState, activeWhatsapp, svc);
+      if (out.result.broadcastMessage) {
+        await sendBeat(groupJid, out.result.broadcastMessage, activeWhatsapp, {
+          mentions: out.result.mentions,
+          delayMs: 0,
+          signal: curSignal,
+        });
+      }
+
+      // Eliminasi ini bisa membuka fase yang sedang menunggu pemain itu.
+      if (prevStatus === 'night' && newState.status === 'night' && getPendingNightActors(newState).length === 0) {
+        const resolved = await svc.dispatchAction({
+          groupJid,
+          renderPng: false,
+          action: { type: 'RESOLVE_NIGHT', playerJid: newState.hostJid },
+        });
+        await handleWerewolfActionResult(null, groupJid, 'night', resolved, activeWhatsapp, groupJid);
+      } else if (
+        prevStatus === 'day_vote_dm' &&
+        newState.status === 'day_vote_dm' &&
+        getPendingVoters(newState).length === 0
+      ) {
+        const resolved = await svc.dispatchAction({
+          groupJid,
+          renderPng: false,
+          action: { type: 'RESOLVE_VOTES', playerJid: newState.hostJid },
+        });
+        await handleWerewolfActionResult(null, groupJid, 'day_vote_dm', resolved, activeWhatsapp, groupJid);
+      } else if (
+        prevStatus === 'hunter_shot' &&
+        newState.status === 'hunter_shot' &&
+        (newState.pendingHunterJids?.length ?? 0) === 0
+      ) {
+        const resolved = await svc.dispatchAction({
+          groupJid,
+          renderPng: false,
+          action: { type: 'RESOLVE_HUNTER_SHOT', playerJid: newState.hostJid },
+        });
+        await handleWerewolfActionResult(null, groupJid, 'hunter_shot', resolved, activeWhatsapp, groupJid);
+      }
+    }
   };
 
   const canCancelArcadeSession = async (
@@ -2226,7 +2439,10 @@ export function createArcadePlugin(
     // 1. Deliver any private Direct Messages (e.g., Uno hands, LMS, Cash & Guns)
     if (Array.isArray(out.result.directMessages)) {
       for (const dm of out.result.directMessages) {
-        await sendSingleDmWithSilentRetry(dm, activeWhatsapp);
+        const dmOk = await sendSingleDmWithSilentRetry(dm, activeWhatsapp);
+        if (!dmOk && out.gameType === 'werewolf') {
+          await notifyWerewolfDmFailure(dm, activeWhatsapp, out.groupJid);
+        }
       }
     }
 
@@ -2692,6 +2908,7 @@ export function createArcadePlugin(
   return {
     name: 'arcade',
     async load(context: PluginContext) {
+      loggerRef = context.logger;
       const activeWhatsapp = whatsapp;
       const svcForWiring = getSharedService(options);
       svcForWiring.setWerewolfPacingManaged(true);
@@ -2888,6 +3105,7 @@ export function createArcadePlugin(
                   activeWhatsapp,
                   0,
                   bumped.signal,
+                  group,
                 );
                 if (
                   svc.isSessionGenerationCurrent(group, bumped.generation) &&
@@ -2921,6 +3139,7 @@ export function createArcadePlugin(
                 activeWhatsapp,
                 0,
                 session.abortController.signal,
+                group,
               );
               await syncDeadWerewolfPlayers(group, modState, activeWhatsapp, svc);
               if (modOut.result.broadcastMessage) {
@@ -3092,6 +3311,19 @@ export function createArcadePlugin(
           });
         },
       });
+
+      // W-H5: pemain keluar/dikeluarkan grup saat Werewolf berjalan.
+      context.events.on(
+        'group.participants.changed',
+        async (event: CoreGroupParticipantUpdate) => {
+          if (event.action !== 'remove') return;
+          await handleWerewolfParticipantsRemoved(
+            event.groupJid,
+            event.participantJids,
+            activeWhatsapp,
+          );
+        },
+      );
 
       // Ambient chat & Secret DM Hook
       context.events.on('message.received', async (message: CoreMessage) => {
