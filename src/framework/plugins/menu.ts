@@ -1,7 +1,8 @@
 import { readFile } from 'node:fs/promises'
 import { COMMAND_HELP_MAP, formatCommandHelp } from '../command-help-registry.js'
 import { proto, prepareWAMessageMedia, type WASocket } from '@whiskeysockets/baileys'
-import type { CommandContext, CommandDefinition, Plugin } from '../contracts.js'
+import type { CommandContext, CommandDefinition, Plugin, WhatsAppSentMessageKey } from '../contracts.js'
+import { synthesizeNaturalSpeech, type VoiceSynthesisResult } from '../../services/voice-service.js'
 import type { DeveloperModeService } from '../../services/developer-mode-service.js'
 import { permissionNames } from '../../permissions.js'
 import { commandDescription } from '../command-copy.js'
@@ -21,6 +22,129 @@ type CategoryPresentation = {
 const BOT_NAME = 'Allybot'
 const BOT_VERSION = '0.1.0'
 const MENU_THUMBNAIL_MIME_TYPE = 'image/jpeg'
+
+/** Pesan loading singkat yang dikirim seketika saat menu dipanggil. */
+export const MENU_LOADING_TEXT = '⏳ Memuat menu…'
+/**
+ * Loading diedit menjadi penanda ini setelah menu terkirim. Edit teks
+ * WhatsApp tidak bisa mengubah pesan teks menjadi pesan interaktif /
+ * bergambar (thumbnail + list + tombol), jadi menu tetap dikirim sebagai
+ * pesan baru menyusul loading, lalu loading diedit — bukan dihapus,
+ * supaya tidak meninggalkan tombstone "pesan dihapus" di chat.
+ */
+export const MENU_READY_TEXT = '✨ Menu siap dibuka di bawah ya~'
+export const MENU_LOADING_FAILED_TEXT = '⚠️ Menu gagal dibuka, coba lagi ya~'
+/**
+ * Batas menunggu pesan loading mendarat sebelum menu dikirim. Render menu
+ * berjalan konkuren dengan pengiriman loading; batas ini hanya menjaga
+ * menu tidak ikut tertahan bila kirim loading macet di antrean.
+ */
+export const MENU_LOADING_WAIT_MS = 3_000
+
+/** Sambutan suara menu utama: maks 1x per chat per jendela ini. */
+export const MENU_GREETING_COOLDOWN_MS = 10 * 60 * 1_000
+/** Naskah sambutan polos (yang terdengar). */
+export const MENU_GREETING_PLAIN_TEXT =
+  'Halo, selamat datang di Allybot. Aku Chlona, asistenmu di Allyssea. Semua fiturnya sudah kubukakan di menu ini — tinggal pilih kategorinya, atau panggil aku langsung kalau butuh bantuan. Selamat menjelajah, ya.'
+/**
+ * Naskah sambutan bertag Fish S3, ditulis langsung mengikuti konvensi
+ * speech-director (hangat, lembut, aman grup — tanpa tag posesif/intim).
+ * Director AI tidak dipanggil per menu: naskahnya tetap, jadi audio cukup
+ * digenerate sekali lalu dipakai ulang dari cache (memori + cache disk
+ * persisten voice-service) — memanggil director tiap kali akan mengubah
+ * naskah, merusak cache, dan menambah latensi/biaya tanpa manfaat.
+ */
+export const MENU_GREETING_SCRIPT =
+  '[warm, smiling] Halo, selamat datang di Allybot. [soft] Aku Chlona, asistenmu di Allyssea. Semua fiturnya sudah kubukakan di menu ini — tinggal pilih kategorinya, atau panggil aku langsung kalau butuh bantuan. [gentle] Selamat menjelajah, ya.'
+
+export interface MenuPluginOptions {
+  /** Injeksi sintesis sambutan (tes hermetik); default voice-service. */
+  readonly synthesizeGreeting?: (script: string, logger?: CommandContext['logger']) => Promise<VoiceSynthesisResult>
+  /** Injeksi jam untuk cooldown (tes); default Date.now. */
+  readonly now?: () => number
+  /** Batas tunggu loading sebelum menu dikirim (tes); default MENU_LOADING_WAIT_MS. */
+  readonly loadingWaitMs?: number
+}
+
+interface MenuLoading {
+  readonly jid: string
+  readonly promise: Promise<WhatsAppSentMessageKey | undefined>
+}
+
+function withWait<T>(promise: Promise<T>, waitMs: number): Promise<T | undefined> {
+  return Promise.race([
+    promise,
+    new Promise<undefined>((resolve) => {
+      const timer = setTimeout(() => resolve(undefined), waitMs)
+      timer.unref?.()
+    }),
+  ])
+}
+
+/**
+ * Mulai kirim loading TANPA menunggu: pengiriman berjalan konkuren dengan
+ * render menu (cek kategori, thumbnail), jadi menu tidak diperlambat.
+ * Hanya bila transport bisa menyelesaikan placeholder (edit/hapus) —
+ * tanpa itu loading akan menggantung selamanya di atas menu, jadi menu
+ * langsung dikirim seperti sebelumnya.
+ */
+function startMenuLoading(commandContext: CommandContext): MenuLoading | undefined {
+  const whatsapp = commandContext.whatsapp
+  if (typeof whatsapp.editText !== 'function' && typeof whatsapp.deleteMessage !== 'function') {
+    return undefined
+  }
+  const jid = commandContext.message.remoteJid
+  let promise: Promise<WhatsAppSentMessageKey | undefined>
+  try {
+    promise = Promise.resolve(
+      whatsapp.sendText(jid, MENU_LOADING_TEXT, { priority: 'high' }),
+    ).catch(() => undefined)
+  } catch {
+    return undefined
+  }
+  return { jid, promise }
+}
+
+/** Tunggu loading mendarat (terbatas) supaya urutan loading -> menu terjamin. */
+async function awaitMenuLoading(loading: MenuLoading | undefined, waitMs: number): Promise<void> {
+  if (!loading) return
+  await withWait(loading.promise, waitMs)
+}
+
+/**
+ * Selesaikan placeholder setelah menu terkirim/gagal: edit jadi penanda
+ * siap/gagal; bila edit tidak tersedia/gagal, hapus; semua best-effort —
+ * kegagalan di sini tidak pernah menggagalkan menu.
+ */
+async function finishMenuLoading(
+  commandContext: CommandContext,
+  loading: MenuLoading | undefined,
+  outcome: 'ready' | 'failed',
+  waitMs: number,
+): Promise<void> {
+  if (!loading) return
+  const key = await withWait(loading.promise, waitMs)
+  if (!key?.id) return
+  const whatsapp = commandContext.whatsapp
+  if (typeof whatsapp.editText === 'function') {
+    try {
+      await whatsapp.editText(loading.jid, key, outcome === 'ready' ? MENU_READY_TEXT : MENU_LOADING_FAILED_TEXT)
+      return
+    } catch {}
+  }
+  if (typeof whatsapp.deleteMessage === 'function') {
+    try {
+      await whatsapp.deleteMessage(loading.jid, { id: key.id, remoteJid: key.remoteJid, fromMe: key.fromMe })
+    } catch {}
+  }
+}
+
+interface PreparedMenuGreeting {
+  readonly promise: Promise<VoiceSynthesisResult | undefined>
+  /** Lepas reservasi cooldown (menu gagal terkirim, sambutan belum dikirim). */
+  readonly release: () => void
+}
+
 const ROADMAP_CATEGORY_NAMES = [
   'group',
   'moderation',
@@ -531,6 +655,8 @@ async function sendMenu(
     readonly category?: MenuCategory
     readonly categories?: readonly MenuCategory[]
     readonly thumbnail?: Uint8Array
+    readonly loading?: MenuLoading
+    readonly loadingWaitMs?: number
   },
 ): Promise<void> {
   const jid = commandContext.message.remoteJid
@@ -601,6 +727,7 @@ async function sendMenu(
       })
     }
 
+    await awaitMenuLoading(options?.loading, options?.loadingWaitMs ?? MENU_LOADING_WAIT_MS)
     await builder.send(commandContext.whatsapp as any)
     return
   }
@@ -620,6 +747,7 @@ async function sendMenu(
       text: '⬅️ Menu Utama',
     })
 
+    await awaitMenuLoading(options?.loading, options?.loadingWaitMs ?? MENU_LOADING_WAIT_MS)
     await builder.send(commandContext.whatsapp as any)
     return
   }
@@ -634,97 +762,205 @@ async function sendMenu(
         text: '⬅️ Menu Utama',
       })
 
+    await awaitMenuLoading(options?.loading, options?.loadingWaitMs ?? MENU_LOADING_WAIT_MS)
     await builder.send(commandContext.whatsapp as any)
     return
   }
 
   const builder = MsgBuilder.to(jid).text(body)
+  await awaitMenuLoading(options?.loading, options?.loadingWaitMs ?? MENU_LOADING_WAIT_MS)
   await builder.send(commandContext.whatsapp as any)
 }
 
-export const menuPlugin: Plugin = {
-  name: 'menu',
-  version: '0.6.0',
-  load(context) {
-    const handleMenu = async (commandContext: CommandContext): Promise<void> => {
-      const visibleCommands = context.commands.list().filter((command) => command.name !== 'menu' && !command.hidden)
-      const allCategories = collectCategories(visibleCommands)
-      const allowedCategories: MenuCategory[] = []
-      for (const cat of allCategories) {
-        if (await canSeePrivilegedCategory(cat, commandContext)) {
-          allowedCategories.push(cat)
-        }
+export function createMenuPlugin(options: MenuPluginOptions = {}): Plugin {
+  const now = options.now ?? Date.now
+  const loadingWaitMs = options.loadingWaitMs ?? MENU_LOADING_WAIT_MS
+  const synthesizeGreeting = options.synthesizeGreeting
+    ?? ((script: string, logger?: CommandContext['logger']) => synthesizeNaturalSpeech(script, { logger }))
+  // State sambutan per instance plugin (produksi: satu instance).
+  const greetingCooldownByChat = new Map<string, number>()
+  let greetingSpeechPromise: Promise<VoiceSynthesisResult> | undefined
+
+  /**
+   * Siapkan sambutan suara menu utama: cek + reservasi cooldown per chat
+   * (maks 1x/10 menit, reservasi di awal supaya menu konkuren tidak
+   * dobel), lalu mulai sintesis konkuren dengan render menu. Audio hasil
+   * generate pertama dipakai ulang dari cache memori ini; antar-restart
+   * voice-service menyajikan dari cache disk persistennya. Sambutan ini
+   * inisiatif bot dengan naskah tetap ter-cache, jadi tidak memotong
+   * kuota tts_vn user. Kegagalan sintesis = undefined (menu tetap jalan)
+   * dan cooldown tetap terpakai supaya provider gagal tidak dihajar
+   * tiap panggilan menu.
+   */
+  const prepareMenuGreeting = (commandContext: CommandContext): PreparedMenuGreeting | undefined => {
+    if (!commandContext.whatsapp.sendMedia) return undefined
+    const jid = commandContext.message.remoteJid
+    const at = now()
+    const last = greetingCooldownByChat.get(jid)
+    if (last !== undefined && at - last < MENU_GREETING_COOLDOWN_MS) return undefined
+    greetingCooldownByChat.set(jid, at)
+    if (greetingCooldownByChat.size > 1_000) {
+      for (const [chat, ts] of greetingCooldownByChat) {
+        if (at - ts >= MENU_GREETING_COOLDOWN_MS) greetingCooldownByChat.delete(chat)
       }
-      const categories = allowedCategories
-      const rawArgText = commandContext.args.join(' ').trim()
+    }
+    greetingSpeechPromise ??= Promise.resolve()
+      .then(() => synthesizeGreeting(MENU_GREETING_SCRIPT, commandContext.logger))
+      .catch((error: unknown) => {
+        // Gagal generate: buang cache promise supaya percobaan berikutnya
+        // (sesudah cooldown) bisa mencoba lagi.
+        greetingSpeechPromise = undefined
+        throw error
+      })
+    const promise = greetingSpeechPromise.catch((error: unknown) => {
+      commandContext.logger.warn(
+        { errorName: error instanceof Error ? error.name : 'UnknownError' },
+        'menu greeting voice synthesis failed, menu sent without voice note',
+      )
+      return undefined
+    })
+    return {
+      promise,
+      release: () => {
+        if (greetingCooldownByChat.get(jid) === at) greetingCooldownByChat.delete(jid)
+      },
+    }
+  }
 
-      if (rawArgText) {
-        if (/^\d+$/.test(rawArgText)) {
-          const category = resolveCategory(categories, rawArgText)
-          if (category) {
-            const body = renderCategoryMenu(category, commandContext.prefix)
-            await sendMenu(commandContext, body, { category, categories, prefix: commandContext.prefix })
-            return
+  const sendMenuGreeting = async (
+    commandContext: CommandContext,
+    greeting: PreparedMenuGreeting,
+  ): Promise<void> => {
+    const speech = await greeting.promise
+    if (!speech || !commandContext.whatsapp.sendMedia) return
+    try {
+      await commandContext.whatsapp.sendMedia(commandContext.message.remoteJid, {
+        kind: 'audio',
+        data: speech.audioData,
+        mimeType: speech.mimeType,
+        waveform: speech.waveform,
+        durationSeconds: speech.durationSeconds,
+        ptt: true,
+      })
+    } catch (error) {
+      commandContext.logger.warn(
+        { errorName: error instanceof Error ? error.name : 'UnknownError' },
+        'menu greeting voice note delivery failed, menu already sent',
+      )
+    }
+  }
+
+  return {
+    name: 'menu',
+    version: '0.7.0',
+    load(context) {
+      const handleMenuInner = async (
+        commandContext: CommandContext,
+        loading: MenuLoading | undefined,
+        state: { greeting?: PreparedMenuGreeting },
+      ): Promise<void> => {
+        const visibleCommands = context.commands.list().filter((command) => command.name !== 'menu' && !command.hidden)
+        const allCategories = collectCategories(visibleCommands)
+        const allowedCategories: MenuCategory[] = []
+        for (const cat of allCategories) {
+          if (await canSeePrivilegedCategory(cat, commandContext)) {
+            allowedCategories.push(cat)
           }
-          const body = `Kategori nomor *${rawArgText}* tidak ditemukan.\nBalas *${commandContext.prefix}menu* untuk melihat daftar kategori.`
-          await sendMenu(commandContext, body)
-          return
         }
+        const categories = allowedCategories
+        const rawArgText = commandContext.args.join(' ').trim()
+        const sendOptions = { loading, loadingWaitMs }
 
-        const categoryByName = commandContext.args.length === 1
-          ? resolveCategory(categories, rawArgText)
-          : undefined
-        if (categoryByName) {
-          const body = renderCategoryMenu(categoryByName, commandContext.prefix)
-          await sendMenu(commandContext, body, { category: categoryByName, categories, prefix: commandContext.prefix })
-          return
-        }
-
-        const allowedCommandSet = new Set(categories.flatMap((c) => c.commands.map((cmd) => cmd.name)))
-        if (commandContext.args.length === 1) {
-          const query = rawArgText.toLowerCase()
-          const targetCmd = context.commands.get(query)
-          if (targetCmd && !targetCmd.hidden && allowedCommandSet.has(targetCmd.name)) {
-            const helpText = formatCommandHelp(targetCmd.name, targetCmd.aliases, commandContext.prefix)
-            if (helpText) {
-              await commandContext.reply(helpText)
+        if (rawArgText) {
+          if (/^\d+$/.test(rawArgText)) {
+            const category = resolveCategory(categories, rawArgText)
+            if (category) {
+              const body = renderCategoryMenu(category, commandContext.prefix)
+              await sendMenu(commandContext, body, { category, categories, prefix: commandContext.prefix, ...sendOptions })
               return
             }
+            const body = `Kategori nomor *${rawArgText}* tidak ditemukan.\nBalas *${commandContext.prefix}menu* untuk melihat daftar kategori.`
+            await sendMenu(commandContext, body, sendOptions)
+            return
           }
-        }
 
-        const matches = searchAllowedCommands(categories, rawArgText)
-        if (matches.length > 0) {
-          const body = renderKeywordSearchMenu(rawArgText, matches, commandContext.prefix)
-          await sendMenu(commandContext, body, { isSearch: true, prefix: commandContext.prefix })
+          const categoryByName = commandContext.args.length === 1
+            ? resolveCategory(categories, rawArgText)
+            : undefined
+          if (categoryByName) {
+            const body = renderCategoryMenu(categoryByName, commandContext.prefix)
+            await sendMenu(commandContext, body, { category: categoryByName, categories, prefix: commandContext.prefix, ...sendOptions })
+            return
+          }
+
+          const allowedCommandSet = new Set(categories.flatMap((c) => c.commands.map((cmd) => cmd.name)))
+          if (commandContext.args.length === 1) {
+            const query = rawArgText.toLowerCase()
+            const targetCmd = context.commands.get(query)
+            if (targetCmd && !targetCmd.hidden && allowedCommandSet.has(targetCmd.name)) {
+              const helpText = formatCommandHelp(targetCmd.name, targetCmd.aliases, commandContext.prefix)
+              if (helpText) {
+                await awaitMenuLoading(loading, loadingWaitMs)
+                await commandContext.reply(helpText)
+                return
+              }
+            }
+          }
+
+          const matches = searchAllowedCommands(categories, rawArgText)
+          if (matches.length > 0) {
+            const body = renderKeywordSearchMenu(rawArgText, matches, commandContext.prefix)
+            await sendMenu(commandContext, body, { isSearch: true, prefix: commandContext.prefix, ...sendOptions })
+            return
+          }
+
+          const body = `Kategori atau command untuk *"${rawArgText}"* tidak ditemukan.\nBalas *${commandContext.prefix}menu* untuk melihat daftar kategori.`
+          await sendMenu(commandContext, body, { isSearch: true, prefix: commandContext.prefix, ...sendOptions })
           return
         }
 
-        const body = `Kategori atau command untuk *"${rawArgText}"* tidak ditemukan.\nBalas *${commandContext.prefix}menu* untuk melihat daftar kategori.`
-        await sendMenu(commandContext, body, { isSearch: true, prefix: commandContext.prefix })
-        return
+        const isOwner = isBotOwner(commandContext)
+        const isAdmin = !isOwner && await isGroupAdminOrOwner(commandContext)
+        const userRoleLabel = isOwner ? 'Owner' : isAdmin ? 'Admin Grup' : 'Member'
+
+        // Sambutan suara hanya untuk menu utama; sintesis/cache disiapkan
+        // konkuren dengan render, VN dikirim sesudah menu terkirim.
+        state.greeting = prepareMenuGreeting(commandContext)
+        const thumbnail = await loadMenuThumbnail()
+        const body = renderMainMenu(categories, commandContext.prefix, commandContext, userRoleLabel)
+        await sendMenu(commandContext, body, { isMain: true, prefix: commandContext.prefix, categories, thumbnail, ...sendOptions })
       }
 
-      const isOwner = isBotOwner(commandContext)
-      const isAdmin = !isOwner && await isGroupAdminOrOwner(commandContext)
-      const userRoleLabel = isOwner ? 'Owner' : isAdmin ? 'Admin Grup' : 'Member'
+      const handleMenu = async (commandContext: CommandContext): Promise<void> => {
+        // Loading dikirim seketika, konkuren dengan render — bukan jeda
+        // buatan sebelum menu.
+        const loading = startMenuLoading(commandContext)
+        const state: { greeting?: PreparedMenuGreeting } = {}
+        try {
+          await handleMenuInner(commandContext, loading, state)
+        } catch (error) {
+          state.greeting?.release()
+          await finishMenuLoading(commandContext, loading, 'failed', loadingWaitMs)
+          throw error
+        }
+        await finishMenuLoading(commandContext, loading, 'ready', loadingWaitMs)
+        if (state.greeting) await sendMenuGreeting(commandContext, state.greeting)
+      }
 
-      const thumbnail = await loadMenuThumbnail()
-      const body = renderMainMenu(categories, commandContext.prefix, commandContext, userRoleLabel)
-      await sendMenu(commandContext, body, { isMain: true, prefix: commandContext.prefix, categories, thumbnail })
-    }
-
-    context.commands.register({
-      name: 'menu',
-      aliases: ['m', 'help', 'bantuan'],
-      description: 'Tampilkan menu kategori, pencarian, atau bantuan perintah',
-      category: 'system',
-      menuOrder: 1,
-      hidden: true,
-      cooldownMs: 0,
-      handler: handleMenu,
-    })
-  },
+      context.commands.register({
+        name: 'menu',
+        aliases: ['m', 'help', 'bantuan'],
+        description: 'Tampilkan menu kategori, pencarian, atau bantuan perintah',
+        category: 'system',
+        menuOrder: 1,
+        hidden: true,
+        cooldownMs: 0,
+        handler: handleMenu,
+      })
+    },
+  }
 }
+
+export const menuPlugin: Plugin = createMenuPlugin()
 
 export default menuPlugin
