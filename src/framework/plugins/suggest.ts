@@ -7,6 +7,12 @@ import {
 } from '../../services/suggestion-service.js'
 import { isGroupJid } from '../validation.js'
 import type { GroupSafetyService } from '../../services/group-safety-service.js'
+import {
+  decideOutputText,
+  replyStructured,
+  sendStructuredText,
+  type StructuredOutput,
+} from '../../services/output-formatter.js'
 
 export interface SuggestPluginOptions {
   readonly jitterMs?: number
@@ -93,14 +99,44 @@ export function createSuggestPlugin(
               `📩 *${window.type === 'report' ? 'Laporan' : 'Saran'} #${window.ticketId}* · Tiket: \`#${token}\``,
               ...(message.text ? ['', message.text] : []),
             ].join('\n')
+            const captionDecision = decideOutputText({
+              legacyText: caption,
+              structured: {
+                kind: 'info',
+                title: 'Lampiran Bukti Tambahan',
+                fields: [
+                  {
+                    label: window.type === 'report' ? 'Laporan' : 'Saran',
+                    value: `#${window.ticketId}`,
+                  },
+                  { label: 'Tiket', value: `\`#${token}\`` },
+                ],
+                body: message.text ? [message.text] : [],
+                footer: false,
+              },
+              category: 'group',
+              command: window.type,
+              logger: context.logger,
+            })
 
             await whatsapp.sendMedia?.(boxGroup, {
               ...downloaded,
-              caption,
+              caption: captionDecision.text,
             })
 
             // Feedback receipt to sender
-            await whatsapp.sendText(message.remoteJid, `📎 *Bukti Tambahan Diterima* untuk Tiket \`#${token}\`.`)
+            await sendStructuredText(
+              whatsapp,
+              message.remoteJid,
+              {
+                kind: 'success',
+                title: 'Bukti Tambahan Diterima',
+                emoji: '📎',
+                fields: [{ label: 'Tiket', value: `\`#${token}\`` }],
+              },
+              `📎 *Bukti Tambahan Diterima* untuk Tiket \`#${token}\`.`,
+              { category: 'group', command: window.type, logger: context.logger },
+            )
           }
         } catch (err) {
           context.logger.warn({ err }, 'failed to relay multi-evidence attachment')
@@ -126,32 +162,62 @@ export function createSuggestPlugin(
 
           // 1. Length validation
           if (sanitized.length < SUGGESTION_MIN_TEXT_LENGTH) {
-            await commandContext.reply([
-              '*Formulir Kotak Saran*',
-              'Sampaikan ide, kritik, atau saran perbaikan secara anonim.',
-              '',
-              '*Cara Pakai:*',
-              `↳ \`${commandContext.prefix}suggest <isi saranmu>\``,
-              `↳ Contoh: \`${commandContext.prefix}suggest Tambahkan fitur mini-game baru di bot.\``,
-              '',
-              '*Ketentuan:*',
-              '• Minimal 5 karakter, maksimal 1.000 karakter.',
-              '• Link dan tag mention otomatis dilucuti.',
-              '• Dukung lampiran gambar/video (maks 25 MB).',
-              '• Identitas pengirim 100% anonim dan terlindungi.',
-            ].join('\n'))
+            await replyStructured(
+              commandContext,
+              {
+                kind: 'usage',
+                command: 'suggest',
+                title: 'Formulir Kotak Saran',
+                description: 'Sampaikan ide, kritik, atau saran perbaikan secara anonim.',
+                prefix: commandContext.prefix,
+                args: '<isi saranmu>',
+                exampleArgs: 'Tambahkan fitur mini-game baru di bot.',
+                notes: [
+                  'Minimal 5 karakter, maksimal 1.000 karakter.',
+                  'Link dan tag mention otomatis dilucuti.',
+                  'Dukung lampiran gambar/video (maks 25 MB).',
+                  'Identitas pengirim 100% anonim dan terlindungi.',
+                ],
+              },
+              [
+                '*Formulir Kotak Saran*',
+                'Sampaikan ide, kritik, atau saran perbaikan secara anonim.',
+                '',
+                '*Cara Pakai:*',
+                `↳ \`${commandContext.prefix}suggest <isi saranmu>\``,
+                `↳ Contoh: \`${commandContext.prefix}suggest Tambahkan fitur mini-game baru di bot.\``,
+                '',
+                '*Ketentuan:*',
+                '• Minimal 5 karakter, maksimal 1.000 karakter.',
+                '• Link dan tag mention otomatis dilucuti.',
+                '• Dukung lampiran gambar/video (maks 25 MB).',
+                '• Identitas pengirim 100% anonim dan terlindungi.',
+              ].join('\n'),
+            )
             return
           }
 
           if (sanitized.length > SUGGESTION_MAX_TEXT_LENGTH) {
-            await commandContext.reply('Teks saran terlalu panjang (maksimal 1.000 karakter).')
+            await replyStructured(
+              commandContext,
+              {
+                kind: 'error',
+                message: 'Teks saran terlalu panjang (maksimal 1.000 karakter).',
+                nextStep: 'Persingkat saranmu lalu kirim lagi.',
+              },
+              'Teks saran terlalu panjang (maksimal 1.000 karakter).',
+            )
             return
           }
 
           // 2. Check box configuration
           const boxGroup = service.getBoxGroup('suggest', whatsapp.userJid)
           if (!boxGroup) {
-            await commandContext.reply('Kotak saran belum diatur oleh Bot Owner.')
+            await replyStructured(
+              commandContext,
+              { kind: 'error', message: 'Kotak saran belum diatur oleh Bot Owner.' },
+              'Kotak saran belum diatur oleh Bot Owner.',
+            )
             return
           }
 
@@ -170,11 +236,19 @@ export function createSuggestPlugin(
             }
 
             if (!botIsAdmin) {
-              await commandContext.reply([
-                '⚠️ *Perhatian Privasi*',
-                'Bot bukan admin di grup ini sehingga tidak dapat menghapus pesanmu secara otomatis.',
-                'Demi menjaga kerahasiaan identitasmu, silakan kirimkan saran ini lewat *Chat Pribadi (PM)* bot!',
-              ].join('\n'))
+              await replyStructured(
+                commandContext,
+                {
+                  kind: 'error',
+                  message: 'Bot bukan admin di grup ini sehingga tidak dapat menghapus pesanmu secara otomatis.',
+                  nextStep: 'Demi menjaga kerahasiaan identitasmu, kirimkan saran ini lewat *Chat Pribadi (PM)* bot.',
+                },
+                [
+                  '⚠️ *Perhatian Privasi*',
+                  'Bot bukan admin di grup ini sehingga tidak dapat menghapus pesanmu secara otomatis.',
+                  'Demi menjaga kerahasiaan identitasmu, silakan kirimkan saran ini lewat *Chat Pribadi (PM)* bot!',
+                ].join('\n'),
+              )
               return
             }
 
@@ -195,14 +269,22 @@ export function createSuggestPlugin(
 
           // 4. Blacklist check
           if (service.isBlacklisted(token)) {
-            await commandContext.reply('⛔ Tiket saran Anda telah diblokir dari sistem kotak saran.')
+            await replyStructured(
+              commandContext,
+              { kind: 'error', message: 'Tiket saran kamu telah diblokir dari sistem kotak saran.' },
+              '⛔ Tiket saran Anda telah diblokir dari sistem kotak saran.',
+            )
             return
           }
 
           // 5. Rate limit check
           const limit = service.checkRateLimit('suggest', token)
           if (!limit.allowed) {
-            await commandContext.reply(`⏳ ${limit.reason}`)
+            await replyStructured(
+              commandContext,
+              { kind: 'error', message: limit.reason ?? 'Terlalu banyak permintaan. Coba lagi nanti.' },
+              `⏳ ${limit.reason}`,
+            )
             return
           }
 
@@ -240,6 +322,27 @@ export function createSuggestPlugin(
             sanitized,
             `_Balas saran ini: ${commandContext.prefix}replysaran #${token} <pesan>_`,
           ].join('\n')
+          const boxStructured: StructuredOutput = {
+            kind: 'info',
+            title: 'Kotak Saran Masuk',
+            fields: [
+              { label: 'Saran', value: `#${record.id}` },
+              { label: 'Tiket', value: `\`#${token}\`` },
+            ],
+            body: [
+              sanitized,
+              `_Balas saran ini: ${commandContext.prefix}replysaran #${token} <pesan>_`,
+            ],
+            footer: false,
+          }
+          const boxDecision = decideOutputText({
+            legacyText: boxMessage,
+            structured: boxStructured,
+            category: 'group',
+            command: 'suggest',
+            prefix: commandContext.prefix,
+            logger: commandContext.logger,
+          })
 
           let sendSuccess = false
           try {
@@ -249,10 +352,12 @@ export function createSuggestPlugin(
             if (downloadedMedia && whatsapp.sendMedia) {
               await whatsapp.sendMedia(boxGroup, {
                 ...downloadedMedia,
-                caption: boxMessage,
+                caption: boxDecision.text,
               })
             } else {
-              await whatsapp.sendText(boxGroup, boxMessage)
+              await whatsapp.sendText(boxGroup, boxDecision.text, {
+                outputFormatterHandled: true,
+              })
             }
             sendSuccess = true
           } catch (err) {
@@ -263,18 +368,39 @@ export function createSuggestPlugin(
 
           // 9. Reply to sender
           if (sendSuccess) {
-            await commandContext.reply([
-              '✅ *Saranmu Berhasil Dikirim!*',
-              `Nomor Tiket: \`#${token}\``,
-              'Saranmu telah diteruskan ke pengurus secara anonim. Terima kasih atas masukanmu!',
-              '_(Kirim foto/video tambahan dalam 3 menit jika ingin melampirkan bukti pendukung)_',
-            ].join('\n'))
+            await replyStructured(
+              commandContext,
+              {
+                kind: 'success',
+                title: 'Saranmu Berhasil Dikirim!',
+                emoji: '✅',
+                lines: [
+                  'Saranmu telah diteruskan ke pengurus secara anonim. Terima kasih atas masukanmu!',
+                ],
+                fields: [{ label: 'Nomor Tiket', value: `\`#${token}\`` }],
+                note: 'Kirim foto/video tambahan dalam 3 menit jika ingin melampirkan bukti pendukung.',
+              },
+              [
+                '✅ *Saranmu Berhasil Dikirim!*',
+                `Nomor Tiket: \`#${token}\``,
+                'Saranmu telah diteruskan ke pengurus secara anonim. Terima kasih atas masukanmu!',
+                '_(Kirim foto/video tambahan dalam 3 menit jika ingin melampirkan bukti pendukung)_',
+              ].join('\n'),
+            )
           } else {
-            await commandContext.reply([
-              '⚠️ *Kotak Saran Tidak Terjangkau*',
-              'Saranmu sudah dicatat ke antrean, tapi bot gagal menjangkau grup kotak saran saat ini.',
-              `Nomor Tiket: \`#${token}\``,
-            ].join('\n'))
+            await replyStructured(
+              commandContext,
+              {
+                kind: 'error',
+                message: 'Saranmu sudah dicatat ke antrean, tapi bot gagal menjangkau grup kotak saran saat ini.',
+                nextStep: `Nomor Tiket: \`#${token}\``,
+              },
+              [
+                '⚠️ *Kotak Saran Tidak Terjangkau*',
+                'Saranmu sudah dicatat ke antrean, tapi bot gagal menjangkau grup kotak saran saat ini.',
+                `Nomor Tiket: \`#${token}\``,
+              ].join('\n'),
+            )
           }
         },
       })
@@ -296,31 +422,60 @@ export function createSuggestPlugin(
 
           // 1. Length validation
           if (sanitized.length < SUGGESTION_MIN_TEXT_LENGTH) {
-            await commandContext.reply([
-              '*Formulir Laporan Pelanggaran*',
-              'Laporkan pelanggaran, pelecehan, atau penipuan secara aman.',
-              '',
-              '*Cara Pakai:*',
-              `↳ \`${commandContext.prefix}report @member <alasan/kronologi>\``,
-              `↳ Atau kirim/reply foto bukti dengan caption: \`${commandContext.prefix}report <kronologi>\``,
-              '',
-              '*Ketentuan:*',
-              '• Minimal 5 karakter, maksimal 1.000 karakter.',
-              '• Dukung lampiran foto, video, dan dokumen (maks 25 MB).',
-              '• Identitas pelapor dilindungi dengan nomor tiket rahasia.',
-            ].join('\n'))
+            await replyStructured(
+              commandContext,
+              {
+                kind: 'usage',
+                command: 'report',
+                title: 'Formulir Laporan Pelanggaran',
+                description: 'Laporkan pelanggaran, pelecehan, atau penipuan secara aman.',
+                prefix: commandContext.prefix,
+                args: '@member <alasan/kronologi>',
+                notes: [
+                  `Atau kirim/reply foto bukti dengan caption: ${commandContext.prefix}report <kronologi>`,
+                  'Minimal 5 karakter, maksimal 1.000 karakter.',
+                  'Dukung lampiran foto, video, dan dokumen (maks 25 MB).',
+                  'Identitas pelapor dilindungi dengan nomor tiket rahasia.',
+                ],
+              },
+              [
+                '*Formulir Laporan Pelanggaran*',
+                'Laporkan pelanggaran, pelecehan, atau penipuan secara aman.',
+                '',
+                '*Cara Pakai:*',
+                `↳ \`${commandContext.prefix}report @member <alasan/kronologi>\``,
+                `↳ Atau kirim/reply foto bukti dengan caption: \`${commandContext.prefix}report <kronologi>\``,
+                '',
+                '*Ketentuan:*',
+                '• Minimal 5 karakter, maksimal 1.000 karakter.',
+                '• Dukung lampiran foto, video, dan dokumen (maks 25 MB).',
+                '• Identitas pelapor dilindungi dengan nomor tiket rahasia.',
+              ].join('\n'),
+            )
             return
           }
 
           if (sanitized.length > SUGGESTION_MAX_TEXT_LENGTH) {
-            await commandContext.reply('Uraian laporan terlalu panjang (maksimal 1.000 karakter).')
+            await replyStructured(
+              commandContext,
+              {
+                kind: 'error',
+                message: 'Uraian laporan terlalu panjang (maksimal 1.000 karakter).',
+                nextStep: 'Persingkat laporanmu lalu kirim lagi.',
+              },
+              'Uraian laporan terlalu panjang (maksimal 1.000 karakter).',
+            )
             return
           }
 
           // 2. Check box configuration
           const boxGroup = service.getBoxGroup('report', whatsapp.userJid)
           if (!boxGroup) {
-            await commandContext.reply('Kotak laporan belum diatur oleh Bot Owner.')
+            await replyStructured(
+              commandContext,
+              { kind: 'error', message: 'Kotak laporan belum diatur oleh Bot Owner.' },
+              'Kotak laporan belum diatur oleh Bot Owner.',
+            )
             return
           }
 
@@ -341,11 +496,19 @@ export function createSuggestPlugin(
             }
 
             if (!botIsAdmin) {
-              await commandContext.reply([
-                '⚠️ *Perhatian Privasi*',
-                'Bot bukan admin di grup ini sehingga tidak dapat menghapus pesanmu secara otomatis.',
-                'Demi menjaga keselamatan dan privasimu, silakan kirimkan laporan ini lewat *Chat Pribadi (PM)* bot!',
-              ].join('\n'))
+              await replyStructured(
+                commandContext,
+                {
+                  kind: 'error',
+                  message: 'Bot bukan admin di grup ini sehingga tidak dapat menghapus pesanmu secara otomatis.',
+                  nextStep: 'Demi menjaga keselamatan dan privasimu, kirimkan laporan ini lewat *Chat Pribadi (PM)* bot.',
+                },
+                [
+                  '⚠️ *Perhatian Privasi*',
+                  'Bot bukan admin di grup ini sehingga tidak dapat menghapus pesanmu secara otomatis.',
+                  'Demi menjaga keselamatan dan privasimu, silakan kirimkan laporan ini lewat *Chat Pribadi (PM)* bot!',
+                ].join('\n'),
+              )
               return
             }
 
@@ -366,14 +529,22 @@ export function createSuggestPlugin(
 
           // 4. Blacklist check
           if (service.isBlacklisted(token)) {
-            await commandContext.reply('⛔ Tiket laporan Anda telah diblokir dari sistem.')
+            await replyStructured(
+              commandContext,
+              { kind: 'error', message: 'Tiket laporan kamu telah diblokir dari sistem.' },
+              '⛔ Tiket laporan Anda telah diblokir dari sistem.',
+            )
             return
           }
 
           // 5. Rate limit check (separate bucket for report)
           const limit = service.checkRateLimit('report', token)
           if (!limit.allowed) {
-            await commandContext.reply(`⏳ ${limit.reason}`)
+            await replyStructured(
+              commandContext,
+              { kind: 'error', message: limit.reason ?? 'Terlalu banyak permintaan. Coba lagi nanti.' },
+              `⏳ ${limit.reason}`,
+            )
             return
           }
 
@@ -446,6 +617,28 @@ export function createSuggestPlugin(
             sanitized,
             `_Balas laporan ini: ${commandContext.prefix}replyreport #${token} <pesan>_`,
           ].join('\n')
+          const boxDecision = decideOutputText({
+            legacyText: boxMessage,
+            structured: {
+              kind: 'info',
+              title: 'Laporan Pelanggaran Masuk',
+              fields: [
+                { label: 'Laporan', value: `#${record.id}` },
+                { label: 'Tiket', value: `\`#${token}\`` },
+                { label: 'Asal', value: originLabel },
+                { label: 'Terlapor', value: targetDisplay },
+              ],
+              body: [
+                sanitized,
+                `_Balas laporan ini: ${commandContext.prefix}replyreport #${token} <pesan>_`,
+              ],
+              footer: false,
+            },
+            category: 'group',
+            command: 'report',
+            prefix: commandContext.prefix,
+            logger: commandContext.logger,
+          })
 
           let sendSuccess = false
           try {
@@ -455,11 +648,14 @@ export function createSuggestPlugin(
             if (downloadedMedia && whatsapp.sendMedia) {
               await whatsapp.sendMedia(boxGroup, {
                 ...downloadedMedia,
-                caption: boxMessage,
+                caption: boxDecision.text,
                 ...(targetJid ? { mentions: [targetJid] } : {}),
               })
             } else {
-              await whatsapp.sendText(boxGroup, boxMessage, targetJid ? { mentions: [targetJid] } : undefined)
+              await whatsapp.sendText(boxGroup, boxDecision.text, {
+                ...(targetJid ? { mentions: [targetJid] } : {}),
+                outputFormatterHandled: true,
+              })
             }
             sendSuccess = true
           } catch (err) {
@@ -470,18 +666,37 @@ export function createSuggestPlugin(
 
           // 9. Reply to sender
           if (sendSuccess) {
-            await commandContext.reply([
-              '✅ *Laporan dibuat dan diteruskan ke pengurus secara rahasia.*',
-              `Nomor Tiket: \`#${token}\``,
-              'Laporanmu telah masuk ke kotak investigasi pengurus.',
-              '_(Kirim foto/video tambahan dalam 3 menit jika ingin melampirkan bukti pendukung)_',
-            ].join('\n'))
+            await replyStructured(
+              commandContext,
+              {
+                kind: 'success',
+                title: 'Laporan dibuat dan diteruskan ke pengurus secara rahasia.',
+                emoji: '✅',
+                lines: ['Laporanmu telah masuk ke kotak investigasi pengurus.'],
+                fields: [{ label: 'Nomor Tiket', value: `\`#${token}\`` }],
+                note: 'Kirim foto/video tambahan dalam 3 menit jika ingin melampirkan bukti pendukung.',
+              },
+              [
+                '✅ *Laporan dibuat dan diteruskan ke pengurus secara rahasia.*',
+                `Nomor Tiket: \`#${token}\``,
+                'Laporanmu telah masuk ke kotak investigasi pengurus.',
+                '_(Kirim foto/video tambahan dalam 3 menit jika ingin melampirkan bukti pendukung)_',
+              ].join('\n'),
+            )
           } else {
-            await commandContext.reply([
-              '⚠️ *Kotak Laporan Tidak Terjangkau*',
-              'Laporanmu sudah dicatat ke antrean, tapi bot gagal menjangkau grup investigasi saat ini.',
-              `Nomor Tiket: \`#${token}\``,
-            ].join('\n'))
+            await replyStructured(
+              commandContext,
+              {
+                kind: 'error',
+                message: 'Laporanmu sudah dicatat ke antrean, tapi bot gagal menjangkau grup investigasi saat ini.',
+                nextStep: `Nomor Tiket: \`#${token}\``,
+              },
+              [
+                '⚠️ *Kotak Laporan Tidak Terjangkau*',
+                'Laporanmu sudah dicatat ke antrean, tapi bot gagal menjangkau grup investigasi saat ini.',
+                `Nomor Tiket: \`#${token}\``,
+              ].join('\n'),
+            )
           }
         },
       })

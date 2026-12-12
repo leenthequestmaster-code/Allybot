@@ -16,6 +16,7 @@ import { GroupConfigurationService } from '../../services/group-configuration-se
 import type { ProactiveReactionService } from '../../services/proactive-reaction-service.js'
 
 import { normalizeForToxicDetection } from '../../utils/text-normalizer.js'
+import { replyStructured } from '../../services/output-formatter.js'
 import { evaluateMessageLinks } from '../../utils/link-matcher.js'
 
 const TOXIC_PATTERN = /\b(?:kontol|memek|jembut|anjing|bangsat|babi|pantek|itil|ngentot|bajingan|pepek|tolol|goblok|fuck|bitch|asshole|pussy)\b/i
@@ -1101,7 +1102,11 @@ export function createModerationSuitePlugin(whatsapp: WhatsAppPort): Plugin {
         handler: async (commandContext) => {
           const target = resolveTargetJid(commandContext) ?? commandContext.message.senderJid
           if (!target) {
-            await commandContext.reply('Target pengguna tidak ditemukan.')
+            await replyStructured(
+              commandContext,
+              { kind: 'error', message: 'Target pengguna tidak ditemukan.' },
+              'Target pengguna tidak ditemukan.',
+            )
             return
           }
 
@@ -1117,13 +1122,26 @@ export function createModerationSuitePlugin(whatsapp: WhatsAppPort): Plugin {
             } catch {}
           }
 
-          await commandContext.reply([
-            '*Informasi Pengguna*',
-            `• *Nomor* : +${phone}`,
-            `• *Role*  : ${role}`,
-            `• *JID*   : ${target}`,
-            '*© Allyssea Roleplay Community*',
-          ].join('\n'))
+          await replyStructured(
+            commandContext,
+            {
+              kind: 'info',
+              title: 'Informasi Pengguna',
+              fields: [
+                { label: 'Nomor', value: `+${phone}` },
+                { label: 'Role', value: role },
+                // Field JID legacy sengaja tidak dibawa: bumbu dapur
+                // tidak boleh tampil ke member (spek v0.1 §1.4).
+              ],
+            },
+            [
+              '*Informasi Pengguna*',
+              `• *Nomor* : +${phone}`,
+              `• *Role*  : ${role}`,
+              `• *JID*   : ${target}`,
+              '*© Allyssea Roleplay Community*',
+            ].join('\n'),
+          )
         },
       })
 
@@ -1137,7 +1155,12 @@ export function createModerationSuitePlugin(whatsapp: WhatsAppPort): Plugin {
           const sender = commandContext.message.senderJid
           if (!sender) return
           const phone = normalizePhone(sender)
-          await commandContext.reply(`Halo @${phone}!`, { mentions: [sender] })
+          await replyStructured(
+            commandContext,
+            { kind: 'text', text: `Halo @${phone}!` },
+            `Halo @${phone}!`,
+            { mentions: [sender] },
+          )
         },
       })
 

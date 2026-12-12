@@ -14,6 +14,10 @@ import {
 import { MissionEngine, SqliteMissionStore } from '../mission.js'
 import type { GroupConfigurationService } from '../../services/group-configuration-service.js'
 import { isGroupJid } from '../validation.js'
+import {
+  replyStructured,
+  sendStructuredText,
+} from '../../services/output-formatter.js'
 
 const INITIAL_PROMPT = 'Group Setup Mission dimulai. Kirim aturan grup, atau ketik `skip` untuk melewati.'
 
@@ -60,27 +64,62 @@ export function createGroupSetupMissionPlugin(whatsapp: WhatsAppPort): Plugin {
         handler: async (commandContext) => {
           const groupJid = commandContext.message.remoteJid
           if (!isGroupJid(groupJid)) {
-            await commandContext.reply('Group Setup Mission hanya dapat digunakan di dalam grup.')
+            await replyStructured(
+              commandContext,
+              { kind: 'error', message: 'Group Setup Mission hanya dapat digunakan di dalam grup.' },
+              'Group Setup Mission hanya dapat digunakan di dalam grup.',
+            )
             return
           }
           const actorJid = commandContext.message.senderJid
           if (!actorJid) {
-            await commandContext.reply('JID pengirim tidak tersedia; mission tidak dapat dimulai.')
+            await replyStructured(
+              commandContext,
+              {
+                kind: 'error',
+                message: 'Pengirim tidak terdeteksi; mission tidak dapat dimulai.',
+                nextStep: 'Kirim ulang perintahnya dari dalam grup.',
+              },
+              'JID pengirim tidak tersedia; mission tidak dapat dimulai.',
+            )
             return
           }
           const current = engine?.findActive({ definitionId: GROUP_SETUP_MISSION_ID, remoteJid: groupJid, actorJid, now: Date.now() })
           const requestedCancel = commandContext.args[0]?.toLowerCase() === 'cancel'
           if (!current && requestedCancel) {
-            await commandContext.reply('Tidak ada Group Setup Mission aktif untuk dibatalkan.')
+            await replyStructured(
+              commandContext,
+              { kind: 'error', message: 'Tidak ada Group Setup Mission aktif untuk dibatalkan.' },
+              'Tidak ada Group Setup Mission aktif untuk dibatalkan.',
+            )
             return
           }
           if (current) {
             if (requestedCancel) {
               const cancelled = engine?.cancel(current.id, actorJid, current.revision)
-              await commandContext.reply(cancelled ? 'Group Setup Mission dibatalkan.' : 'Mission berubah bersamaan dengan request; coba lagi.')
+              await replyStructured(
+                commandContext,
+                cancelled
+                  ? {
+                      kind: 'success',
+                      title: 'Group Setup Mission',
+                      lines: ['Mission dibatalkan.'],
+                    }
+                  : {
+                      kind: 'error',
+                      message: 'Mission berubah bersamaan dengan request.',
+                      nextStep: 'Coba lagi.',
+                    },
+                cancelled ? 'Group Setup Mission dibatalkan.' : 'Mission berubah bersamaan dengan request; coba lagi.',
+              )
               return
             }
-            await commandContext.reply(current.lastResponse?.text ?? INITIAL_PROMPT)
+            const resumeText = current.lastResponse?.text ?? INITIAL_PROMPT
+            await replyStructured(
+              commandContext,
+              { kind: 'text', text: resumeText },
+              resumeText,
+            )
             return
           }
           const mission = engine?.start(GROUP_SETUP_MISSION_ID, {
@@ -92,10 +131,26 @@ export function createGroupSetupMissionPlugin(whatsapp: WhatsAppPort): Plugin {
             expiresAt: Date.now() + 15 * 60 * 1000,
           })
           if (!mission) {
-            await commandContext.reply('Mission engine belum siap. Coba lagi sebentar.')
+            await replyStructured(
+              commandContext,
+              {
+                kind: 'error',
+                message: 'Mission engine belum siap.',
+                nextStep: 'Coba lagi sebentar.',
+              },
+              'Mission engine belum siap. Coba lagi sebentar.',
+            )
             return
           }
-          await commandContext.reply(INITIAL_PROMPT)
+          await replyStructured(
+            commandContext,
+            {
+              kind: 'success',
+              title: 'Group Setup Mission',
+              lines: [INITIAL_PROMPT],
+            },
+            INITIAL_PROMPT,
+          )
         },
       })
 
@@ -114,7 +169,7 @@ export function createGroupSetupMissionPlugin(whatsapp: WhatsAppPort): Plugin {
     },
   }
 
-  async function handleMissionMessage(message: CoreMessage, prefix: string, logger: { warn(fields: Record<string, unknown>, message: string): void }): Promise<void> {
+  async function handleMissionMessage(message: CoreMessage, prefix: string, logger: { info(fields: Record<string, unknown>, message: string): void; warn(fields: Record<string, unknown>, message: string): void }): Promise<void> {
     const currentEngine = engine
     if (!currentEngine || message.fromMe || !isGroupJid(message.remoteJid) || !message.senderJid) return
     const current = currentEngine.findActive({ definitionId: GROUP_SETUP_MISSION_ID, remoteJid: message.remoteJid, actorJid: message.senderJid, now: Date.now() })
@@ -130,7 +185,16 @@ export function createGroupSetupMissionPlugin(whatsapp: WhatsAppPort): Plugin {
       const participant = metadata.participants.find((candidate) => candidate.jid === message.senderJid)
       if (participant?.role !== 'admin' && participant?.role !== 'superadmin') {
         logger.warn({ groupJid: message.remoteJid, actorJid: message.senderJid }, 'group setup mission input denied after role recheck')
-        await whatsapp.sendText(message.remoteJid, 'Akses Group Setup Mission dicabut karena kamu bukan admin grup lagi.')
+        await sendStructuredText(
+          whatsapp,
+          message.remoteJid,
+          {
+            kind: 'error',
+            message: 'Akses Group Setup Mission dicabut karena kamu bukan admin grup lagi.',
+          },
+          'Akses Group Setup Mission dicabut karena kamu bukan admin grup lagi.',
+          { category: 'group', command: 'groupsetup', logger },
+        )
         return
       }
     } catch (error) {
@@ -145,6 +209,12 @@ export function createGroupSetupMissionPlugin(whatsapp: WhatsAppPort): Plugin {
       value,
     })
     if (!result || result.replayed || !result.response) return
-    await whatsapp.sendText(message.remoteJid, result.response.text)
+    await sendStructuredText(
+      whatsapp,
+      message.remoteJid,
+      { kind: 'text', text: result.response.text },
+      result.response.text,
+      { category: 'group', command: 'groupsetup', logger },
+    )
   }
 }

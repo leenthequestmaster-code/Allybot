@@ -51,6 +51,7 @@ import type { AppLogger } from './logger.js'
 import { SqliteStorage } from './storage.js'
 import type { RedisService } from './redis.js'
 import { isGroupJid } from './framework/validation.js'
+import { decideOutputText } from './services/output-formatter.js'
 
 function extractMessageText(message: WAMessage['message'] | null | undefined): string | undefined {
   const text = (
@@ -632,6 +633,18 @@ export class WhatsAppConnection implements WhatsAppPort, NativeQuickReplyTranspo
 
   async sendText(remoteJid: string, text: string, options?: WhatsAppSendOptions): Promise<WhatsAppSentMessageKey | undefined> {
     const socket = this.requireSocket()
+    // Choke point formatter untuk kirim langsung di luar context.reply
+    // (spek v0.1): shadow-compare saja — tanpa struktur/kategori,
+    // teks legacy selalu terkirim persis di semua mode. Jalur yang
+    // sudah memutuskan di context.reply/sendStructuredText ditandai
+    // outputFormatterHandled agar tidak di-log dua kali.
+    if (!options?.outputFormatterHandled) {
+      text = decideOutputText({
+        legacyText: text,
+        source: 'sendText',
+        logger: this.logger,
+      }).text
+    }
     await this.sendGate.acquireSendPermit(options?.priority ?? 'normal')
     const getPNForLID = (socket as unknown as {
       signalRepository?: { lidMapping?: { getPNForLID?: (lid: string) => Promise<string | null> } }

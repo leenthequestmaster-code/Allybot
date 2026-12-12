@@ -13,6 +13,10 @@ import {
   SUPPORTED_GROUP_LANGUAGES,
   isValidGroupTimezone,
 } from '../../services/group-configuration-service.js'
+import {
+  replyStructured,
+  type StructuredOutput,
+} from '../../services/output-formatter.js'
 
 const PAGE_SIZE = 25
 
@@ -33,6 +37,17 @@ function isGroup(context: CommandContext): boolean {
 async function requireGroup(context: CommandContext): Promise<boolean> {
   if (isGroup(context)) return true
   await context.reply('Command ini hanya dapat digunakan di dalam grup WhatsApp.')
+  return false
+}
+
+/** Varian terstruktur untuk command kategori group (formatter v0.1). */
+async function requireGroupStructured(context: CommandContext): Promise<boolean> {
+  if (isGroup(context)) return true
+  await replyStructured(
+    context,
+    { kind: 'error', message: 'Command ini hanya dapat digunakan di dalam grup WhatsApp.' },
+    'Command ini hanya dapat digunakan di dalam grup WhatsApp.',
+  )
   return false
 }
 
@@ -104,6 +119,27 @@ function renderGroupInfo(metadata: WhatsAppGroupMetadata, botJid?: string): stri
   ].join('\n')
 }
 
+function structuredGroupInfo(
+  metadata: WhatsAppGroupMetadata,
+  botJid?: string,
+): StructuredOutput {
+  const adminCount = metadata.participants.filter((participant) => participant.role === 'admin' || participant.role === 'superadmin').length
+  const bot = findParticipant(metadata, botJid)
+  const description = metadata.description?.trim()
+  return {
+    kind: 'info',
+    title: 'Group Information',
+    fields: [
+      { label: 'Nama', value: metadata.subject },
+      { label: 'Total User', value: metadata.participants.length },
+      { label: 'Admin', value: adminCount },
+      { label: 'Status Bot', value: bot ? participantRoleLabel(bot.role) : 'Tidak terdeteksi' },
+      { label: 'Mode Grup', value: 'NORMAL' },
+    ],
+    body: [`_${description || 'Tidak ada deskripsi grup'}_`],
+  }
+}
+
 function renderParticipantList(
   metadata: WhatsAppGroupMetadata,
   participants: readonly WhatsAppGroupParticipant[],
@@ -111,7 +147,7 @@ function renderParticipantList(
   nextCommand: 'admins' | 'members',
   page: number,
   prefix: string,
-): { text: string; mentions: readonly string[] } {
+): { text: string; mentions: readonly string[]; structured: StructuredOutput } {
   const totalPages = Math.max(1, Math.ceil(participants.length / PAGE_SIZE))
   const currentPage = Math.min(Math.max(page, 1), totalPages)
   const start = (currentPage - 1) * PAGE_SIZE
@@ -134,7 +170,29 @@ function renderParticipantList(
   }
   lines.push('---')
   lines.push('*© Allyssea Roleplay Community*')
-  return { text: lines.join('\n'), mentions: visible.map((participant) => participant.jid) }
+  const structured: StructuredOutput = {
+    kind: 'list',
+    title: titleHeader,
+    fields: [
+      { label: 'Wilayah', value: metadata.subject },
+      { label: 'Halaman', value: `${currentPage}/${totalPages} (Total: ${participants.length})` },
+    ],
+    items: visible.map(
+      (participant) => `${userLabel(participant.jid)} — ${participantRoleLabel(participant.role)}`,
+    ),
+    ...(totalPages > 1
+      ? {
+          nextCommand,
+          nextPage: currentPage < totalPages ? currentPage + 1 : 1,
+          prefix,
+        }
+      : {}),
+  }
+  return {
+    text: lines.join('\n'),
+    mentions: visible.map((participant) => participant.jid),
+    structured,
+  }
 }
 
 function parsePage(value: string | undefined): number {
@@ -160,9 +218,13 @@ export const groupPlugin: Plugin = {
       category: 'group',
       menuOrder: 2,
       handler: async (commandContext) => {
-        if (!(await requireGroup(commandContext))) return
+        if (!(await requireGroupStructured(commandContext))) return
         const metadata = await commandContext.whatsapp.getGroupMetadata(commandContext.message.remoteJid)
-        await commandContext.reply(renderGroupInfo(metadata, commandContext.whatsapp.userJid))
+        await replyStructured(
+          commandContext,
+          structuredGroupInfo(metadata, commandContext.whatsapp.userJid),
+          renderGroupInfo(metadata, commandContext.whatsapp.userJid),
+        )
       },
     })
 
@@ -172,16 +234,28 @@ export const groupPlugin: Plugin = {
       category: 'group',
       menuOrder: 3,
       handler: async (commandContext) => {
-        if (!(await requireGroup(commandContext))) return
+        if (!(await requireGroupStructured(commandContext))) return
         const metadata = await commandContext.whatsapp.getGroupMetadata(commandContext.message.remoteJid)
         const adminCount = metadata.participants.filter((participant) => participant.role === 'admin' || participant.role === 'superadmin').length
-        await commandContext.reply([
-          '*Member Count*',
-          `• *Nama* : ${metadata.subject}`,
-          `• *Total User*  : ${metadata.participants.length}`,
-          `• *Admin*  : ${adminCount}`,
-          '*© Allyssea Roleplay Community*',
-        ].join('\n'))
+        await replyStructured(
+          commandContext,
+          {
+            kind: 'info',
+            title: 'Member Count',
+            fields: [
+              { label: 'Nama', value: metadata.subject },
+              { label: 'Total User', value: metadata.participants.length },
+              { label: 'Admin', value: adminCount },
+            ],
+          },
+          [
+            '*Member Count*',
+            `• *Nama* : ${metadata.subject}`,
+            `• *Total User*  : ${metadata.participants.length}`,
+            `• *Admin*  : ${adminCount}`,
+            '*© Allyssea Roleplay Community*',
+          ].join('\n'),
+        )
       },
     })
 
@@ -192,11 +266,11 @@ export const groupPlugin: Plugin = {
       category: 'group',
       menuOrder: 4,
       handler: async (commandContext) => {
-        if (!(await requireGroup(commandContext))) return
+        if (!(await requireGroupStructured(commandContext))) return
         const metadata = await commandContext.whatsapp.getGroupMetadata(commandContext.message.remoteJid)
         const admins = metadata.participants.filter((participant) => participant.role === 'admin' || participant.role === 'superadmin')
         const result = renderParticipantList(metadata, admins, 'Daftar Admin', 'admins', parsePage(commandContext.args[0]), commandContext.prefix)
-        await commandContext.reply(result.text, mentionOptions(result.mentions))
+        await replyStructured(commandContext, result.structured, result.text, mentionOptions(result.mentions))
       },
     })
 
@@ -207,10 +281,10 @@ export const groupPlugin: Plugin = {
       category: 'group',
       menuOrder: 5,
       handler: async (commandContext) => {
-        if (!(await requireGroup(commandContext))) return
+        if (!(await requireGroupStructured(commandContext))) return
         const metadata = await commandContext.whatsapp.getGroupMetadata(commandContext.message.remoteJid)
         const result = renderParticipantList(metadata, metadata.participants, 'Daftar Member', 'members', parsePage(commandContext.args[0]), commandContext.prefix)
-        await commandContext.reply(result.text, mentionOptions(result.mentions))
+        await replyStructured(commandContext, result.structured, result.text, mentionOptions(result.mentions))
       },
     })
 
@@ -220,24 +294,50 @@ export const groupPlugin: Plugin = {
       category: 'group',
       menuOrder: 6,
       handler: async (commandContext) => {
-        if (!(await requireGroup(commandContext))) return
+        if (!(await requireGroupStructured(commandContext))) return
         const target = memberTargetJid(commandContext)
         if (!target) {
-          await commandContext.reply(`Reply atau mention satu member. Contoh: ${commandContext.prefix}memberinfo @user`)
+          await replyStructured(
+            commandContext,
+            {
+              kind: 'usage',
+              command: 'memberinfo',
+              description: 'Reply atau mention satu member.',
+              prefix: commandContext.prefix,
+              args: '@user',
+            },
+            `Reply atau mention satu member. Contoh: ${commandContext.prefix}memberinfo @user`,
+          )
           return
         }
         const metadata = await commandContext.whatsapp.getGroupMetadata(commandContext.message.remoteJid)
         const participant = findParticipant(metadata, target)
         if (!participant) {
-          await commandContext.reply('Member tersebut tidak ditemukan di metadata grup.')
+          await replyStructured(
+            commandContext,
+            { kind: 'error', message: 'Member tersebut tidak ditemukan di metadata grup.' },
+            'Member tersebut tidak ditemukan di metadata grup.',
+          )
           return
         }
-        await commandContext.reply([
-          '*Member Info*',
-          `• *User* : ${userLabel(participant.jid)}`,
-          `• *Role* : ${roleLabel(commandContext, participant)}`,
-          '*© Allyssea Roleplay Community*',
-        ].join('\n'), mentionOptions([participant.jid]))
+        await replyStructured(
+          commandContext,
+          {
+            kind: 'info',
+            title: 'Member Info',
+            fields: [
+              { label: 'User', value: userLabel(participant.jid) },
+              { label: 'Role', value: roleLabel(commandContext, participant) },
+            ],
+          },
+          [
+            '*Member Info*',
+            `• *User* : ${userLabel(participant.jid)}`,
+            `• *Role* : ${roleLabel(commandContext, participant)}`,
+            '*© Allyssea Roleplay Community*',
+          ].join('\n'),
+          mentionOptions([participant.jid]),
+        )
       },
     })
 
@@ -263,17 +363,31 @@ export const groupPlugin: Plugin = {
       category: 'group',
       menuOrder: 8,
       handler: async (commandContext) => {
-        if (!(await requireGroup(commandContext))) return
+        if (!(await requireGroupStructured(commandContext))) return
         const metadata = await commandContext.whatsapp.getGroupMetadata(commandContext.message.remoteJid)
         const record = groupConfiguration(commandContext).getRules(commandContext.message.remoteJid)
         const rulesText = record?.rules ?? 'Aturan grup belum dikonfigurasi.'
         const helpText = record ? '' : `\n\n_Ketik ${commandContext.prefix}setrules <aturan> untuk mengaturnya._`
-        await commandContext.reply([
-          '*Group Rules*',
-          `• *Nama* : ${metadata.subject}`,
-          `${rulesText}${helpText}`,
-          '*© Allyssea Roleplay Community*',
-        ].join('\n').trim())
+        await replyStructured(
+          commandContext,
+          {
+            kind: 'info',
+            title: 'Group Rules',
+            fields: [{ label: 'Nama', value: metadata.subject }],
+            body: [
+              rulesText,
+              ...(record
+                ? []
+                : [`_Ketik ${commandContext.prefix}setrules <aturan> untuk mengaturnya._`]),
+            ],
+          },
+          [
+            '*Group Rules*',
+            `• *Nama* : ${metadata.subject}`,
+            `${rulesText}${helpText}`,
+            '*© Allyssea Roleplay Community*',
+          ].join('\n').trim(),
+        )
       },
     })
 
@@ -428,19 +542,34 @@ export const groupPlugin: Plugin = {
       hidden: true,
       menuOrder: 18,
       handler: async (commandContext) => {
-        if (!(await requireGroup(commandContext))) return
+        if (!(await requireGroupStructured(commandContext))) return
         const configuration = groupConfiguration(commandContext)
         const settings = configuration.getSettings(commandContext.message.remoteJid)
         const override = configuration.getPrefix(commandContext.message.remoteJid)
-        await commandContext.reply([
-          '*Group Prefix*',
-          `• *Prefix Aktif* : \`${commandContext.prefix}\``,
-          `• *Sumber*       : ${override ? 'Override grup' : 'Prefix global'}`,
-          `• *Prefix global* : \`${commandContext.config.commandPrefix}\``,
-          `• *Bahasa*       : ${settings.language?.language ?? 'id'}`,
-          `Reset ke global: \`${commandContext.prefix}setprefix default\``,
-          '*© Allyssea Roleplay Community*',
-        ].join('\n'), override ? mentionOptions([override.updatedBy]) : undefined)
+        await replyStructured(
+          commandContext,
+          {
+            kind: 'info',
+            title: 'Group Prefix',
+            fields: [
+              { label: 'Prefix Aktif', value: `\`${commandContext.prefix}\`` },
+              { label: 'Sumber', value: override ? 'Override grup' : 'Prefix global' },
+              { label: 'Prefix global', value: `\`${commandContext.config.commandPrefix}\`` },
+              { label: 'Bahasa', value: settings.language?.language ?? 'id' },
+            ],
+            body: [`Reset ke global: \`${commandContext.prefix}setprefix default\``],
+          },
+          [
+            '*Group Prefix*',
+            `• *Prefix Aktif* : \`${commandContext.prefix}\``,
+            `• *Sumber*       : ${override ? 'Override grup' : 'Prefix global'}`,
+            `• *Prefix global* : \`${commandContext.config.commandPrefix}\``,
+            `• *Bahasa*       : ${settings.language?.language ?? 'id'}`,
+            `Reset ke global: \`${commandContext.prefix}setprefix default\``,
+            '*© Allyssea Roleplay Community*',
+          ].join('\n'),
+          override ? mentionOptions([override.updatedBy]) : undefined,
+        )
       },
     })
 
@@ -493,20 +622,36 @@ export const groupPlugin: Plugin = {
       category: 'group',
       menuOrder: 9,
       handler: async (commandContext) => {
-        if (!(await requireGroup(commandContext))) return
+        if (!(await requireGroupStructured(commandContext))) return
         const metadata = await commandContext.whatsapp.getGroupMetadata(commandContext.message.remoteJid)
         const target = targetJid(commandContext)
         const participant = findParticipant(metadata, target)
         if (!participant) {
-          await commandContext.reply('Role pengguna tidak ditemukan di metadata grup.')
+          await replyStructured(
+            commandContext,
+            { kind: 'error', message: 'Role pengguna tidak ditemukan di metadata grup.' },
+            'Role pengguna tidak ditemukan di metadata grup.',
+          )
           return
         }
-        await commandContext.reply([
-          '*User Role*',
-          `• *User* : ${userLabel(participant.jid)}`,
-          `• *Role* : ${roleLabel(commandContext, participant)}`,
-          '*© Allyssea Roleplay Community*',
-        ].join('\n'), mentionOptions([participant.jid]))
+        await replyStructured(
+          commandContext,
+          {
+            kind: 'info',
+            title: 'User Role',
+            fields: [
+              { label: 'User', value: userLabel(participant.jid) },
+              { label: 'Role', value: roleLabel(commandContext, participant) },
+            ],
+          },
+          [
+            '*User Role*',
+            `• *User* : ${userLabel(participant.jid)}`,
+            `• *Role* : ${roleLabel(commandContext, participant)}`,
+            '*© Allyssea Roleplay Community*',
+          ].join('\n'),
+          mentionOptions([participant.jid]),
+        )
       },
     })
 
@@ -516,7 +661,7 @@ export const groupPlugin: Plugin = {
       category: 'group',
       menuOrder: 10,
       handler: async (commandContext) => {
-        if (!(await requireGroup(commandContext))) return
+        if (!(await requireGroupStructured(commandContext))) return
         const metadata = await commandContext.whatsapp.getGroupMetadata(commandContext.message.remoteJid)
         const participant = findParticipant(metadata, commandContext.message.senderJid)
         const role = participant?.role ?? 'member'
@@ -526,12 +671,23 @@ export const groupPlugin: Plugin = {
           : role === 'admin' || role === 'superadmin'
             ? ['Melihat metadata grup', 'Melihat daftar member', 'Menggunakan command admin']
             : ['Melihat metadata grup', 'Melihat daftar member']
-        await commandContext.reply([
-          '*User Permissions*',
-          `• *Role* : ${botOwner ? 'Bot Owner' : participantRoleLabel(role)}`,
-          ...permissions.map((p) => `- — *+ ${p}*`),
-          '*© Allyssea Roleplay Community*',
-        ].join('\n'))
+        await replyStructured(
+          commandContext,
+          {
+            kind: 'list',
+            title: 'User Permissions',
+            fields: [
+              { label: 'Role', value: botOwner ? 'Bot Owner' : participantRoleLabel(role) },
+            ],
+            items: permissions,
+          },
+          [
+            '*User Permissions*',
+            `• *Role* : ${botOwner ? 'Bot Owner' : participantRoleLabel(role)}`,
+            ...permissions.map((p) => `- — *+ ${p}*`),
+            '*© Allyssea Roleplay Community*',
+          ].join('\n'),
+        )
       },
     })
   },

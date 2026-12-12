@@ -77,10 +77,12 @@ test('group foundation serves read-only metadata and clickable member lists', as
     timestamp: Date.now(),
     fromMe: false,
   })
+  // outputFormatterHandled: penanda internal choke point formatter
+  // (shadow-compare sudah dilakukan di context.reply).
   assert.deepEqual(core.sent[2].options, { mentions: [
     '628120000001@s.whatsapp.net',
     '628120000002@s.whatsapp.net',
-  ] })
+  ], outputFormatterHandled: true })
   assert.match(core.sent[2].text, /@628120000001/)
 
   await core.emitMessage({

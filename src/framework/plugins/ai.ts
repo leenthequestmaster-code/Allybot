@@ -65,6 +65,10 @@ import {
   formatToWhatsApp,
 } from '../../services/ai-persona-engine.js'
 import { sanitizeAiOutput } from '../../services/output-sanitizer.js'
+import {
+  replyStructured,
+  sanitizeModelText,
+} from '../../services/output-formatter.js'
 
 const AI_COMMAND_COOLDOWN_MS = 3_000
 
@@ -234,6 +238,25 @@ function sanitizeReply(
     logger?.warn(
       { redacted: sanitized.redactedCount, kinds: sanitized.redactedKinds },
       'output sanitizer redacted internal patterns',
+    )
+  }
+  return sanitized.text
+}
+
+/**
+ * Hasil model mentah (!img2text/!ocr) wajib lewat sanitizer di semua
+ * mode formatter — celah anti-bocor audit total §4.2. Log hanya
+ * hitungan + jenis pola, tanpa nilai yang di-redact.
+ */
+function sanitizeModelResult(
+  text: string,
+  logger?: { warn: (...args: any[]) => void },
+): string {
+  const sanitized = sanitizeModelText(text)
+  if (sanitized.redactedCount > 0) {
+    logger?.warn(
+      { redacted: sanitized.redactedCount, kinds: sanitized.redactedKinds },
+      'output sanitizer redacted internal patterns from model result',
     )
   }
   return sanitized.text
@@ -2486,7 +2509,12 @@ export function createAiPlugin(options: AiPluginOptions = {}): Plugin {
               onUsage: recordVisionUsage,
               userKey: commandContext.message.senderJid ?? commandContext.message.remoteJid,
             })
-            await commandContext.reply(`🤖 *Analisis Gambar (AI Vision):*\n\n${result}`)
+            const sanitizedResult = sanitizeModelResult(result, commandContext.logger)
+            await replyStructured(
+              commandContext,
+              { kind: 'ai', title: 'Analisis Gambar', emoji: '🔍', text: result },
+              `🤖 *Analisis Gambar (AI Vision):*\n\n${sanitizedResult}`,
+            )
           } catch (error) {
             commandContext.logger.warn({ errorName: error instanceof Error ? error.name : 'UnknownError' }, 'img2text command failed')
             await commandContext.reply('Gambarnya kurang jelas nih, coba kirim foto yang lebih terang ya~ 🔍📷')
@@ -2539,7 +2567,12 @@ export function createAiPlugin(options: AiPluginOptions = {}): Plugin {
                 userKey: commandContext.message.senderJid ?? commandContext.message.remoteJid,
               },
             )
-            await commandContext.reply(`🔍 *Hasil Ekstraksi Teks (OCR):*\n\n${result}`)
+            const sanitizedResult = sanitizeModelResult(result, commandContext.logger)
+            await replyStructured(
+              commandContext,
+              { kind: 'ai', title: 'Hasil Ekstraksi Teks (OCR)', emoji: '🔍', text: result },
+              `🔍 *Hasil Ekstraksi Teks (OCR):*\n\n${sanitizedResult}`,
+            )
           } catch (error) {
             commandContext.logger.warn({ errorName: error instanceof Error ? error.name : 'UnknownError' }, 'ocr command failed')
             await commandContext.reply('Gagal membaca tulisan di gambar nih, coba foto yang lebih terang dan jelas ya~ 📝📷')

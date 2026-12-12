@@ -9,6 +9,11 @@ import type {
 import { GroupConfigurationService } from '../../services/group-configuration-service.js'
 import { AfkService } from '../../services/afk-service.js'
 import { isGroupJid } from '../validation.js'
+import {
+  replyStructured,
+  sendStructuredText,
+  type StructuredOutput,
+} from '../../services/output-formatter.js'
 
 const DEFAULT_REASON = 'Tidak ada alasan.'
 
@@ -169,6 +174,124 @@ function formatPrivateStatus(record: AfkRecord, mentions: readonly AfkMentionRec
   return lines.join('\n')
 }
 
+// --- Struktur formatter v0.1 (kategori group). Teks legacy di atas
+// tetap dikirim persis pada mode shadow/off; struktur ini hanya
+// diterapkan pada mode on. Footer © hanya daftar/info resmi. ---
+
+function structuredAfkEnabled(record: AfkRecord): StructuredOutput {
+  return {
+    kind: 'success',
+    title: 'AFK Aktif',
+    emoji: '😴',
+    lines: [`• ${userLabel(record.userJid)} sekarang AFK.`],
+    fields: [{ label: 'Alasan', value: record.reason }],
+    note: 'Kirim pesan apa saja kalau sudah kembali aktif ya.',
+  }
+}
+
+function structuredMentionNotice(record: AfkRecord, now: number): StructuredOutput {
+  return {
+    kind: 'success',
+    title: 'User AFK',
+    emoji: '😴',
+    lines: [`↳ ${userLabel(record.userJid)} sedang AFK (${relativeTime(record.startedAt, now)}).`],
+    fields: [{ label: 'Alasan', value: record.reason }],
+    note: 'Mention kamu sudah diteruskan ke chat pribadinya.',
+  }
+}
+
+function structuredMentionForward(
+  record: AfkRecord,
+  seekerJid: string,
+  mention: AfkMentionRecord,
+): StructuredOutput {
+  return {
+    kind: 'success',
+    title: 'Mention Saat AFK',
+    emoji: '🔔',
+    lines: [`↳ ${userLabel(seekerJid)} menyebutmu ketika kamu AFK.`],
+    fields: [
+      { label: 'Waktu', value: formatDateTime(mention.mentionedAt) },
+      // Legacy memakai chatJid mentah bila nama grup kosong; versi
+      // terstruktur tidak pernah menampilkan JID (bumbu dapur).
+      {
+        label: 'Grup',
+        value: mention.groupName || (isGroupJid(mention.chatJid) ? 'Grup WhatsApp' : 'Personal'),
+      },
+      { label: 'Alasan AFK', value: record.reason },
+    ],
+  }
+}
+
+function structuredLeaderboard(
+  entries: readonly AfkLeaderboardEntry[],
+  totalRecorded: number,
+  footer: boolean,
+): StructuredOutput {
+  const medals = ['🥇', '🥈', '🥉']
+  return {
+    kind: 'list',
+    title: 'Leaderboard AFK',
+    description: '_Daftar sosok yang paling sering menghilang~_',
+    items: entries.map(
+      (entry, index) =>
+        `${medals[index] ?? '🏅'} ${userLabel(entry.userJid)} — ${durationText(entry.totalDurationMs)}`,
+    ),
+    numbered: false,
+    emptyText: 'Belum ada data AFK tercatat.',
+    notes: [{ label: 'Total AFK Tercatat', value: `${totalRecorded} kali` }],
+    footer,
+  }
+}
+
+function structuredActiveList(
+  records: readonly AfkRecord[],
+  now: number,
+  footer: boolean,
+): StructuredOutput {
+  return {
+    kind: 'list',
+    title: 'List AFK',
+    items: records.map(
+      (record) => `${userLabel(record.userJid)} — ${relativeTime(record.startedAt, now)}`,
+    ),
+    emptyText: 'Belum ada yang sedang AFK.',
+    notes: [{ label: 'Total AFK', value: `${records.length} orang` }],
+    footer,
+  }
+}
+
+function structuredPrivateStatus(
+  record: AfkRecord,
+  mentions: readonly AfkMentionRecord[],
+  now: number,
+): StructuredOutput {
+  return {
+    kind: 'composite',
+    parts: [
+      {
+        kind: 'info',
+        title: 'Status AFK',
+        fields: [
+          { label: 'Sejak', value: formatDateTime(record.startedAt) },
+          { label: 'Alasan', value: record.reason },
+          { label: 'Terakhir Online', value: formatDateTime(record.lastSeenAt) },
+          { label: 'Mention Terlewat', value: record.searchCount },
+        ],
+        footer: false,
+      },
+      {
+        kind: 'list',
+        title: 'Riwayat Mention Pribadi',
+        items: mentions
+          .slice(0, 10)
+          .map((mention) => `${userLabel(mention.seekerJid)} — ${relativeTime(mention.mentionedAt, now)}`),
+        emptyText: 'Belum ada yang mencarimu saat AFK.',
+      },
+    ],
+  }
+}
+
 function isAfkCommand(message: CoreMessage, prefix: string, fallbackPrefix: string): boolean {
   const text = message.text?.trim().toLowerCase()
   if (!text) return false
@@ -195,7 +318,8 @@ export function createAfkPlugin(whatsapp: WhatsAppPort): Plugin {
         category: 'group',
         menuOrder: 2,
         cooldownMs: 3000,
-        handler: async ({ args, message, reply }) => {
+        handler: async (commandContext) => {
+          const { args, message } = commandContext
           const userJid = message.senderJid ? jidNormalizedUser(message.senderJid) : undefined
           if (!userJid) return
 
@@ -204,45 +328,77 @@ export function createAfkPlugin(whatsapp: WhatsAppPort): Plugin {
             const now = Date.now()
             const activeRecords = afk.listActive()
             const leaderboard = afk.listLeaderboard()
-            await reply([
-              ...formatActiveList(activeRecords, now),
-              '',
-              ...formatLeaderboard(leaderboard, afk.totalRecorded()),
-              '*© Allyssea Roleplay Community*',
-            ].join('\n'), mentionOptions([
-              ...activeRecords.map((record) => record.userJid),
-              ...leaderboard.map((entry) => entry.userJid),
-            ]))
+            await replyStructured(
+              commandContext,
+              {
+                kind: 'composite',
+                parts: [
+                  structuredActiveList(activeRecords, now, false),
+                  structuredLeaderboard(leaderboard, afk.totalRecorded(), true),
+                ],
+              },
+              [
+                ...formatActiveList(activeRecords, now),
+                '',
+                ...formatLeaderboard(leaderboard, afk.totalRecorded()),
+                '*© Allyssea Roleplay Community*',
+              ].join('\n'),
+              mentionOptions([
+                ...activeRecords.map((record) => record.userJid),
+                ...leaderboard.map((entry) => entry.userJid),
+              ]),
+            )
             return
           }
 
           if (mode === 'top' || mode === 'leaderboard') {
             const leaderboard = afk.listLeaderboard()
-            await reply([
-              ...formatLeaderboard(leaderboard, afk.totalRecorded()),
-              '*© Allyssea Roleplay Community*',
-            ].join('\n'), mentionOptions(leaderboard.map((entry) => entry.userJid)))
+            await replyStructured(
+              commandContext,
+              structuredLeaderboard(leaderboard, afk.totalRecorded(), true),
+              [
+                ...formatLeaderboard(leaderboard, afk.totalRecorded()),
+                '*© Allyssea Roleplay Community*',
+              ].join('\n'),
+              mentionOptions(leaderboard.map((entry) => entry.userJid)),
+            )
             return
           }
 
           if (mode === 'status' || mode === 'me') {
             const record = afk.getActive(userJid)
             if (!record) {
-              await whatsapp.sendText(userJid, 'Kamu lagi nggak AFK kok.')
+              await sendStructuredText(
+                whatsapp,
+                userJid,
+                { kind: 'text', text: 'Kamu lagi nggak AFK kok.' },
+                'Kamu lagi nggak AFK kok.',
+                { category: 'group', command: 'afk', logger: commandContext.logger },
+              )
               return
             }
             const mentions = afk.getMentions(userJid)
-            await whatsapp.sendText(
+            const now = Date.now()
+            await sendStructuredText(
+              whatsapp,
               userJid,
-              formatPrivateStatus(record, mentions, Date.now()),
-              mentionOptions(mentions.map((mention) => mention.seekerJid)),
+              structuredPrivateStatus(record, mentions, now),
+              formatPrivateStatus(record, mentions, now),
+              {
+                category: 'group',
+                command: 'afk',
+                logger: commandContext.logger,
+                options: mentionOptions(mentions.map((mention) => mention.seekerJid)),
+              },
             )
             return
           }
 
           const reason = args.join(' ').trim() || DEFAULT_REASON
           const record = afk.start(userJid, reason, Date.now())
-          await reply(
+          await replyStructured(
+            commandContext,
+            structuredAfkEnabled(record),
             formatAfkEnabled(record),
             isGroupJid(message.remoteJid) ? mentionOptions([record.userJid]) : undefined,
           )
@@ -263,10 +419,20 @@ export function createAfkPlugin(whatsapp: WhatsAppPort): Plugin {
         if (ownAfk && !isAfkCommand(message, prefix, context.config.commandPrefix)) {
           const summary = afk.finish(senderJid, now)
           if (summary) {
-            await whatsapp.sendText(
+            const welcomeBack = formatWelcomeBack(summary)
+            await sendStructuredText(
+              whatsapp,
               message.remoteJid,
-              formatWelcomeBack(summary),
-              isGroupJid(message.remoteJid) ? mentionOptions([summary.record.userJid]) : undefined,
+              { kind: 'text', text: welcomeBack },
+              welcomeBack,
+              {
+                category: 'group',
+                command: 'afk',
+                logger: context.logger,
+                options: isGroupJid(message.remoteJid)
+                  ? mentionOptions([summary.record.userJid])
+                  : undefined,
+              },
             )
           }
         } else {
@@ -291,16 +457,30 @@ export function createAfkPlugin(whatsapp: WhatsAppPort): Plugin {
             message.groupName,
           )
           if (!mention) return
-          await whatsapp.sendText(
+          await sendStructuredText(
+            whatsapp,
             message.remoteJid,
+            structuredMentionNotice(record, now),
             formatMentionNotice(record, now),
-            mentionOptions([targetJid]),
+            {
+              category: 'group',
+              command: 'afk',
+              logger: context.logger,
+              options: mentionOptions([targetJid]),
+            },
           )
           if (mention) {
-            await whatsapp.sendText(
+            await sendStructuredText(
+              whatsapp,
               targetJid,
+              structuredMentionForward(record, senderJid, mention),
               formatMentionForward(record, senderJid, mention),
-              mentionOptions([senderJid]),
+              {
+                category: 'group',
+                command: 'afk',
+                logger: context.logger,
+                options: mentionOptions([senderJid]),
+              },
             )
           }
         }))
