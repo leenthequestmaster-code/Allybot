@@ -1291,7 +1291,7 @@ export class ArcadeService implements Service {
     ): { kind: 'hint'; error: string } => ({
       kind: 'hint',
       error: [
-        'Format pertanyaan Nelayan: `tanya <pemain> <peran/faksi>` — contoh: `tanya 3 serigala`, `tanya Budi seer`.',
+        'Format pertanyaan Nelayan: `tanya <pemain> <peran/faksi>` — contoh: `tanya 3 serigala` (faksi), `tanya Budi penjaga` (peran persis). Nama Inggris lama juga diterima.',
         detail,
         'Kuota TIDAK terpakai.',
       ]
@@ -1465,7 +1465,7 @@ export class ArcadeService implements Service {
         });
       }
       const doubleMatch = clean.match(
-        /^(?:(?:[!./?]?(?:ww|werewolf)\s+)?(?:double|bloodlust|kill|bunuh|mangsa)\s+)?#?(\d{1,2})\s+#?(\d{1,2})$/i,
+        /^(?:(?:[!./?]?(?:ww|werewolf)\s+)?(?:double|bloodlust|amuk\s+darah|amukdarah|kill|bunuh|mangsa)\s+)?#?(\d{1,2})\s+#?(\d{1,2})$/i,
       );
       if (doubleMatch) {
         return await this.dispatchAction({
@@ -1500,7 +1500,7 @@ export class ArcadeService implements Service {
             result: {
               success: false,
               error:
-                'Format tebakan Penjudi: `<angka> <peran>` — contoh: `3 seer`. Peran yang kamu tulis tidak dikenal.',
+                'Format tebakan Penjudi: `<angka> <peran>` — contoh: `3 penerawang` (nama Inggris lama juga diterima). Peran yang kamu tulis tidak dikenal.',
               state: session.state,
             },
           };

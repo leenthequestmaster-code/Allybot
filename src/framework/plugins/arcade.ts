@@ -208,7 +208,7 @@ export function formatWerewolfPlayerMentionLine(jids: readonly string[]): string
 }
 
 const WW_NIGHT_DM_RE =
-  /^(?:(?:[!./?]?(?:ww|werewolf)\s+)?(?:kill|bunuh|mangsa|seer|terawang|cek|guard|lindungi|lindung|protect|shoot|tembak|track|lacak|sk|serang|double|bloodlust)\s+)?(?:#?\d{1,2}(?:\s+#?\d{1,2})?|skip|lewat|abstain)$/i;
+  /^(?:(?:[!./?]?(?:ww|werewolf)\s+)?(?:kill|bunuh|mangsa|seer|terawang|cek|guard|lindungi|lindung|protect|shoot|tembak|track|lacak|sk|serang|double|bloodlust|amuk\s+darah|amukdarah)\s+)?(?:#?\d{1,2}(?:\s+#?\d{1,2})?|skip|lewat|abstain)$/i;
 
 // Gambler: "<angka> <peran>" — contoh "3 seer" (peran bebas, divalidasi engine).
 const WW_GAMBLER_DM_RE =
@@ -678,15 +678,15 @@ export const ARCADE_GAME_GUIDES: Partial<Record<ArcadeGameType, (prefix: string)
     '🐺 *WEREWOLF V2 — 25 PERAN & 3 FAKSI*',
     '',
     'Permainan deduksi sosial untuk *5–16 pemain* (bot wajib admin grup).',
-    '• *Warga Desa:* Villager, Seer, Guardian, Sheriff, Mayor, Tracker, Hunter, Apprentice Seer, Jailer, Judge, Knight, Trapper, Bait, Fisherman',
-    '• *Serigala:* Werewolf, Alpha Wolf (Bloodlust 2x), Infected (True Sleeper Malam 3), Mad Wolf',
-    '• *Netral:* Jester, Executioner, Serial Killer, Survivor, Servant, Gambler, Lone Wolf',
+    '• *Warga Desa:* Warga Desa, Penerawang, Penjaga, Sherif, Wali Kota, Pelacak, Pemburu, Murid Penerawang, Sipir, Hakim, Ksatria, Penjebak, Umpan, Nelayan',
+    '• *Serigala:* Serigala Biasa, Serigala Alfa (Amuk Darah: bunuh ganda), Terinfeksi (tidur lelap, berubah Malam 3), Serigala Gila',
+    '• *Netral:* Badut, Algojo, Pembunuh Berantai, Penyintas, Pelayan, Penjudi, Serigala Tunggal',
     '',
     '*Alur Permainan:*',
     `1. Buka lobi: \`${p}ww start\` | Gabung: \`${p}ww join\` (atau ketik \`join\`)`,
     `2. Mulai: \`${p}ww start\` (kartu peran & aksi malam dikirim rahasia lewat *DM*)`,
-    '3. Investigasi siang di grup (`siap vote` untuk percepat, `!ww reveal` / `reveal` untuk Mayor)',
-    '4. Voting rahasia lewat *DM* (anonim & terkunci) → Upacara *Match Awards* di akhir!',
+    '3. Investigasi siang di grup (`siap vote` untuk percepat, `!ww reveal` / `reveal` untuk Wali Kota)',
+    '4. Voting rahasia lewat *DM* (anonim & terkunci) → Upacara Penghargaan di akhir!',
     '',
     '*Aturan Arena:*',
     '• Penonton & pemain gugur dilarang chat selama permainan.',
@@ -3036,7 +3036,7 @@ export function createArcadePlugin(
       context.commands.register({
         name: 'werewolf',
         aliases: ['ww'],
-        description: 'Werewolf v2: 25 peran, 3 faksi, investigasi siang, voting rahasia DM & Award Ceremony',
+        description: 'Werewolf v2: 25 peran, 3 faksi, investigasi siang, voting rahasia DM & Upacara Penghargaan',
         category: 'fun',
         menuOrder: 26,
         cooldownMs: 1500,

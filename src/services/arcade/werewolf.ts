@@ -322,21 +322,21 @@ export const WEREWOLF_PHASE_TIMEOUTS_MS = {
 } as const;
 
 export const WEREWOLF_ROLE_LABELS: Record<WerewolfRole, string> = {
-  villager: '🏡 Villager',
-  seer: '🔮 Seer',
-  guardian: '🛡️ Guardian',
-  sheriff: '🔫 Sheriff',
-  mayor: '🎖️ Mayor',
-  tracker: '🔍 Tracker',
-  werewolf: '🐺 Werewolf',
-  alpha_wolf: '👑 Alpha Wolf',
-  infected: '🧬 Infected',
+  villager: '🏡 Warga Desa',
+  seer: '🔮 Penerawang',
+  guardian: '🛡️ Penjaga',
+  sheriff: '🔫 Sherif',
+  mayor: '🎖️ Wali Kota',
+  tracker: '🔍 Pelacak',
+  werewolf: '🐺 Serigala Biasa',
+  alpha_wolf: '👑 Serigala Alfa',
+  infected: '🧬 Terinfeksi',
   mad_wolf: '🌕 Serigala Gila',
-  jester: '🃏 Jester',
-  executioner: '🪓 Executioner',
-  serial_killer: '🔪 Serial Killer',
+  jester: '🃏 Badut',
+  executioner: '🪓 Algojo',
+  serial_killer: '🔪 Pembunuh Berantai',
   hunter: '🏹 Pemburu',
-  apprentice_seer: '🔮 Murid Seer',
+  apprentice_seer: '🔮 Murid Penerawang',
   jailer: '🔒 Sipir',
   judge: '⚖️ Hakim',
   survivor: '🌿 Penyintas',
@@ -445,30 +445,49 @@ export const WEREWOLF_VILLAGER_COUNT: Record<number, number> = {
  * Alias klaim peran/faksi untuk tebakan Gambler & pertanyaan Fisherman.
  * Kunci dinormalisasi: huruf kecil, tanpa spasi/underscore.
  * "serigala"/"warga"/"netral" adalah klaim FAKSI (bukan peran); peran
- * werewolf diklaim lewat token "werewolf".
+ * serigala biasa diklaim lewat "serigala biasa"/"werewolf". Nama Inggris
+ * lama tetap diterima sebagai alias input agar kebiasaan pemain tidak pecah;
+ * label yang ditampilkan ke pemain berbahasa Indonesia (W-M7/W-M10).
  */
 const ROLE_ALIAS_MAP: Record<string, WerewolfRole> = {
   villager: 'villager',
+  wargadesa: 'villager',
+  pendudukdesa: 'villager',
   seer: 'seer',
+  penerawang: 'seer',
   guardian: 'guardian',
+  penjaga: 'guardian',
+  pelindung: 'guardian',
   sheriff: 'sheriff',
+  sherif: 'sheriff',
   mayor: 'mayor',
+  walikota: 'mayor',
   tracker: 'tracker',
+  pelacak: 'tracker',
   werewolf: 'werewolf',
   wolf: 'werewolf',
+  serigalabiasa: 'werewolf',
   alpha: 'alpha_wolf',
   alphawolf: 'alpha_wolf',
+  alfa: 'alpha_wolf',
+  serigalaalfa: 'alpha_wolf',
   infected: 'infected',
+  terinfeksi: 'infected',
+  tertular: 'infected',
   madwolf: 'mad_wolf',
   serigalagila: 'mad_wolf',
   jester: 'jester',
+  badut: 'jester',
   executioner: 'executioner',
+  algojo: 'executioner',
   serialkiller: 'serial_killer',
   serial: 'serial_killer',
+  pembunuhberantai: 'serial_killer',
   hunter: 'hunter',
   pemburu: 'hunter',
   apprenticeseer: 'apprentice_seer',
   muridseer: 'apprentice_seer',
+  muridpenerawang: 'apprentice_seer',
   jailer: 'jailer',
   sipir: 'jailer',
   judge: 'judge',
@@ -502,7 +521,7 @@ const FACTION_ALIAS_MAP: Record<string, WerewolfFaction> = {
 };
 
 export function normalizeWerewolfRoleAlias(raw: string): WerewolfRole | undefined {
-  const key = raw.toLowerCase().replace(/[\s_]+/g, '');
+  const key = raw.toLowerCase().replace(/[\s_-]+/g, '');
   return ROLE_ALIAS_MAP[key];
 }
 
@@ -512,7 +531,7 @@ export type WerewolfClaim =
 
 /** Parse klaim Fisherman/Gambler: peran dulu, lalu faksi; null bila tak dikenal. */
 export function parseWerewolfClaim(raw: string): WerewolfClaim | null {
-  const key = raw.toLowerCase().replace(/[\s_]+/g, '');
+  const key = raw.toLowerCase().replace(/[\s_-]+/g, '');
   const role = ROLE_ALIAS_MAP[key];
   if (role) return { kind: 'role', role };
   const faction = FACTION_ALIAS_MAP[key];
@@ -885,7 +904,7 @@ function formatRevealedDeathRole(player: WerewolfPlayer): string {
     return WEREWOLF_ROLE_LABELS.villager;
   }
   if (role === 'jester' && player.transformedFromExecutioner) {
-    return `${WEREWOLF_ROLE_LABELS.jester} (Eks-Executioner)`;
+    return `${WEREWOLF_ROLE_LABELS.jester} (Eks-Algojo)`;
   }
   return WEREWOLF_ROLE_LABELS[role];
 }
@@ -942,14 +961,14 @@ function checkAndTransformExecutioners(
       pushUnique(state.telemetry.executionerTurnedJesterJids, p.jid);
       transformed.push(p);
       state.chronology.push(
-        `Hari ${state.day}: Target Executioner gugur di luar sidang — #${p.seat} ${p.name} berubah menjadi 🃏 Jester.`,
+        `Hari ${state.day}: Target Algojo gugur di luar sidang — #${p.seat} ${p.name} berubah menjadi 🃏 Badut.`,
       );
       dms.push({
         recipientJid: p.jid,
         text: [
-          '🃏 *TRANSFORMASI PERAN — KAMU MENJADI JESTER!*',
+          '🃏 *TRANSFORMASI PERAN — KAMU MENJADI BADUT!*',
           'Target eksekusimu telah gugur di luar sidang voting.',
-          'Sekarang peranmu berubah permanen menjadi *🃏 Jester* (Faksi Netral).',
+          'Sekarang peranmu berubah permanen menjadi *🃏 Badut* (Faksi Netral).',
           'Tugas barumu: Pancing warga agar mengeksekusimu lewat voting siang untuk menang seketika!',
         ].join('\n'),
         imageAsset: WEREWOLF_BANNERS.roles.jester,
@@ -1070,8 +1089,8 @@ function evaluateVoteWinCondition(
       winnerRole: 'jester',
       winnerJids: [executedPlayer.jid],
       headline: isPlotTwist
-        ? `🃏 *PLOT TWIST! KEMENANGAN JESTER (${executedPlayer.name})!*\nMantan Executioner yang berubah menjadi Jester berhasil menipu warga untuk mengeksekusinya!`
-        : `🃏 *KEMENANGAN JESTER (${executedPlayer.name})!*\nWarga desa masuk perangkap! Jester tertawa paling akhir dari tiang gantungan.`,
+        ? `🃏 *KEJUTAN BESAR! KEMENANGAN BADUT (${executedPlayer.name})!*\nMantan Algojo yang berubah menjadi Badut berhasil menipu warga untuk mengeksekusinya!`
+        : `🃏 *KEMENANGAN BADUT (${executedPlayer.name})!*\nWarga desa masuk perangkap! Badut tertawa paling akhir dari tiang gantungan.`,
       bannerAsset: WEREWOLF_BANNERS.winNeutral,
     };
   }
@@ -1171,7 +1190,7 @@ function buildFinalCeremonyBroadcast(state: WerewolfState): string {
     if (orig === 'infected') {
       roleDesc = p.isTransformed
         ? `${WEREWOLF_ROLE_LABELS.infected} (Berubah Malam 3)`
-        : `${WEREWOLF_ROLE_LABELS.infected} (True Sleeper — Belum Berubah)`;
+        : `${WEREWOLF_ROLE_LABELS.infected} (Tidur Lelap — belum berubah, masih tampak sebagai Warga Desa)`;
     } else if (orig === 'executioner' && p.transformedFromExecutioner) {
       roleDesc = `${WEREWOLF_ROLE_LABELS.executioner} → ${WEREWOLF_ROLE_LABELS.jester}`;
     } else if (orig === 'mayor' && p.isRevealedMayor) {
@@ -1198,7 +1217,7 @@ function buildFinalCeremonyBroadcast(state: WerewolfState): string {
 
   sections.push(
     '',
-    'Gunakan perintah *ww start* untuk ronde baru atau *arcade* untuk melihat leaderboard.',
+    'Gunakan perintah *ww start* untuk ronde baru atau *arcade* untuk melihat papan peringkat.',
   );
 
   return sections.join('\n').trim();
@@ -1240,7 +1259,7 @@ function buildRoleDistributionDms(state: WerewolfState): WerewolfDirectMessage[]
       }
       case 'alpha_wolf': {
         lines.push(
-          'Tugasmu: Pemimpin kawanan Serigala. Kamu dapat memangsa 1 target tiap malam, DAN mulai Malam ke-2 dapat mengaktifkan *Bloodlust (Double-Kill)* ke 2 target berbeda (cooldown 3 malam).',
+          'Tugasmu: Pemimpin kawanan Serigala. Kamu dapat memangsa 1 target tiap malam, DAN mulai Malam ke-2 dapat mengaktifkan *Amuk Darah (bunuh ganda: 2 target berbeda dalam satu malam)*. Setelah dipakai, Amuk Darah harus menunggu 3 malam sebelum bisa dipakai lagi.',
         );
         const partners = activeWolves.filter((w) => w.jid !== player.jid);
         if (partners.length > 0) {
@@ -1269,7 +1288,7 @@ function buildRoleDistributionDms(state: WerewolfState): WerewolfDirectMessage[]
         break;
       case 'apprentice_seer':
         lines.push(
-          'Tugasmu: Murid Seer. Kamu belum bisa menerawang selama Seer masih hidup. Begitu Seer gugur, kamu MEWARISI kemampuannya: terawang 1 pemain setiap malam mulai malam berikutnya.',
+          'Tugasmu: Murid Penerawang. Kamu belum bisa menerawang selama Penerawang masih hidup. Begitu Penerawang gugur, kamu MEWARISI kemampuannya: terawang 1 pemain setiap malam mulai malam berikutnya.',
         );
         break;
       case 'jailer':
@@ -1289,7 +1308,7 @@ function buildRoleDistributionDms(state: WerewolfState): WerewolfDirectMessage[]
         break;
       case 'knight':
         lines.push(
-          'Tugasmu: Ksatria desa. Bila kamu dibunuh DI MALAM HARI, 1 penyerangmu ikut mati bersamamu (diserang kawanan: 1 serigala acak gugur; diserang Serial Killer/Serigala Tunggal: penyerang itu sendiri yang gugur).',
+          'Tugasmu: Ksatria desa. Bila kamu dibunuh DI MALAM HARI, 1 penyerangmu ikut mati bersamamu (diserang kawanan: 1 serigala acak gugur; diserang Pembunuh Berantai/Serigala Tunggal: penyerang itu sendiri yang gugur).',
         );
         break;
       case 'servant': {
@@ -1315,22 +1334,22 @@ function buildRoleDistributionDms(state: WerewolfState): WerewolfDirectMessage[]
         break;
       case 'gambler':
         lines.push(
-          'Tugasmu: Penjudi. Tiap malam kamu boleh menebak 1 pemain + perannya lewat DM (`<angka> <peran>`, contoh: `3 seer`). Tebakan BENAR = kamu MENANG LANGSUNG; tebakan SALAH = kamu mati! (Tidak boleh menebak diri sendiri.)',
+          'Tugasmu: Penjudi. Tiap malam kamu boleh menebak 1 pemain + perannya lewat DM (`<angka> <peran>`, contoh: `3 penerawang`; nama Inggris lama juga diterima). Tebakan BENAR = kamu MENANG LANGSUNG; tebakan SALAH = kamu mati! (Tidak boleh menebak diri sendiri.)',
         );
         break;
       case 'lone_wolf':
         lines.push(
-          'Tugasmu: Serigala Tunggal — faksi SOLO. Kamu tidak berkelompok dan tidak diketahui siapa pun, termasuk kawanan serigala. Bunuh 1 pemain tiap malam (boleh menarget serigala). Seer membacamu sebagai serigala. Kamu menang HANYA bila menjadi satu-satunya yang tersisa!',
+          'Tugasmu: Serigala Tunggal — faksi SOLO. Kamu tidak berkelompok dan tidak diketahui siapa pun, termasuk kawanan serigala. Bunuh 1 pemain tiap malam (boleh menarget serigala). Penerawang membacamu sebagai serigala. Kamu menang HANYA bila menjadi satu-satunya yang tersisa!',
         );
         break;
       case 'seer':
         lines.push(
-          'Tugasmu: Terawang 1 pemain setiap malam untuk mengetahui apakah dia ancaman berbahaya (Werewolf / Serial Killer) atau warga.',
+          'Tugasmu: Terawang 1 pemain setiap malam untuk mengetahui apakah dia ancaman berbahaya (serigala / Pembunuh Berantai) atau warga.',
         );
         break;
       case 'guardian':
         lines.push(
-          'Tugasmu: Lindungi 1 pemain setiap malam dari serangan mematikan (tidak bisa melindungi orang yang sama 2 malam beruntun; Mayor yang terungkap tidak bisa dilindungi).',
+          'Tugasmu: Lindungi 1 pemain setiap malam dari serangan mematikan (tidak bisa melindungi orang yang sama 2 malam beruntun; Wali Kota yang terungkap tidak bisa dilindungi).',
         );
         break;
       case 'sheriff':
@@ -1340,7 +1359,7 @@ function buildRoleDistributionDms(state: WerewolfState): WerewolfDirectMessage[]
         break;
       case 'mayor':
         lines.push(
-          'Tugasmu: Pemimpin desa. Saat investigasi siang, kamu bisa mengungkap diri (`reveal`) agar suaramu bernilai *2x* secara permanen (namun Guardian tidak lagi bisa melindungimu).',
+          'Tugasmu: Pemimpin desa. Saat investigasi siang, kamu bisa mengungkap diri (`reveal`) agar suaramu bernilai *2x* secara permanen (namun Penjaga tidak lagi bisa melindungimu).',
         );
         break;
       case 'tracker':
@@ -1350,13 +1369,13 @@ function buildRoleDistributionDms(state: WerewolfState): WerewolfDirectMessage[]
         break;
       case 'jester':
         lines.push(
-          'Tugasmu: Pancing warga desa agar mengeksekusimu lewat voting siang! Jika kamu ter-lynch di sidang, kamu MENANG SEDETIK ITU JUGA (mati di malam hari / moderasi tidak dihitung).',
+          'Tugasmu: Pancing warga desa agar mengeksekusimu lewat voting siang! Jika kamu dieksekusi di sidang, kamu MENANG SEDETIK ITU JUGA (mati di malam hari / moderasi tidak dihitung).',
         );
         break;
       case 'executioner': {
         const target = state.players.find((p) => p.jid === player.executionerTargetJid);
         lines.push(
-          'Tugasmu: Buat target rahasiamu dieksekusi oleh warga lewat voting siang! Jika targetmu gugur di malam hari, kamu akan berubah menjadi *🃏 Jester*.',
+          'Tugasmu: Buat target rahasiamu dieksekusi oleh warga lewat voting siang! Jika targetmu gugur di malam hari, kamu akan berubah menjadi *🃏 Badut*.',
         );
         if (target) {
           lines.push(`🎯 Target Eksekusimu: *#${target.seat} ${target.name}*`);
@@ -1365,7 +1384,7 @@ function buildRoleDistributionDms(state: WerewolfState): WerewolfDirectMessage[]
       }
       case 'serial_killer':
         lines.push(
-          'Tugasmu: Pembunuh solo! Kamu membunuh 1 pemain setiap malam mulai Malam ke-1. Singkirkan semua Werewolf dan jadilah penyintas terakhir untuk menang solo!',
+          'Tugasmu: Pembunuh Berantai yang bekerja sendirian! Kamu membunuh 1 pemain setiap malam mulai Malam ke-1. Singkirkan semua serigala dan jadilah penyintas terakhir untuk menang sendirian!',
         );
         break;
       default:
@@ -1427,7 +1446,7 @@ function buildNightPromptDms(
     if (role === 'infected' && transformedTonightJids.has(player.jid)) {
       lines.push('🧬 *TRANSFORMASI MALAM KE-3 — DARAH SERIGALA TERBANGUN!*');
       lines.push(
-        'Selama ini kamu adalah *🧬 Infected (True Sleeper)*! Malam ini kamu resmi berubah dan bergabung dengan *Faksi Serigala*!',
+        'Selama ini kamu adalah *🧬 Terinfeksi yang tertidur lelap* (belum berubah, jadi tampak seperti Warga Desa)! Malam ini kamu resmi berubah dan bergabung dengan *Faksi Serigala*!',
       );
       const partners = activeWolves.filter((w) => w.jid !== player.jid);
       if (partners.length > 0) {
@@ -1438,7 +1457,7 @@ function buildNightPromptDms(
       lines.push('');
     } else if (isActiveWolf(player) && newlyTransformedPlayers.length > 0) {
       lines.push(
-        `🧬 *KABAR KAWANAN:* ${newlyTransformedPlayers.map((p) => `#${p.seat} ${p.name}`).join(', ')} telah terbangun sebagai *Infected* dan bergabung dengan kawanan Serigala!`,
+        `🧬 *KABAR KAWANAN:* ${newlyTransformedPlayers.map((p) => `#${p.seat} ${p.name}`).join(', ')} telah terbangun sebagai *Terinfeksi* dan bergabung dengan kawanan Serigala!`,
       );
       lines.push('');
     }
@@ -1451,10 +1470,10 @@ function buildNightPromptDms(
       lines.push(`🌙 *Malam ke-${state.day} dimulai (${nightSec} detik).*`);
       lines.push(
         canBloodlust
-          ? '👑 *Bloodlust SIAP!* Balas `angka` untuk 1 target, atau `angka1 angka2` untuk *Double-Kill* (atau `skip`):'
+          ? '👑 *Amuk Darah SIAP!* Balas `angka` untuk 1 target, atau `angka1 angka2` untuk *bunuh ganda* (2 target sekaligus; atau `skip` untuk melewati):'
           : state.day === 1
-            ? 'Balas *angka target* yang ingin kamu mangsa (Bloodlust terkunci di Malam 1, atau `skip`):'
-            : `Balas *angka target* yang ingin kamu mangsa (Bloodlust cooldown hingga Malam ${(state.alphaBloodlustLastUsedDay ?? 0) + 3}, atau \`skip\`):`,
+            ? 'Balas *angka target* yang ingin kamu mangsa (Amuk Darah — bunuh ganda — terkunci di Malam 1, atau `skip` untuk melewati):'
+            : `Balas *angka target* yang ingin kamu mangsa (Amuk Darah masih menunggu hingga Malam ${(state.alphaBloodlustLastUsedDay ?? 0) + 3}, atau \`skip\` untuk melewati):`,
       );
       lines.push(formatCompactTargets(state.players, wolfJidSet));
     } else if (isActiveWolf(player)) {
@@ -1464,7 +1483,7 @@ function buildNightPromptDms(
     } else if (role === 'seer' || role === 'apprentice_seer') {
       lines.push(`🌙 *Malam ke-${state.day} dimulai (${nightSec} detik).*`);
       if (role === 'apprentice_seer') {
-        lines.push('🔮 *Seer telah gugur — kamu mewarisi kemampuan terawangan!*');
+        lines.push('🔮 *Penerawang telah gugur — kamu mewarisi kemampuan terawangan!*');
       }
       lines.push('Balas *angka target* yang ingin kamu terawang (atau `skip`):');
       lines.push(formatCompactTargets(state.players, new Set([player.jid])));
@@ -1479,7 +1498,7 @@ function buildNightPromptDms(
       lines.push(formatCompactTargets(state.players, excluded));
     } else if (role === 'sheriff') {
       if (state.day === 1) {
-        lines.push(`🌙 *Malam ke-${state.day}:* Pistol Sheriff masih terkunci di Malam ke-1.`);
+        lines.push(`🌙 *Malam ke-${state.day}:* Pistol Sherif masih terkunci di Malam ke-1.`);
         lines.push('Kamu baru dapat menembak mulai Malam ke-2 (2 peluru).');
       } else if ((player.bulletsLeft ?? 0) <= 0) {
         continue;
@@ -1517,7 +1536,7 @@ function buildNightPromptDms(
     } else if (role === 'gambler') {
       lines.push(`🌙 *Malam ke-${state.day} dimulai (${nightSec} detik).*`);
       lines.push(
-        'Balas `<angka> <peran>` untuk menebak (contoh: `3 seer`) — benar = kamu MENANG LANGSUNG, salah = kamu mati! Atau `skip` bila tidak menebak.',
+        'Balas `<angka> <peran>` untuk menebak (contoh: `3 penerawang`) — nama Inggris lama (mis. `3 seer`) juga diterima. Benar = kamu MENANG LANGSUNG, salah = kamu mati! Atau `skip` bila tidak menebak.',
       );
       lines.push(formatCompactTargets(state.players, new Set([player.jid])));
     } else if (role === 'lone_wolf') {
@@ -1547,7 +1566,7 @@ function buildSecretBallotDms(state: WerewolfState): WerewolfDirectMessage[] {
 
   for (const voter of getAliveWerewolfPlayers(state)) {
     const weightNote =
-      voter.role === 'mayor' && voter.isRevealedMayor ? ' (Suara Mayor bernilai *2x*!)' : '';
+      voter.role === 'mayor' && voter.isRevealedMayor ? ' (Suara Wali Kota bernilai *2x*!)' : '';
     const judgeNote =
       voter.role === 'judge' && !voter.judgeUsed
         ? '\n⚖️ *Hakim:* balas `hakim <nomor>` lewat DM untuk menunjuk 1 pemain yang LANGSUNG digantung (sekali sepanjang game, terlepas dari suara)!'
@@ -1556,7 +1575,7 @@ function buildSecretBallotDms(state: WerewolfState): WerewolfDirectMessage[] {
       recipientJid: voter.jid,
       text: [
         `🗳️ *SURAT SUARA RAHASIA — HARI KE-${state.day}* (${voteSec} detik)${weightNote}`,
-        'Balas *angka kandidat* yang ingin kamu eksekusi, atau `skip` untuk abstain.',
+        'Balas *angka kandidat* yang ingin kamu eksekusi, atau `skip` untuk tidak memilih.',
         'Suara bersifat *RAHASIA* dan *TERKUNCI* setelah dikirim.',
         judgeNote,
         '',
@@ -1618,7 +1637,7 @@ function startNightPhase(state: WerewolfState, now = Date.now()): GameActionResu
         transformedTonight.add(p.jid);
         pushUnique(state.telemetry.infectedTransformedJids, p.jid);
         state.chronology.push(
-          `Malam 3: #${p.seat} ${p.name} terbangun sebagai 🧬 Infected dan bergabung dengan kawanan Serigala.`,
+          `Malam 3: #${p.seat} ${p.name} terbangun sebagai 🧬 Terinfeksi dan bergabung dengan kawanan Serigala.`,
         );
       }
     }
@@ -1679,7 +1698,7 @@ export function buildHunterShotDm(state: WerewolfState, hunter: WerewolfPlayer):
     text: [
       `🏹 *TEMBAKAN TERAKHIR PEMBURU — #${hunter.seat} ${hunter.name}*`,
       `Kamu gugur, tapi jarimu masih di pelatuk! Balas *angka target* yang ingin kamu tembak bersamamu (${shotSec} detik), atau \`skip\` bila tidak menembak.`,
-      'Yang ditembak langsung gugur bersamamu. (Jester yang ditembak TIDAK menang.)',
+      'Yang ditembak langsung gugur bersamamu. (Badut yang ditembak TIDAK menang.)',
       '',
       formatCompactTargets(state.players),
     ].join('\n'),
@@ -1984,10 +2003,10 @@ function resolveNightPhase(
       }
 
       const auraText = hasWolfAura
-        ? `🔮 *Hasil Terawangan Malam ke-${state.day}:*\n*#${inspected.seat} ${inspected.name}* memiliki aura *🐺 WEREWOLF / MENCURIGAKAN*!`
+        ? `🔮 *Hasil Terawangan Malam ke-${state.day}:*\n*#${inspected.seat} ${inspected.name}* memiliki aura *🐺 SERIGALA / MENCURIGAKAN*!`
         : isSkAura
-          ? `🔮 *Hasil Terawangan Malam ke-${state.day}:*\n*#${inspected.seat} ${inspected.name}* memiliki aura *🔪 SERIAL KILLER / BERBAHAYA*!`
-          : `🔮 *Hasil Terawangan Malam ke-${state.day}:*\n*#${inspected.seat} ${inspected.name}* terlihat sebagai *🏡 Warga / Tidak Mencurigakan*.`;
+          ? `🔮 *Hasil Terawangan Malam ke-${state.day}:*\n*#${inspected.seat} ${inspected.name}* memiliki aura *🔪 PEMBUNUH BERANTAI / BERBAHAYA*!`
+          : `🔮 *Hasil Terawangan Malam ke-${state.day}:*\n*#${inspected.seat} ${inspected.name}* terlihat sebagai *🏡 WARGA DESA / TIDAK MENCURIGAKAN*.`;
 
       dms.push({ recipientJid: seerActor.jid, text: auraText });
     }
@@ -2264,7 +2283,7 @@ function resolveNightPhase(
   if (savedByGuardian && guardian && guardedJid) {
     incrementRecord(state.telemetry.guardianSavesByJid, guardian.jid, 1);
     pushUnique(state.telemetry.closeCallJids, guardedJid);
-    state.chronology.push(`Malam ${state.day}: Guardian berhasil menyelamatkan seorang warga dari serangan!`);
+    state.chronology.push(`Malam ${state.day}: Penjaga berhasil menyelamatkan seorang warga dari serangan!`);
   }
 
   if (
@@ -2394,13 +2413,13 @@ function resolveNightPhase(
     dawnLines.push('');
     for (const dead of nightDeaths) {
       const causeNote =
-        dead.eliminatedBy === 'sheriff_misfire' ? ' *(Sheriff salah tembak!)*' : '';
+        dead.eliminatedBy === 'sheriff_misfire' ? ' *(Sherif salah tembak!)*' : '';
       dawnLines.push(
         `🩸 #${dead.seat} ${formatPlayerTag(dead.jid)} (${dead.name}) — *${formatRevealedDeathRole(dead)}*${causeNote}`,
       );
     }
     if (sheriffMisfired) {
-      dawnLines.push('⚠️ *Tembakan Sheriff mengenai sesama warga — keduanya gugur!*');
+      dawnLines.push('⚠️ *Tembakan Sherif mengenai sesama warga — keduanya gugur!*');
     }
   }
   const dawnLead = dawnLines.join('\n');
@@ -2501,7 +2520,7 @@ function enterDayInvestigationPhase(
       text: [
         `🎣 *GILIRAN BERTANYA — DISKUSI HARI KE-${state.day}!*`,
         'Kamu punya 1 pertanyaan ya/tidak hari ini (kuota total 3, 1× di Hari 1/3/5).',
-        'Balas `tanya <pemain> <peran/faksi>` lewat DM — contoh: `tanya 3 serigala`, `tanya Budi seer`.',
+        'Balas `tanya <pemain> <peran/faksi>` lewat DM — contoh: `tanya 3 serigala` (faksi), `tanya Budi penjaga` (peran persis). Nama Inggris lama juga diterima.',
         'Kuota hari ini yang tidak dipakai hangus!',
       ].join('\n'),
     });
@@ -2520,7 +2539,7 @@ function enterDayInvestigationPhase(
     '',
     `🗣️ *INVESTIGASI SIANG (${discussionSec} detik)*`,
     '• Ketik `siap vote` jika siap menuju sidang rahasia (>50% hidup akan mempercepat voting).',
-    '• Mayor dapat menggunakan `reveal` untuk mengungkap diri (suara 2x).',
+    '• Wali Kota dapat menggunakan `reveal` untuk mengungkap diri (suara 2x).',
   ]
     .filter(Boolean)
     .join('\n');
@@ -2703,7 +2722,7 @@ function resolveDayVotePhase(
         player.eliminatedBy = 'afk';
         afkEliminated.push(player);
         state.chronology.push(
-          `Hari ${state.day}: #${player.seat} ${player.name} (${formatRevealedDeathRole(player)}) gugur karena AFK 2 ronde berturut-turut.`,
+          `Hari ${state.day}: #${player.seat} ${player.name} (${formatRevealedDeathRole(player)}) gugur karena tidak aktif (tidak memilih) 2 ronde berturut-turut.`,
         );
       }
     }
@@ -2751,7 +2770,7 @@ function resolveDayVotePhase(
       tallyLines.push(`• #${candidate.seat} ${candidate.name} — *${count} suara*`);
     }
   }
-  tallyLines.push(`• ⏭️ SKIP / ABSTAIN — *${skipCount} suara*`);
+  tallyLines.push(`• ⏭️ LEWATI (tidak memilih) — *${skipCount} suara*`);
 
   const outcomeLines: string[] = [
     `⚖️ *HASIL SIDANG RAHASIA — HARI KE-${state.day}*`,
@@ -2784,10 +2803,10 @@ function resolveDayVotePhase(
     const noLynchReason = isTie
       ? 'Suara tertinggi seri.'
       : skipCount >= topCount && topCount > 0
-        ? 'Suara SKIP/ABSTAIN mengungguli atau menyamai kandidat teratas.'
+        ? 'Suara lewati (tidak memilih) mengungguli atau menyamai kandidat teratas.'
         : 'Tidak ada kandidat yang mencapai minimal 2 suara.';
-    outcomeLines.push(`🕊️ *NO LYNCH:* ${noLynchReason} Tidak ada yang dieksekusi hari ini.`);
-    state.chronology.push(`Hari ${state.day}: Sidang berakhir No Lynch.`);
+    outcomeLines.push(`🕊️ *TIDAK ADA EKSEKUSI:* ${noLynchReason} Tidak ada yang dieksekusi hari ini.`);
+    state.chronology.push(`Hari ${state.day}: Sidang berakhir tanpa eksekusi.`);
   }
 
   if (madWolfVictim) {
@@ -2801,7 +2820,7 @@ function resolveDayVotePhase(
     outcomeLines.push('');
     for (const afkPlayer of afkEliminated) {
       outcomeLines.push(
-        `💤 *Gugur AFK (2× tidak memilih):* #${afkPlayer.seat} ${formatPlayerTag(afkPlayer.jid)} (${afkPlayer.name}) — *${formatRevealedDeathRole(afkPlayer)}*`,
+        `💤 *Gugur karena tidak aktif (2× tidak memilih):* #${afkPlayer.seat} ${formatPlayerTag(afkPlayer.jid)} (${afkPlayer.name}) — *${formatRevealedDeathRole(afkPlayer)}*`,
       );
     }
   }
@@ -3211,14 +3230,14 @@ export class WerewolfEngine implements GameEngine<WerewolfState, WerewolfAction>
               directMessages: [
                 {
                   recipientJid: actor.jid,
-                  text: '✅ Pistol Sheriff terkunci di Malam ke-1. Kamu melewati malam ini.',
+                  text: '✅ Pistol Sherif terkunci di Malam ke-1. Kamu melewati malam ini.',
                 },
               ],
             };
           }
           return {
             success: false,
-            error: 'Pistol Sheriff terkunci di Malam ke-1. Kamu baru bisa menembak mulai Malam ke-2.',
+            error: 'Pistol Sherif terkunci di Malam ke-1. Kamu baru bisa menembak mulai Malam ke-2.',
             state,
             skipBoardRender: true,
           };
@@ -3226,7 +3245,7 @@ export class WerewolfEngine implements GameEngine<WerewolfState, WerewolfAction>
         if ((actor.bulletsLeft ?? 0) <= 0) {
           return {
             success: false,
-            error: 'Peluru Sheriff sudah habis (0/2).',
+            error: 'Peluru Sherif sudah habis (0/2).',
             state,
             skipBoardRender: true,
           };
@@ -3236,7 +3255,7 @@ export class WerewolfEngine implements GameEngine<WerewolfState, WerewolfAction>
       if (actor.role === 'jailer' && actor.jailerLastUsedDay !== undefined && state.day - actor.jailerLastUsedDay < 2) {
         return {
           success: false,
-          error: `Sipir masih cooldown (terakhir memenjarakan di Malam ${actor.jailerLastUsedDay}, bisa lagi di Malam ${actor.jailerLastUsedDay + 2}).`,
+          error: `Sipir masih harus menunggu (terakhir memenjarakan di Malam ${actor.jailerLastUsedDay}, bisa lagi di Malam ${actor.jailerLastUsedDay + 2}).`,
           state,
           skipBoardRender: true,
         };
@@ -3312,7 +3331,7 @@ export class WerewolfEngine implements GameEngine<WerewolfState, WerewolfAction>
             if (actor.role !== 'alpha_wolf') {
               return {
                 success: false,
-                error: 'Hanya Alpha Wolf yang memiliki kemampuan Bloodlust (Double-Kill).',
+                error: 'Hanya Serigala Alfa yang memiliki kemampuan Amuk Darah (bunuh ganda).',
                 state,
                 skipBoardRender: true,
               };
@@ -3321,7 +3340,7 @@ export class WerewolfEngine implements GameEngine<WerewolfState, WerewolfAction>
               return {
                 success: false,
                 error:
-                  'Bloodlust (Double-Kill) Alpha Wolf terkunci di Malam ke-1. Bisa digunakan mulai Malam ke-2.',
+                  'Amuk Darah (bunuh ganda) Serigala Alfa terkunci di Malam ke-1. Bisa digunakan mulai Malam ke-2.',
                 state,
                 skipBoardRender: true,
               };
@@ -3332,7 +3351,7 @@ export class WerewolfEngine implements GameEngine<WerewolfState, WerewolfAction>
             ) {
               return {
                 success: false,
-                error: `Bloodlust masih dalam cooldown 3 malam (bisa dipakai lagi di Malam ke-${state.alphaBloodlustLastUsedDay + 3}).`,
+                error: `Amuk Darah masih harus menunggu 3 malam (bisa dipakai lagi di Malam ke-${state.alphaBloodlustLastUsedDay + 3}).`,
                 state,
                 skipBoardRender: true,
               };
@@ -3346,7 +3365,7 @@ export class WerewolfEngine implements GameEngine<WerewolfState, WerewolfAction>
             if (!secondTarget || secondTarget.isEliminated) {
               return {
                 success: false,
-                error: 'Target kedua Bloodlust tidak valid atau sudah gugur.',
+                error: 'Target kedua Amuk Darah tidak valid atau sudah gugur.',
                 state,
                 skipBoardRender: true,
               };
@@ -3354,7 +3373,7 @@ export class WerewolfEngine implements GameEngine<WerewolfState, WerewolfAction>
             if (secondTarget.jid === target.jid) {
               return {
                 success: false,
-                error: 'Bloodlust harus memilih 2 target yang berbeda.',
+                error: 'Amuk Darah harus memilih 2 target yang berbeda.',
                 state,
                 skipBoardRender: true,
               };
@@ -3362,7 +3381,7 @@ export class WerewolfEngine implements GameEngine<WerewolfState, WerewolfAction>
             if (isActiveWolf(secondTarget)) {
               return {
                 success: false,
-                error: 'Target kedua Bloodlust tidak boleh sesama Serigala aktif.',
+                error: 'Target kedua Amuk Darah tidak boleh sesama Serigala aktif.',
                 state,
                 skipBoardRender: true,
               };
@@ -3370,7 +3389,7 @@ export class WerewolfEngine implements GameEngine<WerewolfState, WerewolfAction>
 
             state.nightActions.werewolfTargets[actor.jid] = target.jid;
             state.nightActions.alphaSecondTargetJid = secondTarget.jid;
-            confirmText = `👑 *Bloodlust Aktif!* Target ganda tercatat: *#${target.seat} ${target.name}* & *#${secondTarget.seat} ${secondTarget.name}*. Menunggu fajar...`;
+            confirmText = `👑 *Amuk Darah Aktif!* Target ganda tercatat: *#${target.seat} ${target.name}* & *#${secondTarget.seat} ${secondTarget.name}*. Menunggu fajar...`;
           } else {
             state.nightActions.werewolfTargets[actor.jid] = target.jid;
             if (actor.role === 'alpha_wolf') {
@@ -3382,7 +3401,7 @@ export class WerewolfEngine implements GameEngine<WerewolfState, WerewolfAction>
           if (target.jid === actor.jid) {
             return {
               success: false,
-              error: 'Seer tidak perlu menerawang diri sendiri. Pilih pemain lain.',
+              error: 'Penerawang tidak perlu menerawang diri sendiri. Pilih pemain lain.',
               state,
               skipBoardRender: true,
             };
@@ -3393,13 +3412,13 @@ export class WerewolfEngine implements GameEngine<WerewolfState, WerewolfAction>
           if (target.jid === actor.jid) {
             return {
               success: false,
-              error: 'Murid Seer tidak perlu menerawang diri sendiri. Pilih pemain lain.',
+              error: 'Murid Penerawang tidak perlu menerawang diri sendiri. Pilih pemain lain.',
               state,
               skipBoardRender: true,
             };
           }
           state.nightActions.apprenticeSeerTargetJid = target.jid;
-          confirmText = `🔮 Target terawangan (warisan Seer) Malam ke-${state.day} tercatat: *#${target.seat} ${target.name}*. Hasil akan dikirim saat fajar.`;
+          confirmText = `🔮 Target terawangan (warisan Penerawang) Malam ke-${state.day} tercatat: *#${target.seat} ${target.name}*. Hasil akan dikirim saat fajar.`;
         } else if (role === 'guardian') {
           if (state.lastProtectedJid && target.jid === state.lastProtectedJid) {
             return {
@@ -3412,7 +3431,7 @@ export class WerewolfEngine implements GameEngine<WerewolfState, WerewolfAction>
           if (target.role === 'mayor' && target.isRevealedMayor) {
             return {
               success: false,
-              error: 'Mayor yang sudah terungkap (revealed) tidak dapat lagi dilindungi Guardian.',
+              error: 'Wali Kota yang sudah terungkap tidak dapat lagi dilindungi Penjaga.',
               state,
               skipBoardRender: true,
             };
@@ -3423,18 +3442,18 @@ export class WerewolfEngine implements GameEngine<WerewolfState, WerewolfAction>
           if (target.jid === actor.jid) {
             return {
               success: false,
-              error: 'Sheriff tidak bisa menembak diri sendiri.',
+              error: 'Sherif tidak bisa menembak diri sendiri.',
               state,
               skipBoardRender: true,
             };
           }
           state.nightActions.sheriffTargetJid = target.jid;
-          confirmText = `🔫 Bidikan Sheriff Malam ke-${state.day} terkunci pada *#${target.seat} ${target.name}*. Menunggu fajar...`;
+          confirmText = `🔫 Bidikan Sherif Malam ke-${state.day} terkunci pada *#${target.seat} ${target.name}*. Menunggu fajar...`;
         } else if (role === 'tracker') {
           if (target.jid === actor.jid) {
             return {
               success: false,
-              error: 'Tracker tidak perlu melacak diri sendiri. Pilih pemain lain.',
+              error: 'Pelacak tidak perlu melacak diri sendiri. Pilih pemain lain.',
               state,
               skipBoardRender: true,
             };
@@ -3445,13 +3464,13 @@ export class WerewolfEngine implements GameEngine<WerewolfState, WerewolfAction>
           if (target.jid === actor.jid) {
             return {
               success: false,
-              error: 'Serial Killer tidak bisa membunuh diri sendiri.',
+              error: 'Pembunuh Berantai tidak bisa membunuh diri sendiri.',
               state,
               skipBoardRender: true,
             };
           }
           state.nightActions.skTargetJid = target.jid;
-          confirmText = `🔪 Target Serial Killer Malam ke-${state.day} terkunci pada *#${target.seat} ${target.name}*. Menunggu fajar...`;
+          confirmText = `🔪 Target Pembunuh Berantai Malam ke-${state.day} terkunci pada *#${target.seat} ${target.name}*. Menunggu fajar...`;
         } else if (role === 'jailer') {
           if (
             actor.jailerLastUsedDay !== undefined &&
@@ -3459,7 +3478,7 @@ export class WerewolfEngine implements GameEngine<WerewolfState, WerewolfAction>
           ) {
             return {
               success: false,
-              error: `Sipir masih cooldown (terakhir memenjarakan di Malam ${actor.jailerLastUsedDay}, bisa lagi di Malam ${actor.jailerLastUsedDay + 2}).`,
+              error: `Sipir masih harus menunggu (terakhir memenjarakan di Malam ${actor.jailerLastUsedDay}, bisa lagi di Malam ${actor.jailerLastUsedDay + 2}).`,
               state,
               skipBoardRender: true,
             };
@@ -3505,7 +3524,7 @@ export class WerewolfEngine implements GameEngine<WerewolfState, WerewolfAction>
             return {
               success: false,
               error:
-                'Format tebakan: `<angka> <peran>` — contoh: `3 seer`. Peran yang ditebak tidak dikenal.',
+                'Format tebakan: `<angka> <peran>` — contoh: `3 penerawang` (nama Inggris lama juga diterima). Peran yang ditebak tidak dikenal.',
               state,
               skipBoardRender: true,
             };
@@ -3746,7 +3765,7 @@ export class WerewolfEngine implements GameEngine<WerewolfState, WerewolfAction>
         return {
           success: false,
           error:
-            'Klaim tidak dikenal. Tanyakan peran (mis. `seer`, `pemburu`) atau faksi (`serigala`, `warga`, `netral`). Kuota TIDAK terpakai.',
+            'Klaim tidak dikenal. Tanyakan peran (mis. `penerawang`, `pemburu`; nama Inggris lama juga diterima) atau faksi (`serigala`, `warga`, `netral`). Kuota TIDAK terpakai.',
           state,
           skipBoardRender: true,
         };
@@ -3915,7 +3934,7 @@ export class WerewolfEngine implements GameEngine<WerewolfState, WerewolfAction>
       if (state.status !== 'day_investigation') {
         return {
           success: false,
-          error: 'Mayor hanya dapat mengungkap diri saat fase investigasi siang.',
+          error: 'Wali Kota hanya dapat mengungkap diri saat fase investigasi siang.',
           state,
           skipBoardRender: true,
         };
@@ -3924,7 +3943,7 @@ export class WerewolfEngine implements GameEngine<WerewolfState, WerewolfAction>
       if (!mayor || mayor.role !== 'mayor') {
         return {
           success: false,
-          error: 'Hanya Mayor yang masih hidup yang dapat mengungkap diri.',
+          error: 'Hanya Wali Kota yang masih hidup yang dapat mengungkap diri.',
           state,
           skipBoardRender: true,
         };
@@ -3932,7 +3951,7 @@ export class WerewolfEngine implements GameEngine<WerewolfState, WerewolfAction>
       if (mayor.isRevealedMayor) {
         return {
           success: false,
-          error: 'Identitas Mayor sudah terungkap sebelumnya.',
+          error: 'Identitas Wali Kota sudah terungkap sebelumnya.',
           state,
           skipBoardRender: true,
         };
@@ -3941,14 +3960,14 @@ export class WerewolfEngine implements GameEngine<WerewolfState, WerewolfAction>
       mayor.isRevealedMayor = true;
       mayor.voteWeight = 2;
       state.chronology.push(
-        `Hari ${state.day}: #${mayor.seat} ${mayor.name} mengungkap diri sebagai 🎖️ Mayor (suara 2x).`,
+        `Hari ${state.day}: #${mayor.seat} ${mayor.name} mengungkap diri sebagai 🎖️ Wali Kota (suara 2x).`,
       );
 
       const broadcastMessage = [
         `🎖️ *MAYOR TERUNGKAP!*`,
         `*#${mayor.seat} ${formatPlayerTag(mayor.jid)}* (${mayor.name}) menunjukkan lencana resmi *🎖️ MAYOR*!`,
         '• Mulai sekarang suaranya di sidang bernilai *2x* secara permanen.',
-        '• Sebagai konsekuensinya, Guardian tidak dapat lagi melindunginya di malam hari.',
+        '• Sebagai konsekuensinya, Penjaga tidak dapat lagi melindunginya di malam hari.',
       ].join('\n');
 
       state.lastSummary = broadcastMessage;
@@ -4082,7 +4101,7 @@ export class WerewolfEngine implements GameEngine<WerewolfState, WerewolfAction>
       let confirmText = '';
       if (isSkip) {
         state.dayVotes[voter.jid] = 'SKIP';
-        confirmText = `🔒 Suara rahasiamu Hari ke-${state.day} terkunci: *SKIP / ABSTAIN*.`;
+        confirmText = `🔒 Suara rahasiamu Hari ke-${state.day} terkunci: *LEWATI (tidak memilih)*.`;
       } else {
         const target = findTargetPlayer(state, action.payload);
         if (!target || target.isEliminated) {
@@ -4104,7 +4123,7 @@ export class WerewolfEngine implements GameEngine<WerewolfState, WerewolfAction>
         }
         state.dayVotes[voter.jid] = target.jid;
         const weightNote =
-          voter.role === 'mayor' && voter.isRevealedMayor ? ' *(bobot 2x Mayor)*' : '';
+          voter.role === 'mayor' && voter.isRevealedMayor ? ' *(bobot 2x Wali Kota)*' : '';
         confirmText = `🔒 Suara rahasiamu Hari ke-${state.day} terkunci pada *#${target.seat} ${target.name}*${weightNote}.`;
       }
 
