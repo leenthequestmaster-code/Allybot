@@ -304,3 +304,51 @@ describe('Arcade still consumes game input sent as a reply', () => {
     assert.ok(arcade.replies.length > repliesBefore, 'expected a board update after the guess');
   });
 });
+
+describe('shouldSilenceAiReply DM branch (deliberate, pinned 2026-12-12)', () => {
+  let ai: AiHarness;
+
+  beforeEach(async () => {
+    ai = await createAiHarness();
+  });
+
+  afterEach(() => {
+    ai.cleanup();
+  });
+
+  // The DM branch is intentional design (PR #39): a player replying to a
+  // role-card / night-vote DM mid-session must not wake the AI either.
+  // Excluding DM was left as an owner decision, so this test pins the
+  // current behaviour — flipping it must be a conscious change here too.
+  test('player DM silenced, non-player DM and other groups not silenced', async () => {
+    const started = await ai.service.startGame({
+      groupJid: GROUP_A,
+      gameType: 'werewolf',
+      hostJid: HOST,
+      hostName: 'Andi',
+      renderPng: false,
+    });
+    assert.equal(started.result?.success, true, started.result?.error);
+
+    assert.equal(
+      ai.service.shouldSilenceAiReply({ chatJid: GROUP_A, senderJid: HOST }),
+      true,
+      'session group must be silenced',
+    );
+    assert.equal(
+      ai.service.shouldSilenceAiReply({ chatJid: HOST, senderJid: HOST }),
+      true,
+      'DM from a player in an active session must be silenced',
+    );
+    assert.equal(
+      ai.service.shouldSilenceAiReply({ chatJid: P2, senderJid: P2 }),
+      false,
+      'DM from a non-player must not be silenced',
+    );
+    assert.equal(
+      ai.service.shouldSilenceAiReply({ chatJid: GROUP_B, senderJid: HOST }),
+      false,
+      'a group without a session must not be silenced',
+    );
+  });
+});
