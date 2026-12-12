@@ -51,13 +51,6 @@ export const COMMAND_HELP_MAP: Readonly<Record<string, CommandHelpEntry>> = {
     examples: ['!pixiv pemandangan senja', '!pixiv raiden shogun 4', '!pixiv "fate grand order" 5'],
     type: 'Q',
   },
-  lirik: {
-    summary: 'Cari teks lirik lagu lengkap dari judul musik',
-    description: 'Temukan teks lirik lagu favoritmu lengkap dengan nama penyanyi aslinya.',
-    usage: 'Format: !lirik <judul lagu atau potongan lirik>',
-    examples: ['!lirik Melompat Lebih Tinggi', '!lirik Hati-Hati di Jalan'],
-    type: 'Q',
-  },
   ss: {
     summary: 'Lihat tangkapan layar tampilan halaman web dari tautan',
     description: 'Ambil gambar tangkapan layar tampilan situs internet secara otomatis tanpa harus mengunjungi web.',
