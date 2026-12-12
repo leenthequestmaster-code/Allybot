@@ -13,6 +13,7 @@ import type {
 import { isGroupJid } from '../validation.js'
 import { GroupModerationSuiteService, type BanStcMode } from '../../services/group-moderation-suite-service.js'
 import { GroupConfigurationService } from '../../services/group-configuration-service.js'
+import type { ProactiveReactionService } from '../../services/proactive-reaction-service.js'
 
 import { normalizeForToxicDetection } from '../../utils/text-normalizer.js'
 import { evaluateMessageLinks } from '../../utils/link-matcher.js'
@@ -806,6 +807,56 @@ export function createModerationSuitePlugin(whatsapp: WhatsAppPort): Plugin {
           const suite = getSuiteService(commandContext.services)
           suite.setAutomod(group, 'antitoxic', state === 'on')
           await commandContext.reply(`🛡️ Filter antitoxic sekarang: *${state.toUpperCase()}*.`)
+        },
+      })
+
+      // 15A. /reaksi on/off — opt-in reaksi emoji spontan Chlona
+      // (Fase A "Allybot hidup"). Default mati di semua grup; hanya
+      // admin grup/owner yang bisa mengubahnya. Command ini hanya
+      // mengatur opt-in grup: kill switch + mode shadow global tetap
+      // keputusan operator, tidak bisa diubah dari grup.
+      context.commands.register({
+        name: 'reaksi',
+        description: 'Aktifkan/nonaktifkan reaksi emoji spontan Chlona di grup ini',
+        category: 'moderation',
+        menuOrder: 27,
+        permission: permissionNames.groupAdmin,
+        handler: async (commandContext) => {
+          const group = requireGroup(commandContext)
+          if (!group) return
+
+          let reactions: ProactiveReactionService | undefined
+          try {
+            reactions = commandContext.services.has('proactive-reactions')
+              ? commandContext.services.get<ProactiveReactionService>('proactive-reactions')
+              : undefined
+          } catch {
+            reactions = undefined
+          }
+          if (!reactions) {
+            await commandContext.reply('Reaksi spontan lagi tidak tersedia di sini~ 🌳')
+            return
+          }
+
+          const state = commandContext.args[0]?.toLowerCase()
+          if (state !== 'on' && state !== 'off') {
+            const current = reactions.isGroupOptedIn(group) ? 'ON' : 'OFF'
+            await commandContext.reply(
+              `Format: ${commandContext.prefix}reaksi <on|off>\nStatus reaksi spontan Chlona di grup ini: *${current}*.`,
+            )
+            return
+          }
+
+          reactions.setGroupOptIn(
+            group,
+            state === 'on',
+            commandContext.message.senderJid,
+          )
+          await commandContext.reply(
+            state === 'on'
+              ? '🌳 Oke, reaksi spontan Chlona di grup ini sekarang *ON*. Sesekali aja ya, biar tetap terasa spesial~'
+              : '🌳 Oke, reaksi spontan Chlona di grup ini sekarang *OFF*.',
+          )
         },
       })
 
