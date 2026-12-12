@@ -98,10 +98,6 @@ export function setCachedLinks(msgId: string, links: string[]): void {
   }
 }
 
-export function clearLinkCache(): void {
-  linkCache.clear()
-}
-
 // ── Ekstraksi link verifikasi ────────────────────────────────────────────────
 // Pure regex, zero network call. Link RAW apa adanya — tanpa decode/encode
 // ulang, tanpa fetch/HEAD/redirect-follow. oobCode single-use: JANGAN fetch.

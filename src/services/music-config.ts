@@ -110,8 +110,3 @@ export function loadConfig(): Config {
 
   return _config
 }
-
-/** Reset the singleton (for testing). */
-export function _resetConfig(): void {
-  _config = null
-}

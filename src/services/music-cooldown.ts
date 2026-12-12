@@ -47,7 +47,3 @@ export function checkCooldown(
 export function markCall(jid: string): void {
   cooldowns.set(jid, { lastCallAt: Date.now() })
 }
-
-export function resetCooldown(jid: string): void {
-  cooldowns.delete(jid)
-}

@@ -245,7 +245,3 @@ export async function boundedBuffer(res: Response, maxBytes = MAX_MEDIA_BYTES): 
 export async function boundedText(res: Response, maxBytes = MAX_TEXT_BYTES): Promise<string> {
   return (await boundedBuffer(res, maxBytes)).toString('utf8')
 }
-export async function boundedJson<T = unknown>(res: Response, maxBytes = MAX_JSON_BYTES): Promise<T> {
-  try { return JSON.parse(await boundedText(res, maxBytes)) as T }
-  catch { throw failure('Invalid or oversized JSON response') }
-}

@@ -5,7 +5,6 @@ import { initSqliteDatabase, type DatabaseInstance } from '../storage-helpers.js
 
 export const MAX_GROUP_RULES_LENGTH = 2000
 export const MAX_GROUP_MESSAGE_LENGTH = 2000
-export const MAX_GROUP_PREFIX_LENGTH = 4
 export const SUPPORTED_GROUP_LANGUAGES = ['id', 'en'] as const
 export type GroupLanguage = (typeof SUPPORTED_GROUP_LANGUAGES)[number]
 export const DEFAULT_GROUP_LANGUAGE: GroupLanguage = 'id'

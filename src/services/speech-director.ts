@@ -49,17 +49,6 @@ export const SPEECH_DIRECTOR_TIMEOUT_MS = 12_000
 /** Jumlah tag maksimum per naskah — hemat, supaya tidak jadi karikatur. */
 export const SPEECH_DIRECTOR_MAX_TAGS = 4
 
-/** Scoped tag berpasangan yang didukung Fish S3 (docs.fish.audio). */
-export const SCOPED_SPEECH_TAGS = [
-  'whisper',
-  'emphasis',
-  'soft',
-  'fast',
-  'slow',
-  'stress',
-  'forceful',
-] as const
-
 /**
  * Kata dalam tag `[bracket]` yang menandai intensitas yandere (posesif/
  * intim) — dilarang di grup, hanya boleh di DM. Ditegakkan dua lapis:

@@ -53,14 +53,6 @@ export interface NicknameDirectoryData {
   readonly entries: readonly NicknameEntry[]
 }
 
-export type LookupKind =
-  | 'person'
-  | 'role'
-  | 'nickname'
-  | 'ambiguous'
-  | 'context_only'
-  | 'not_found'
-
 export interface PersonLookup {
   readonly found: true
   readonly kind: 'person'
