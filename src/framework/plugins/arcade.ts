@@ -66,6 +66,8 @@ import {
 import { renderWerewolfAwardPng } from '../../services/arcade/werewolf-award-renderer.js';
 import { renderArcadeGameStatePng } from '../../services/arcade/arcade-renderer.js';
 import { frameFun, funError } from '../../services/output-templates-fun-developer-system.js';
+import { MsgBuilder } from '../msg-builder.js';
+import { attachCommandThumbnail } from '../command-thumbnails.js';
 
 export interface WerewolfPacingTiming {
   readonly prologueBeatMs: number;
@@ -219,6 +221,60 @@ export function formatArcadeLeaderboard(
     ? ['Belum ada poin tercatat. Papan peringkat masih kosong — jadi yang pertama yuk!', '', hint].join('\n')
     : [...entries.map((entry, idx) => formatArcadeLeaderboardLine(entry, idx)), '', hint].join('\n');
   return frameFun('Arcade Leaderboard', body, { footer: true });
+}
+
+
+/** Daftar game Arcade untuk hub panduan (!arcade panduan). */
+export const ARCADE_HUB_GAMES: readonly { command: string; label: string; description: string }[] = [
+  { command: 'wordle', label: '🟩 Wordle', description: 'Tebak kata 5 huruf dalam 6 kesempatan' },
+  { command: 'lms', label: '🧠 LMS Quiz', description: 'Kuis eliminasi, jawab rahasia di DM' },
+  { command: 'blackjack', label: '🃏 Blackjack', description: 'Dekati 21 melawan dealer AI' },
+  { command: 'uno', label: '🎴 Uno', description: 'Buang kartu sewarna/seangka' },
+  { command: 'cashguns', label: '🔫 Cash & Guns', description: 'Gertakan nodong rebut jarahan' },
+  { command: 'ludo', label: '🔴 Ludo', description: 'Balapan 4 warna menuju garis akhir' },
+  { command: 'werewolf', label: '🐺 Werewolf', description: 'Deduksi sosial 5-16 pemain' },
+];
+
+/** Body hub panduan Arcade (!arcade panduan). */
+export function formatArcadeHubGuide(prefix = '!'): string {
+  const lines = ARCADE_HUB_GAMES.map(
+    (game) => `• *${game.label}* — ${game.description}\n  Panduan: \`${prefix}${game.command} panduan\` • Mulai: \`${prefix}${game.command} start\``,
+  );
+  return frameFun('Panduan Arcade', [
+    '🎮 *7 MINIGAMES ARCADE*',
+    '',
+    ...lines,
+    '',
+    `Papan peringkat: \`${prefix}arcadelb\``,
+  ].join('\n'), { footer: true });
+}
+
+async function sendArcadeThumbnailMessage(
+  ctx: CommandContext,
+  body: string,
+  options?: { mentions?: readonly string[]; hubList?: boolean },
+): Promise<void> {
+  const prefix = ctx.prefix;
+  const builder = MsgBuilder.to(ctx.message.remoteJid)
+    .text(body, options?.mentions ? { mentions: options.mentions } : undefined);
+  if (options?.hubList) {
+    builder.list({
+      buttonText: '📖 Panduan per Game',
+      sections: [{
+        title: 'Pilih Game',
+        rows: ARCADE_HUB_GAMES.map((game) => ({
+          id: `${prefix}${game.command} panduan`,
+          title: game.label,
+          description: game.description,
+        })),
+      }],
+    });
+  }
+  builder
+    .button({ type: 'reply', id: `${prefix}arcadelb`, text: '🏆 Leaderboard' })
+    .button({ type: 'reply', id: `${prefix}arcade panduan`, text: '📖 Panduan Arcade' });
+  await attachCommandThumbnail(builder, ctx.whatsapp, 'arcade');
+  await builder.send(ctx.whatsapp);
 }
 
 /** Daftar token mention pemain, satu baris (dipakai beat prologue Werewolf). */
@@ -2544,9 +2600,11 @@ export function createArcadePlugin(
         return;
       }
       const lines = top.map((t, idx) => formatArcadeLeaderboardLine(t, idx));
-      await ctx.reply(frameFun('Arcade Leaderboard', `🏆 *ARCADE LEADERBOARD TOP 10*\n\n${lines.join('\n')}`, { footer: true }), {
-        mentions: top.map((t) => t.userJid),
-      });
+      await sendArcadeThumbnailMessage(
+        ctx,
+        frameFun('Arcade Leaderboard', `🏆 *ARCADE LEADERBOARD TOP 10*\n\n${lines.join('\n')}`, { footer: true }),
+        { mentions: top.map((t) => t.userJid) },
+      );
       return;
     }
 
@@ -2635,7 +2693,7 @@ export function createArcadePlugin(
 
       const guideFn = ARCADE_GAME_GUIDES[gameType];
       if (guideFn) {
-        await ctx.reply(guideFn(ctx.prefix));
+        await sendArcadeThumbnailMessage(ctx, guideFn(ctx.prefix));
         return;
       }
     }
@@ -2690,7 +2748,8 @@ export function createArcadePlugin(
     if (!session) {
       if (!isStartTrigger) {
         const guideFn = ARCADE_GAME_GUIDES[gameType];
-        await ctx.reply(
+        await sendArcadeThumbnailMessage(
+          ctx,
           `${funError(`⚠️ Belum ada game *${gameType}* yang aktif di grup ini.\nKetik \`${ctx.prefix}${ctx.commandName} start\` untuk memulai, atau lihat panduan:`, 'Arcade')}${guideFn ? `\n\n${guideFn(ctx.prefix)}` : ''}`,
         );
         return;
@@ -3317,9 +3376,14 @@ export function createArcadePlugin(
         menuOrder: 30,
         cooldownMs: 2000,
         handler: async (ctx: CommandContext) => {
+          const sub = (ctx.args[0] ?? '').toLowerCase();
+          if (sub === 'panduan' || sub === 'help' || sub === 'bantuan') {
+            await sendArcadeThumbnailMessage(ctx, formatArcadeHubGuide(ctx.prefix), { hubList: true });
+            return;
+          }
           const svc = getSharedService(options);
           const top = svc.getLeaderboard(10);
-          await ctx.reply(formatArcadeLeaderboard(top, ctx.prefix), {
+          await sendArcadeThumbnailMessage(ctx, formatArcadeLeaderboard(top, ctx.prefix), {
             mentions: top.map((t) => t.userJid),
           });
         },

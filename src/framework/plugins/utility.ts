@@ -6,6 +6,7 @@ import { registerUtilityFunCommands } from './utility-fun.js'
 import { TypoGuard } from '../typo-guard.js'
 import type { QuotaService } from '../../services/quota-service.js'
 import { MsgBuilder } from '../msg-builder.js'
+import { attachCommandThumbnail } from '../command-thumbnails.js'
 import { frameTools, mediaCaption, toolsError } from '../../services/category-templates.js'
 
 /**
@@ -514,6 +515,7 @@ export const utilityPlugin: Plugin = {
           id: `${prefix}listdonatur`,
           text: '🌟 Hall of Fame Donatur',
         })
+        await attachCommandThumbnail(builder, commandContext.whatsapp, 'donasi')
         await builder.send(commandContext.whatsapp)
 
         if (qrisImage && commandContext.whatsapp.sendMedia) {
@@ -597,11 +599,17 @@ context.commands.register({
 
         const donators = [...quotaService.listDonators()]
           .sort((left, right) => left.createdAt - right.createdAt)
+        const prefix = commandContext.prefix
         if (donators.length === 0) {
-          await commandContext.reply(frameTools('Hall of Fame Donatur Allyssea', [
-            'Belum ada donatur tercatat.',
-            'Jadilah yang pertama dengan `!donasi`.',
-          ].join('\n'), { footer: true }))
+          const emptyBuilder = MsgBuilder.to(commandContext.message.remoteJid)
+            .text(frameTools('Hall of Fame Donatur Allyssea', [
+              'Belum ada donatur tercatat.',
+              'Jadilah yang pertama dengan `!donasi`.',
+            ].join('\n'), { footer: true }))
+            .button({ type: 'reply', id: `${prefix}donasi`, text: '💝 Donasi' })
+            .button({ type: 'reply', id: `${prefix}menu`, text: '🏠 Menu Utama' })
+          await attachCommandThumbnail(emptyBuilder, commandContext.whatsapp, 'listdonatur')
+          await emptyBuilder.send(commandContext.whatsapp)
           return
         }
 
@@ -616,13 +624,18 @@ context.commands.register({
           lines.push(`…dan ${donators.length - shown.length} donatur lainnya.`)
         }
 
-        await commandContext.reply(safeReply(frameTools('Hall of Fame Donatur Allyssea', [
-          'Terima kasih untuk para donatur yang telah mendukung perkembangan Allyssea. 🌳',
-          '',
-          ...lines,
-          '',
-          'Mau ikut mendukung? Ketik `!donasi`.',
-        ].join('\n'), { footer: true })), { mentions: shown.map((donor) => donor.userJid) })
+        const builder = MsgBuilder.to(commandContext.message.remoteJid)
+          .text(safeReply(frameTools('Hall of Fame Donatur Allyssea', [
+            'Terima kasih untuk para donatur yang telah mendukung perkembangan Allyssea. 🌳',
+            '',
+            ...lines,
+            '',
+            'Mau ikut mendukung? Ketik `!donasi`.',
+          ].join('\n'), { footer: true })), { mentions: shown.map((donor) => donor.userJid) })
+          .button({ type: 'reply', id: `${prefix}donasi`, text: '💝 Donasi' })
+          .button({ type: 'reply', id: `${prefix}menu`, text: '🏠 Menu Utama' })
+        await attachCommandThumbnail(builder, commandContext.whatsapp, 'listdonatur')
+        await builder.send(commandContext.whatsapp)
       },
     })
 
