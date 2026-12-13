@@ -204,11 +204,11 @@ test('feedback relay suite end-to-end: suggestion & report with media, multi-evi
     // 4. Short suggestion/report (< 5 chars) displays helpful guidance
     whatsapp.sent.length = 0
     await framework.commands.dispatch(msg('!suggest halo', user1Jid))
-    assert.match(whatsapp.sent[0].text, /Formulir Kotak Saran/)
+    assert.match(whatsapp.sent[0].text, /𝐅𝐎𝐑𝐌𝐔𝐋𝐈𝐑 𝐊𝐎𝐓𝐀𝐊 𝐒𝐀𝐑𝐀𝐍/)
 
     whatsapp.sent.length = 0
     await framework.commands.dispatch(msg('!report test', user1Jid))
-    assert.match(whatsapp.sent[0].text, /Formulir Laporan Pelanggaran/)
+    assert.match(whatsapp.sent[0].text, /𝐅𝐎𝐑𝐌𝐔𝐋𝐈𝐑 𝐋𝐀𝐏𝐎𝐑𝐀𝐍/)
 
     // 5. In group where bot is NOT admin: privacy guard blocks execution
     whatsapp.sent.length = 0
@@ -244,10 +244,10 @@ test('feedback relay suite end-to-end: suggestion & report with media, multi-evi
     assert.match(reportDelivery.text, /Laporan Pelanggaran Masuk/)
     assert.match(reportDelivery.text, /Admin Group/)
     assert.match(reportDelivery.text, new RegExp(reportedBadUserJid.split('@')[0]))
-    assert.match(userAck.text, /Laporan dibuat dan diteruskan/)
+    assert.match(userAck.text, /Laporan berhasil dibuat dan diteruskan ke pengurus secara rahasia/)
 
     // Extract report token
-    const tokenMatch = userAck.text.match(/Nomor Tiket: `?#?([A-F0-9]{6})`?/)
+    const tokenMatch = userAck.text.match(/Nomor Tiket:\* `#([A-F0-9]{6})`/)
     assert.ok(tokenMatch)
     const reportToken = tokenMatch[1]
 

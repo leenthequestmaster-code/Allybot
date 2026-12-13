@@ -171,7 +171,7 @@ test('R1 plugin keeps admin boundary and creates dry-run cases without destructi
     assert.match(core.sent.at(-1).text, /sekarang: \*dry-run\*/)
 
     await core.emitMessage(groupMessage('member-report', memberJid, '!report unsafe', { mentionedJids: [otherMemberJid] }))
-    assert.match(core.sent.at(-1).text, /Laporan dibuat/)
+    assert.match(core.sent.at(-1).text, /Laporan berhasil dibuat dan diteruskan ke pengurus secara rahasia/)
 
     await core.emitMessage(groupMessage('link-message', memberJid, 'lihat https://example.test/a'))
     await core.emitMessage(groupMessage('admin-cases', adminJid, '!cases'))

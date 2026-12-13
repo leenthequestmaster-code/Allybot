@@ -13,12 +13,14 @@ import {
   sendStructuredText,
   type StructuredOutput,
 } from '../../services/output-formatter.js'
-import { renderSuggestSuccessTemplate } from '../../services/output-templates.js'
 import {
-  groupNote,
-  renderGroupFrame,
-  renderModerationFrame,
-} from '../../services/output-templates-group-moderation.js'
+  renderReportFormTemplate,
+  renderReportSuccessTemplate,
+  renderSuggestBoxUnreachableTemplate,
+  renderSuggestFormTemplate,
+  renderSuggestSuccessTemplate,
+} from '../../services/output-templates.js'
+import { renderModerationFrame } from '../../services/output-templates-group-moderation.js'
 
 export interface SuggestPluginOptions {
   readonly jitterMs?: number
@@ -168,38 +170,7 @@ export function createSuggestPlugin(
 
           // 1. Length validation
           if (sanitized.length < SUGGESTION_MIN_TEXT_LENGTH) {
-            await replyStructured(
-              commandContext,
-              {
-                kind: 'usage',
-                command: 'suggest',
-                title: 'Formulir Kotak Saran',
-                description: 'Sampaikan ide, kritik, atau saran perbaikan secara anonim.',
-                prefix: commandContext.prefix,
-                args: '<isi saranmu>',
-                exampleArgs: 'Tambahkan fitur mini-game baru di bot.',
-                notes: [
-                  'Minimal 5 karakter, maksimal 1.000 karakter.',
-                  'Link dan tag mention otomatis dilucuti.',
-                  'Dukung lampiran gambar/video (maks 25 MB).',
-                  'Identitas pengirim 100% anonim dan terlindungi.',
-                ],
-              },
-              [
-                '*Formulir Kotak Saran*',
-                'Sampaikan ide, kritik, atau saran perbaikan secara anonim.',
-                '',
-                '*Cara Pakai:*',
-                `↳ \`${commandContext.prefix}suggest <isi saranmu>\``,
-                `↳ Contoh: \`${commandContext.prefix}suggest Tambahkan fitur mini-game baru di bot.\``,
-                '',
-                '*Ketentuan:*',
-                '• Minimal 5 karakter, maksimal 1.000 karakter.',
-                '• Link dan tag mention otomatis dilucuti.',
-                '• Dukung lampiran gambar/video (maks 25 MB).',
-                '• Identitas pengirim 100% anonim dan terlindungi.',
-              ].join('\n'),
-            )
+            await commandContext.reply(renderSuggestFormTemplate(commandContext.prefix))
             return
           }
 
@@ -376,19 +347,7 @@ export function createSuggestPlugin(
           if (sendSuccess) {
             await commandContext.reply(renderSuggestSuccessTemplate(token))
           } else {
-            await replyStructured(
-              commandContext,
-              {
-                kind: 'error',
-                message: 'Saranmu sudah dicatat ke antrean, tapi bot gagal menjangkau grup kotak saran saat ini.',
-                nextStep: `Nomor Tiket: \`#${token}\``,
-              },
-              [
-                '⚠️ *Kotak Saran Tidak Terjangkau*',
-                'Saranmu sudah dicatat ke antrean, tapi bot gagal menjangkau grup kotak saran saat ini.',
-                `Nomor Tiket: \`#${token}\``,
-              ].join('\n'),
-            )
+            await commandContext.reply(renderSuggestBoxUnreachableTemplate(token))
           }
         },
       })
@@ -410,36 +369,7 @@ export function createSuggestPlugin(
 
           // 1. Length validation
           if (sanitized.length < SUGGESTION_MIN_TEXT_LENGTH) {
-            await replyStructured(
-              commandContext,
-              {
-                kind: 'usage',
-                command: 'report',
-                title: 'Formulir Laporan Pelanggaran',
-                description: 'Laporkan pelanggaran, pelecehan, atau penipuan secara aman.',
-                prefix: commandContext.prefix,
-                args: '@member <alasan/kronologi>',
-                notes: [
-                  `Atau kirim/reply foto bukti dengan caption: ${commandContext.prefix}report <kronologi>`,
-                  'Minimal 5 karakter, maksimal 1.000 karakter.',
-                  'Dukung lampiran foto, video, dan dokumen (maks 25 MB).',
-                  'Identitas pelapor dilindungi dengan nomor tiket rahasia.',
-                ],
-              },
-              [
-                '*Formulir Laporan Pelanggaran*',
-                'Laporkan pelanggaran, pelecehan, atau penipuan secara aman.',
-                '',
-                '*Cara Pakai:*',
-                `↳ \`${commandContext.prefix}report @member <alasan/kronologi>\``,
-                `↳ Atau kirim/reply foto bukti dengan caption: \`${commandContext.prefix}report <kronologi>\``,
-                '',
-                '*Ketentuan:*',
-                '• Minimal 5 karakter, maksimal 1.000 karakter.',
-                '• Dukung lampiran foto, video, dan dokumen (maks 25 MB).',
-                '• Identitas pelapor dilindungi dengan nomor tiket rahasia.',
-              ].join('\n'),
-            )
+            await commandContext.reply(renderReportFormTemplate(commandContext.prefix))
             return
           }
 
@@ -654,12 +584,7 @@ export function createSuggestPlugin(
 
           // 9. Reply to sender
           if (sendSuccess) {
-            await commandContext.reply(renderGroupFrame('Laporan Terkirim', [
-              `▸ Nomor Tiket: \`#${token}\``,
-              '▸ Laporan dibuat dan diteruskan ke pengurus secara rahasia.',
-              groupNote('Laporanmu telah masuk ke kotak investigasi pengurus.'),
-              groupNote('Kirim foto/video tambahan dalam 3 menit jika ingin melampirkan bukti pendukung.'),
-            ], { footer: true }))
+            await commandContext.reply(renderReportSuccessTemplate(token))
           } else {
             await replyStructured(
               commandContext,
