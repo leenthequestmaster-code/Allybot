@@ -114,10 +114,11 @@ export function registerMediaCardCommands(context: PluginContext): void {
         handler: async (commandContext) => {
           const rawArgs = commandContext.args
           const wantsVideo = rawArgs.some((a) => a === '--video' || a === '--mp4' || a === '-v')
-          const text = rawArgs.filter((a) => !a.startsWith('--') && !a.startsWith('-')).join(' ').trim()
+          const text = rawArgs.filter((a) => !a.startsWith('--') && !a.startsWith('-')).join(' ').trim() ||
+            commandContext.message.quotedText?.trim() || ''
 
           if (!text) {
-            await commandContext.reply(`Format: ${commandContext.prefix}bratvid <teks>\nContoh: ${commandContext.prefix}bratvid i am so brat\nOpsi: Tambahkan --green, --black, atau --video`)
+            await commandContext.reply(`Format: ${commandContext.prefix}bratvid <teks> (atau balas pesan teks dengan ${commandContext.prefix}bratvid)\nContoh: ${commandContext.prefix}bratvid i am so brat\nOpsi: Tambahkan --green, --black, atau --video`)
             return
           }
           if (text.length > 150) {

@@ -146,17 +146,17 @@ export const COMMAND_HELP_MAP: Readonly<Record<string, CommandHelpEntry>> = {
 
   // --- STIKER & KREASI MEDIA ---
   sticker: {
-    summary: 'Ubah foto atau video pendek menjadi stiker WhatsApp',
-    description: 'Ubah gambar foto atau rekaman video pendek di bawah sepuluh detik menjadi stiker obrolan.',
-    usage: 'Kirim foto dengan keterangan !s, atau balas pesan media temanmu dengan mengetik !s.',
-    examples: ['!s', '!sticker'],
-    note: 'Durasi video maksimal 10 detik agar stiker dapat bergerak lancar.',
+    summary: 'Ubah foto/video/GIF menjadi stiker WhatsApp',
+    description: 'Ubah gambar, video, atau GIF menjadi stiker. Tambahkan teks untuk overlay atas|bawah; video/GIF dipotong maks 6 detik.',
+    usage: 'Balas media dengan !s, atau !sticker <teks atas> | <teks bawah> untuk stiker berteks.',
+    examples: ['!s', '!sticker halo | dunia'],
+    note: 'Video/GIF di atas 6 detik dipotong dan diberi tahu.',
     type: 'N',
   },
   toimg: {
-    summary: 'Ubah stiker kembali menjadi berkas foto biasa',
-    description: 'Kembalikan stiker WhatsApp menjadi gambar foto biasa agar mudah disimpan ke galeri ponsel.',
-    usage: 'Balas stiker yang ingin diubah dengan mengetik !toimg.',
+    summary: 'Ubah stiker diam kembali menjadi berkas foto biasa',
+    description: 'Kembalikan stiker diam menjadi gambar. Stiker animasi diarahkan ke !togif/!tovideo agar tidak jadi frame pertama saja.',
+    usage: 'Balas stiker diam dengan mengetik !toimg.',
     examples: ['!toimg'],
     type: 'N',
   },
@@ -195,11 +195,18 @@ export const COMMAND_HELP_MAP: Readonly<Record<string, CommandHelpEntry>> = {
     examples: ['!smeme sabar ya | ini ujian hidup', '!smeme ketika VN | jadi stiker bersuara'],
     type: 'C',
   },
+  saudio: {
+    summary: 'Buat stiker bersuara, opsional berteks',
+    description: 'Video langsung jadi stiker bersuara, atau foto/stiker digabung VN/audio. Tambahkan teks overlay atas|bawah.',
+    usage: 'Balas video dengan !saudio <teks atas> | <teks bawah>, atau foto/stiker lalu VN.',
+    examples: ['!saudio halo | dunia'],
+    type: 'C',
+  },
   stickerwm: {
     summary: 'Pasang nama kamu sebagai pembuat pada stiker',
-    description: 'Ubah informasi hak cipta pada paket stiker dengan menyematkan nama diri dan nama koleksimu.',
-    usage: 'Balas stiker dengan mengetik: !swm <nama pembuat> | <nama paket stiker>',
-    examples: ['!swm Cyrus | Koleksi Pribadi'],
+    description: 'Ubah gambar/video/GIF/stiker menjadi stiker dengan nama pack dan author kustom. Alias: !take dan !steal.',
+    usage: 'Balas media dengan: !swm <nama paket> | <nama pembuat>',
+    examples: ['!swm Koleksi Pribadi | Cyrus', '!take Koleksi Pribadi | Cyrus'],
     type: 'C',
   },
   qc: {
@@ -226,9 +233,9 @@ export const COMMAND_HELP_MAP: Readonly<Record<string, CommandHelpEntry>> = {
   bratvid: {
     summary: 'Buat video animasi tulisan bergerak yang menarik',
     description: 'Buat rekaman video singkat dengan animasi penulisan huruf kata demi kata berlatar warna khas.',
-    usage: 'Format: !bratvid <kalimat>',
-    examples: ['!bratvid semangat beraktivitas'],
-    type: 'Q',
+    usage: 'Format: !bratvid <kalimat>, atau balas pesan teks dengan !bratvid',
+    examples: ['!bratvid semangat beraktivitas', '!bratvid (reply teks)'],
+    type: 'R',
   },
 
   // --- ARTIFICIAL INTELLIGENCE ---

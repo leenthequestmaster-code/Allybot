@@ -654,7 +654,7 @@ const CATEGORY_SUB_GROUPS: Record<string, readonly SubCategoryDef[]> = {
     },
     {
       title: 'Media & Sticker',
-      commands: ['sticker', 's', 'stiker', 'toimg', 'togambar', 'togif', 'gif', 'toaudio', 'audio', 'tomp3', 'tovideo', 'tomp4', 'compress', 'kompres', 'kecilkan', 'removebg', 'nobg', 'hd', 'remini', 'upscale', 'stickerwm', 'swm', 'smeme', 'emojimix', 'mixemoji', 'spack', 'stickerpack', 'pack', 'tourl', 'brat', 'brats', 'bratsticker', 'bratvid', 'bvid', 'bratvideo', 'bratanim'],
+      commands: ['sticker', 's', 'stiker', 'toimg', 'togambar', 'togif', 'gif', 'toaudio', 'audio', 'tomp3', 'tovideo', 'tomp4', 'compress', 'kompres', 'kecilkan', 'removebg', 'nobg', 'hd', 'remini', 'upscale', 'stickerwm', 'swm', 'take', 'steal', 'saudio', 'smeme', 'emojimix', 'mixemoji', 'spack', 'stickerpack', 'pack', 'tourl', 'brat', 'brats', 'bratsticker', 'bratvid', 'bvid', 'bratvideo', 'bratanim'],
     },
     {
       title: 'Visual Card & Stalk',

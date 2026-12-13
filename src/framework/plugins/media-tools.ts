@@ -2,6 +2,8 @@ import { isSameJid } from '../../permissions.js'
 import type { CoreMessage, PluginContext, Service, WhatsAppPort } from '../contracts.js'
 import {
   MEDIA_INPUT_MAX_BYTES,
+  MEDIA_VIDEO_INPUT_MAX_BYTES,
+  maxInputBytesFor,
   MEDIA_COMMAND_COOLDOWN_MS,
   MEDIA_DOWNLOAD_TIMEOUT_MS,
   sourceFor,
@@ -95,7 +97,7 @@ export function registerMediaToolCommands(
       context.commands.register({
         name: 'spack',
         aliases: ['stickerpack', 'pack'],
-        description: 'Kumpulkan beberapa gambar menjadi paket stiker (.wastickers)',
+        description: 'Kumpulkan gambar/stiker/video (maks 10 MB) menjadi paket stiker',
         category: 'tools',
         menuOrder: 23,
         cooldownMs: 3_000,
@@ -148,6 +150,9 @@ export function registerMediaToolCommands(
               }
             }
 
+            if (result.warnings.length > 0) {
+              await commandContext.reply(`Catatan pack:\n${result.warnings.map((w) => `• ${w}`).join('\n')}`)
+            }
             if (commandContext.whatsapp.sendMedia) {
               const safeFileName = `${result.packName.replace(/[^a-zA-Z0-9_-]/g, '_')}.wastickers`
               await commandContext.whatsapp.sendMedia(remoteJid, {
@@ -198,7 +203,7 @@ export function registerMediaToolCommands(
             }
             try {
               const downloaded = await commandContext.whatsapp.downloadMedia(commandContext.message, selected.source, {
-                maxBytes: MEDIA_INPUT_MAX_BYTES,
+                maxBytes: maxInputBytesFor(selected.descriptor),
                 timeoutMs: MEDIA_DOWNLOAD_TIMEOUT_MS,
               })
               const addRes = await addImageToSpack(
@@ -264,7 +269,7 @@ export function registerMediaToolCommands(
 
         try {
           const downloaded = await spackWhatsapp.downloadMedia(msg, 'direct', {
-            maxBytes: MEDIA_INPUT_MAX_BYTES,
+            maxBytes: media.kind === 'video' ? MEDIA_VIDEO_INPUT_MAX_BYTES : MEDIA_INPUT_MAX_BYTES,
             timeoutMs: MEDIA_DOWNLOAD_TIMEOUT_MS,
           })
           const addRes = await addImageToSpack(
