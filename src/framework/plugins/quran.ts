@@ -44,8 +44,15 @@ export const quranPlugin: Plugin = {
                           
           await ctx.reply(message)
         } catch (err: any) {
-          // Send specific validation error to user or generic network error
-          await ctx.reply(utilityError(err.message || 'Waduh, servernya lagi penuh nih. Coba tes bentar lagi ya.'))
+          // Detail error hanya ke log; user menerima pesan ramah tetap.
+          ctx.logger.warn({ err }, 'quran lookup failed')
+          const raw = err instanceof Error ? err.message : ''
+          const friendly = /Surah nggak valid/.test(raw)
+            ? 'Surahnya tidak valid. Al-Qur\'an hanya punya 114 surah.'
+            : /Ayat nggak valid/.test(raw)
+              ? 'Ayatnya tidak valid untuk surah itu. Coba periksa nomor ayatnya ya.'
+              : 'Ayatnya belum bisa diambil sekarang. Coba lagi sebentar lagi ya.'
+          await ctx.reply(utilityError(friendly))
         }
       },
     })

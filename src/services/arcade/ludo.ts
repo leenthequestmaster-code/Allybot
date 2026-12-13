@@ -181,15 +181,15 @@ export class LudoEngine implements GameEngine<LudoState, LudoAction> {
     const logs: string[] = [];
     if (prevStep === -1) {
       logs.push(
-        `🚀 *KELUAR BASE!* ${formatPlayerTag(player.jid)} mengeluarkan Pion #${tokenIndex + 1} (${token.color}) ke petak awal!`,
+        `🚀 *KELUAR KANDANG!* ${formatPlayerTag(player.jid)} mengeluarkan Pion #${tokenIndex + 1} (${token.color}) ke petak awal!`,
       );
     } else if (token.step === LUDO_FINISH_STEP) {
       logs.push(
-        `🏁 *MASUK FINISH!* Pion #${tokenIndex + 1} milik ${formatPlayerTag(player.jid)} tiba di garis akhir!`,
+        `🏁 *MASUK GARIS AKHIR!* Pion #${tokenIndex + 1} milik ${formatPlayerTag(player.jid)} tiba di garis akhir!`,
       );
     } else {
       logs.push(
-        `🏃 ${formatPlayerTag(player.jid)} memajukan Pion #${tokenIndex + 1} (${token.color}) sejauh ${dice} langkah (Step ${prevStep} → ${token.step}).`,
+        `🏃 ${formatPlayerTag(player.jid)} memajukan Pion #${tokenIndex + 1} (${token.color}) sejauh ${dice} langkah (langkah ${prevStep} → ${token.step}).`,
       );
     }
 
@@ -206,7 +206,7 @@ export class LudoEngine implements GameEngine<LudoState, LudoAction> {
             oppToken.step = -1; // Sent back to BASE!
             capturedCount += 1;
             logs.push(
-              `⚔️ *MAKAN PION LAWAN!* Pion #${oppToken.tokenIndex + 1} milik ${formatPlayerTag(otherPlayer.jid)} tertangkap di petak #${globalSq} dan dipulangkan ke BASE!`,
+              `⚔️ *MAKAN PION LAWAN!* Pion #${oppToken.tokenIndex + 1} milik ${formatPlayerTag(otherPlayer.jid)} tertangkap di petak #${globalSq} dan dipulangkan ke kandang!`,
             );
           }
         }
@@ -338,7 +338,7 @@ export class LudoEngine implements GameEngine<LudoState, LudoAction> {
       if (next.phase !== 'awaiting_roll') {
         return {
           success: false,
-          error: `Kamu sudah melempar dadu (${next.pendingDice}). Pilih pion untuk digerakkan (MOVE_TOKEN)!`,
+          error: `Kamu sudah melempar dadu (${next.pendingDice}). Sekarang pilih pion yang mau digerakkan ya!`,
           state: next,
         };
       }
@@ -385,7 +385,7 @@ export class LudoEngine implements GameEngine<LudoState, LudoAction> {
       next.phase = 'awaiting_move';
       next.pendingDice = dice;
       const optionsText = movable
-        .map((m) => `Pion #${m.tokenIndex + 1} (${m.step === -1 ? 'Di Base' : `Step ${m.step}`})`)
+        .map((m) => `Pion #${m.tokenIndex + 1} (${m.step === -1 ? 'Di kandang' : `langkah ${m.step}`})`)
         .join(', ');
 
       return {
@@ -400,7 +400,7 @@ export class LudoEngine implements GameEngine<LudoState, LudoAction> {
       if (next.phase !== 'awaiting_move' || next.pendingDice === null) {
         return {
           success: false,
-          error: 'Lempar dadu terlebih dahulu (ROLL) sebelum memilih pion!',
+          error: 'Lempar dadu dulu sebelum memilih pion ya!',
           state: next,
         };
       }
@@ -410,7 +410,7 @@ export class LudoEngine implements GameEngine<LudoState, LudoAction> {
 
     return {
       success: false,
-      error: `Aksi Ludo tidak dikenal: ${String(action.type)}`,
+      error: 'Langkah itu belum bisa dilakukan sekarang.',
       state: next,
     };
   }

@@ -101,9 +101,9 @@ function tierOf(jid: string, cfg: BotConfig): 'owner' | 'premium' | 'free' {
 // Catatan retensi/privasi inbox untuk output member (jujur per provider).
 function inboxRetentionNote(provider: string, email: string): string {
   if (provider === 'mail.tm') {
-    return `Inbox persisten: email disimpan provider maks ${MAILTM_RETENTION_DAYS} hari sejak diterima. Buka lagi kapan pun dalam masa itu: !am inbox ${email}`
+    return `Kotak masuk tersimpan: email disimpan layanan email sementara (mail.tm) maks ${MAILTM_RETENTION_DAYS} hari sejak diterima. Buka lagi kapan pun dalam masa itu: !am inbox ${email}`
   }
-  return 'Provider utama (mail.tm) sedang tidak tersedia, jadi inbox ini sementara dan bisa expire cepat. Segera selesaikan login lalu ganti ke email pribadi.'
+  return 'Layanan email sementara utama (mail.tm) sedang tidak tersedia, jadi kotak masuk ini sementara dan bisa kedaluwarsa cepat. Segera selesaikan login lalu ganti ke email pribadi.'
 }
 
 function emailFromLink(link: string): string | null {
@@ -262,8 +262,8 @@ export function createVerifyPlugin(whatsapp: WhatsAppPort): Plugin {
             const link =
               typeof data?.link === 'string' && data.link.trim() ? data.link.trim() : null
             const reply = link
-              ? `Magic link terkirim. Paste link ini ke chat:\n${link}`
-              : 'Magic link terkirim. Cek inbox / spam, lalu paste link-nya ke sini.'
+              ? `Tautan masuk terkirim. Tempel tautan ini ke chat:\n${link}`
+              : 'Tautan masuk terkirim. Cek kotak masuk / spam, lalu tempel tautannya ke sini.'
             await ctx.reply(frameTools('Alight Motion', reply))
           } else {
             await ctx.reply(result.message)
@@ -271,10 +271,10 @@ export function createVerifyPlugin(whatsapp: WhatsAppPort): Plugin {
         } catch (err: unknown) {
           const code = (err as { code?: string }).code
           if (code === 'TIMEOUT') {
-            await ctx.reply('Service tidak merespon, coba lagi.')
+            await ctx.reply('Layanan tidak merespons, coba lagi ya.')
           } else {
             logger.error({ err }, 'amprem sendLink error')
-            await ctx.reply('Service sedang down, coba lagi nanti.')
+            await ctx.reply('Layanan tidak merespons, coba lagi nanti ya.')
           }
         }
       }
@@ -317,7 +317,7 @@ export function createVerifyPlugin(whatsapp: WhatsAppPort): Plugin {
           try {
             inbox = await createTempInbox(cfg.tempmail_providers)
           } catch {
-            await ctx.reply('Semua penyedia email sementara sedang tidak tersedia. Pakai !am <email> manual.')
+            await ctx.reply('Semua layanan email sementara sedang tidak tersedia. Pakai !am <email> manual.')
             return
           }
           const box = inbox
@@ -332,7 +332,7 @@ export function createVerifyPlugin(whatsapp: WhatsAppPort): Plugin {
           })
 
           await ctx.reply(
-            `${box.email}\n${inboxRetentionNote(box.provider, box.email)}\nMengirim ke service...`,
+            `${box.email}\n${inboxRetentionNote(box.provider, box.email)}\nMengirim ke layanan...`,
           )
 
           const sent = await sendLink(box.email)
@@ -367,7 +367,7 @@ export function createVerifyPlugin(whatsapp: WhatsAppPort): Plugin {
             timedOut = true
             await ctx.reply(
               box.provider === 'mail.tm'
-                ? `Email verifikasi belum masuk dalam 60 detik. Inbox TIDAK dihapus — cek lagi nanti dengan !am inbox ${box.email} atau !am last (email disimpan provider maks ${MAILTM_RETENTION_DAYS} hari).`
+                ? `Email verifikasi belum masuk dalam 60 detik. Kotak masuk TIDAK dihapus — cek lagi nanti dengan !am inbox ${box.email} atau !am last (email disimpan layanan email sementara maks ${MAILTM_RETENTION_DAYS} hari).`
                 : 'Email verifikasi tidak masuk dalam 60 detik. Coba !am last untuk ambil manual, atau pakai mode manual.',
             )
             return
@@ -395,10 +395,10 @@ Setelah login, segera ganti email akun ke email pribadimu (Settings -> Account -
         } catch (err: unknown) {
           const code = (err as { code?: string }).code
           if (code === 'TIMEOUT') {
-            await ctx.reply('Service tidak merespon, coba lagi.')
+            await ctx.reply('Layanan tidak merespons, coba lagi ya.')
           } else {
             logger.error({ err }, 'amprem auto error')
-            await ctx.reply('Service sedang down, coba lagi nanti.')
+            await ctx.reply('Layanan tidak merespons, coba lagi nanti ya.')
           }
         } finally {
           autoRunning.delete(senderJid)
@@ -424,11 +424,11 @@ Setelah login, segera ganti email akun ke email pribadimu (Settings -> Account -
 
         const sess = getAutoSession(senderJid)
         if (!sess) {
-          await ctx.reply('Inbox terakhir sudah expire atau kosong. Jalankan !am auto lagi.')
+          await ctx.reply('Kotak masuk terakhir sudah kedaluwarsa atau kosong. Jalankan !am auto lagi.')
           return
         }
 
-        await ctx.reply(`Cek inbox ${sess.email}...`)
+        await ctx.reply(`Mengecek kotak masuk ${sess.email}...`)
 
         const inbox: TempInbox = {
           email: sess.email,
@@ -442,7 +442,7 @@ Setelah login, segera ganti email akun ke email pribadimu (Settings -> Account -
 
         const res = await readLastLink(inbox)
         if (!res || !res.messages.length) {
-          await ctx.reply('Inbox terakhir sudah expire atau kosong. Jalankan !am auto lagi.')
+          await ctx.reply('Kotak masuk terakhir sudah kedaluwarsa atau kosong. Jalankan !am auto lagi.')
           return
         }
 
@@ -460,10 +460,10 @@ Setelah login, segera ganti email akun ke email pribadimu (Settings -> Account -
           } catch (err: unknown) {
             const code = (err as { code?: string }).code
             if (code === 'TIMEOUT') {
-              await ctx.reply('Service tidak merespon, coba lagi.')
+              await ctx.reply('Layanan tidak merespons, coba lagi ya.')
             } else {
               logger.error({ err }, 'amprem last verify error')
-              await ctx.reply('Service sedang down, coba lagi nanti.')
+              await ctx.reply('Layanan tidak merespons, coba lagi nanti ya.')
             }
           }
           return
@@ -472,7 +472,7 @@ Setelah login, segera ganti email akun ke email pribadimu (Settings -> Account -
         // Ada pesan tapi matcher gagal — kirim mentah biar user bisa lihat manual.
         const m = res.messages[res.messages.length - 1]
         if (!m) {
-          await ctx.reply('Inbox terakhir sudah expire atau kosong. Jalankan !am auto lagi.')
+          await ctx.reply('Kotak masuk terakhir sudah kedaluwarsa atau kosong. Jalankan !am auto lagi.')
           return
         }
         const raw = `Dari: ${m.from}\nSubjek: ${m.subject}\n\n${(m.body || m.html).slice(0, 500)}`
@@ -517,11 +517,11 @@ Setelah login, segera ganti email akun ke email pribadimu (Settings -> Account -
 
         const res = await readInboxWithRetry(inbox)
         if (!res) {
-          await ctx.reply('Service sedang down, coba lagi nanti.')
+          await ctx.reply('Layanan tidak merespons, coba lagi nanti ya.')
           return true
         }
         if (res.expired) {
-          await ctx.reply('Inbox sudah tidak tersedia. Jalankan !am auto untuk akun baru.')
+          await ctx.reply('Kotak masuk sudah tidak tersedia. Jalankan !am auto untuk akun baru.')
           return true
         }
 
@@ -549,7 +549,7 @@ Setelah login, segera ganti email akun ke email pribadimu (Settings -> Account -
 
         if (!unsent.length) {
           await ctx.reply(
-            `Link login terakhir untuk ${email} sudah dikirim di atas. Kalau expired, buka app AM lagi untuk trigger email baru.`,
+            `Tautan masuk terakhir untuk ${email} sudah dikirim di atas. Kalau kedaluwarsa, buka aplikasi AM lagi untuk meminta email baru.`,
           )
           return true
         }
@@ -573,7 +573,7 @@ Setelah login, segera ganti email akun ke email pribadimu (Settings -> Account -
 
         if (!markLoginSent(senderJid, email, usedId || 'unknown')) {
           await ctx.reply(
-            `Link login terakhir untuk ${email} sudah dikirim di atas. Kalau expired, buka app AM lagi untuk trigger email baru.`,
+            `Tautan masuk terakhir untuk ${email} sudah dikirim di atas. Kalau kedaluwarsa, buka aplikasi AM lagi untuk meminta email baru.`,
           )
           return true
         }
@@ -651,11 +651,11 @@ Setelah login, segera ganti email akun ke email pribadimu (Settings -> Account -
 
         const res = await readInboxWithRetry(inbox)
         if (!res) {
-          await ctx.reply('Service sedang down, coba lagi nanti.')
+          await ctx.reply('Layanan tidak merespons, coba lagi nanti ya.')
           return true
         }
         if (res.expired) {
-          await ctx.reply('Inbox sudah tidak tersedia. Jalankan !am auto untuk akun baru.')
+          await ctx.reply('Kotak masuk sudah tidak tersedia. Jalankan !am auto untuk akun baru.')
           return true
         }
 
@@ -670,7 +670,7 @@ Setelah login, segera ganti email akun ke email pribadimu (Settings -> Account -
         })
         if (!unsent.length) {
           await ctx.reply(
-            `Link login terakhir untuk ${email} sudah dikirim di atas. Kalau expired, buka app AM lagi untuk trigger email baru.`,
+            `Tautan masuk terakhir untuk ${email} sudah dikirim di atas. Kalau kedaluwarsa, buka aplikasi AM lagi untuk meminta email baru.`,
           )
           return true
         }
@@ -726,7 +726,7 @@ Setelah login, segera ganti email akun ke email pribadimu (Settings -> Account -
 
         const res = await readInboxWithRetry(inbox)
         if (!res) {
-          await ctx.reply('Service sedang down, coba lagi nanti.')
+          await ctx.reply('Layanan tidak merespons, coba lagi nanti ya.')
           return
         }
         if (res.expired) {
@@ -742,9 +742,9 @@ Setelah login, segera ganti email akun ke email pribadimu (Settings -> Account -
         })
         const lines = [
           `Status akun: ${acc.email}`,
-          `Provider: ${acc.provider}`,
+          `Layanan: ${acc.provider}`,
           `Dibuat: ${madeAt}`,
-          `Inbox: ${res.expired ? 'mati (inbox tidak tersedia di provider)' : 'aktif'}`,
+          `Kotak masuk: ${res.expired ? 'kedaluwarsa (tidak tersedia di layanan email sementara)' : 'aktif'}`,
         ]
         if (res.expired) {
           lines.push('', 'Akun ini tidak bisa login lagi. Jalankan !am auto untuk akun baru.')
@@ -770,7 +770,7 @@ Setelah login, segera ganti email akun ke email pribadimu (Settings -> Account -
             `  Status: ${isSent ? 'SUDAH DIKIRIM' : 'BELUM DIKIRIM'}`,
           )
         }
-        lines.push('', 'Aksi: jalankan !am login <email> untuk extract')
+        lines.push('', 'Langkah berikutnya: jalankan !am login <email> untuk mengambil tautan masuk')
         await ctx.reply(lines.join('\n'))
       }
 
@@ -811,23 +811,23 @@ Setelah login, segera ganti email akun ke email pribadimu (Settings -> Account -
 
         const res = await readInboxWithRetry(inbox)
         if (!res) {
-          await ctx.reply('Service sedang down, coba lagi nanti.')
+          await ctx.reply('Layanan tidak merespons, coba lagi nanti ya.')
           return
         }
         if (res.expired) {
-          await ctx.reply('Inbox sudah tidak tersedia di provider. Akun ini tidak bisa login lagi.')
+          await ctx.reply('Kotak masuk sudah tidak tersedia di layanan email sementara. Akun ini tidak bisa masuk lagi.')
           return
         }
         if (!res.messages.length) {
           await ctx.reply(
-            `Belum ada email di inbox ${acc.email}.\n${inboxRetentionNote(acc.provider, acc.email)}`,
+            `Belum ada email di kotak masuk ${acc.email}.\n${inboxRetentionNote(acc.provider, acc.email)}`,
           )
           return
         }
 
         const latest = [...res.messages].sort((a, b) => b.ts - a.ts).slice(0, 5)
         const lines = [
-          `Inbox: ${acc.email}`,
+          `Kotak masuk: ${acc.email}`,
           inboxRetentionNote(acc.provider, acc.email),
           '',
         ]
@@ -845,12 +845,12 @@ Setelah login, segera ganti email akun ke email pribadimu (Settings -> Account -
           const links = extractAllLinks(m.subject, m.body, m.html)
           lines.push(
             `[${i + 1}] ${when}`,
-            `From: ${m.from}`,
-            `Subject: ${m.subject}`,
+            `Dari: ${m.from}`,
+            `Judul: ${m.subject}`,
           )
           if (code) lines.push(`Kode: ${code}`)
-          if (links.length) lines.push(`Link: ${links[0]}`)
-          lines.push(`Body: ${(m.body || '(kosong)').slice(0, 500)}`, '')
+          if (links.length) lines.push(`Tautan: ${links[0]}`)
+          lines.push(`Isi: ${(m.body || '(kosong)').slice(0, 500)}`, '')
         })
         await ctx.reply(lines.join('\n').slice(0, 3000))
       }
@@ -866,11 +866,11 @@ Setelah login, segera ganti email akun ke email pribadimu (Settings -> Account -
         const lines = ['Daftar akun kamu:', '']
         accs.forEach((a, i) => {
           const status = a.dead
-            ? 'mati (inbox tidak tersedia)'
+            ? 'kedaluwarsa (kotak masuk tidak tersedia)'
             : a.active
               ? 'aktif'
               : 'sementara'
-          lines.push(`${i + 1}. ${a.email} (${a.provider})`)
+          lines.push(`${i + 1}. ${a.email} (Layanan: ${a.provider})`)
           lines.push(`   Status: ${status}`)
           if (a.provider === 'mail.tm') {
             const until = new Date(
@@ -879,7 +879,7 @@ Setelah login, segera ganti email akun ke email pribadimu (Settings -> Account -
               timeZone: 'Asia/Jakarta',
               day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit',
             })
-            lines.push(`   Mail awal tersimpan maks s.d. ${until} WIB — !am inbox ${a.email}`)
+            lines.push(`   Email awal tersimpan maks s.d. ${until} WIB — !am inbox ${a.email}`)
           }
         })
         await ctx.reply(lines.join('\n'))
@@ -911,7 +911,7 @@ Setelah login, segera ganti email akun ke email pribadimu (Settings -> Account -
             password: sess.password,
           })
         }
-        await ctx.reply(`Session ${email} dihapus dan inbox ditutup di provider.`)
+        await ctx.reply(`Sesi ${email} dihapus dan kotak masuk ditutup di layanan email sementara.`)
       }
 
       // ── !am raw <email> — body mentah, tanpa parse ──────────────────────────
@@ -940,17 +940,17 @@ Setelah login, segera ganti email akun ke email pribadimu (Settings -> Account -
 
         const res = await readInboxWithRetry(inbox)
         if (!res) {
-          await ctx.reply('Service sedang down, coba lagi nanti.')
+          await ctx.reply('Layanan tidak merespons, coba lagi nanti ya.')
           return
         }
         if (res.expired || !res.messages.length) {
-          await ctx.reply('Inbox terakhir sudah expire atau kosong. Jalankan !am auto lagi.')
+          await ctx.reply('Kotak masuk terakhir sudah kedaluwarsa atau kosong. Jalankan !am auto lagi.')
           return
         }
 
         const m = res.messages[res.messages.length - 1]
         if (!m) {
-          await ctx.reply('Inbox terakhir sudah expire atau kosong. Jalankan !am auto lagi.')
+          await ctx.reply('Kotak masuk terakhir sudah kedaluwarsa atau kosong. Jalankan !am auto lagi.')
           return
         }
         // Mentah apa adanya — tidak di-parse, tidak di-decode.
@@ -1046,7 +1046,7 @@ Setelah login, segera ganti email akun ke email pribadimu (Settings -> Account -
           const pathMod = await import('path')
           const filePath = pathMod.resolve(process.cwd(), 'data/amprem_sessions.json')
           if (!fsMod.existsSync(filePath)) {
-            await ctx.reply('Session file belum ada.')
+            await ctx.reply('Berkas sesi belum ada.')
             return
           }
           const buf = fsMod.readFileSync(filePath)
@@ -1128,10 +1128,10 @@ Setelah login, segera ganti email akun ke email pribadimu (Settings -> Account -
           const code = (err as { code?: string }).code
           clearSession(senderJid)
           if (code === 'TIMEOUT') {
-            await whatsapp.sendText(message.remoteJid, 'Service tidak merespon, coba lagi.')
+            await whatsapp.sendText(message.remoteJid, 'Layanan tidak merespons, coba lagi ya.')
           } else {
             logger.error({ err }, 'amprem verifyLink error')
-            await whatsapp.sendText(message.remoteJid, 'Service sedang down, coba lagi nanti.')
+            await whatsapp.sendText(message.remoteJid, 'Layanan tidak merespons, coba lagi nanti ya.')
           }
         }
       })

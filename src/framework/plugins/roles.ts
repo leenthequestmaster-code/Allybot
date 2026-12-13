@@ -687,6 +687,41 @@ async function fetchGroupKindSafe(
   return undefined;
 }
 
+const CORE_ROLE_LABELS: Readonly<Record<string, string>> = {
+  owner: 'Owner',
+  moderator: 'Moderator',
+  administrator: 'Administrator',
+  allystarian: 'Allystarian',
+  citizens: 'Citizens',
+  donatur: 'Donatur',
+};
+
+function roleLabel(key: string, displayName?: string): string {
+  return displayName?.trim() || CORE_ROLE_LABELS[key] || key;
+}
+
+function roleSourceLabel(source?: string | null): string | undefined {
+  if (!source) return undefined;
+  if (source === 'grant') return 'pemberian peran';
+  if (source === 'wa_admin') return 'admin WhatsApp';
+  if (source === 'implicit') return 'otomatis';
+  if (source === 'config') return 'pengaturan bot';
+  return undefined;
+}
+
+function roleActionLabel(action: string): string {
+  const labels: Readonly<Record<string, string>> = {
+    grant: 'Pemberian peran',
+    revoke: 'Pencabutan peran',
+    expire_cleanup: 'Pembersihan kedaluwarsa',
+    denied: 'Ditolak',
+    create: 'Pembuatan peran',
+    delete: 'Penghapusan peran',
+    tag: 'Tag peran',
+  };
+  return labels[action] ?? 'Perubahan peran';
+}
+
 function buildHelpText(prefix: string): string {
   const cmd = `${prefix}role`;
   return formatFooterMessage('Bantuan Manajemen Peran', [
@@ -854,8 +889,9 @@ async function handleInfoCommand(
     lines.push('• Belum memiliki peran OOC');
   } else {
     for (const role of targetSubject.oocRoles) {
-      const sourceText = role.source ? ` (sumber: ${role.source})` : '';
-      lines.push(`• ${role.key}${sourceText}`);
+      const sourceLabel = roleSourceLabel(role.source);
+      const sourceText = sourceLabel ? ` (sumber: ${sourceLabel})` : '';
+      lines.push(`• ${roleLabel(role.key)}${sourceText}`);
     }
   }
 
@@ -865,12 +901,9 @@ async function handleInfoCommand(
   } else {
     for (const role of targetSubject.icRoles) {
       const details: string[] = [];
-      if (role.characterId !== undefined && role.characterId !== null && role.characterId !== '') {
-        details.push(`karakter: ${role.characterId}`);
-      }
       const exp = formatDateId(role.expiresAt);
       details.push(exp ? `berlaku s.d. ${exp}` : 'permanen');
-      lines.push(`• ${role.key} (${details.join(', ')})`);
+      lines.push(`• ${roleLabel(role.key)} (${details.join(', ')})`);
     }
   }
 
@@ -880,7 +913,7 @@ async function handleInfoCommand(
     lines.push('• Belum memiliki peran kustom');
   } else {
     for (const role of customRoles) {
-      lines.push(`• ${role.emoji ? `${role.emoji} ` : ''}${role.displayName ?? role.key} (${role.key}, ${role.realm ?? 'ooc'})`);
+      lines.push(`• ${role.emoji ? `${role.emoji} ` : ''}${roleLabel(role.key, role.displayName)}`);
     }
   }
 
@@ -916,7 +949,7 @@ async function handleListCommand(
       const kind = def.isCustom ? 'kustom' : 'bawaan';
       const rank = def.oocRank === null || def.oocRank === undefined ? '-' : String(def.oocRank);
       lines.push(
-        `• ${def.emoji ? `${def.emoji} ` : ''}*${label}* (${def.roleKey}) — ${kind}, realm ${def.realm}, rank ${rank}, mentionable ${def.isMentionable ? 'ya' : 'tidak'}`,
+        `• ${def.emoji ? `${def.emoji} ` : ''}*${roleLabel(def.roleKey, label)}* — ${kind}, wilayah ${def.realm === 'ic' ? 'IC' : 'OOC'}, tingkat ${rank}, bisa di-tag ${def.isMentionable ? 'ya' : 'tidak'}`,
       );
     }
     lines.push('', `• Lihat anggota: ${ctx.prefix}role list <peran>`);
@@ -949,7 +982,7 @@ async function handleListCommand(
     if (!isGroup) {
       await ctx.reply(
         formatFooterMessage('Konteks Tidak Sesuai', [
-          '• Peran : administrator',
+          '• Peran : Administrator',
           '• Keterangan : Daftar admin WA hanya dapat dilihat di dalam grup WhatsApp.',
         ]),
         { mentions: [] },
@@ -989,7 +1022,7 @@ async function handleListCommand(
     }
 
     const lines: string[] = [
-      '• Peran : administrator (Admin WA Grup)',
+      '• Peran : Administrator (Admin WhatsApp Grup)',
       `• Total : ${adminJids.length} pengguna`,
       '',
       '*Daftar Anggota*',
@@ -1019,7 +1052,7 @@ async function handleListCommand(
   if (!actorSubject.isOwner && actorSubject.oocRank < minRank) {
     await ctx.reply(
       formatFooterMessage('Akses Ditolak', [
-        `• Alasan : Melihat daftar anggota peran ${resolvedKey} membutuhkan rank OOC minimal ${minRank}.`,
+        `• Alasan : Melihat daftar anggota peran ${roleLabel(resolvedKey, definition?.displayName)} membutuhkan tingkat OOC minimal ${minRank}.`,
         `• Rank Anda : ${actorSubject.oocRank}`,
       ]),
       { mentions: [] },
@@ -1040,7 +1073,7 @@ async function handleListCommand(
 
   const members = await roleService.listRoleMembers(resolvedKey);
   const lines: string[] = [
-    `• Peran : ${definition?.displayName ?? resolvedKey} (${resolvedKey})`,
+    `• Peran : ${roleLabel(resolvedKey, definition?.displayName)}`,
     `• Total : ${members.length} pengguna`,
     '',
     '*Daftar Anggota*',
@@ -1055,7 +1088,7 @@ async function handleListCommand(
     }
   }
 
-  await ctx.reply(formatFooterMessage(`Daftar Anggota Peran: ${resolvedKey}`, lines), {
+  await ctx.reply(formatFooterMessage(`Daftar Anggota Peran: ${roleLabel(resolvedKey, definition?.displayName)}`, lines), {
     mentions: collector.mentions,
   });
 }
@@ -1108,10 +1141,13 @@ async function handleMutationCommand(
         ? 'Pencabutan Peran Berhasil'
         : 'Pencabutan Peran Gagal';
 
+  const definition = roleService.findRoleByNameOrSlug
+    ? await Promise.resolve(roleService.findRoleByNameOrSlug(parsed.roleKey)).catch(() => undefined)
+    : undefined;
   const lines: string[] = [
-    `• Target : ${targetMention}`,
-    `• Peran : ${parsed.roleKey}`,
-    `• Status : ${result.ok ? 'Berhasil' : 'Gagal'} (${result.code})`,
+    `• Pengguna : ${targetMention}`,
+    `• Peran : ${roleLabel(parsed.roleKey, definition?.displayName)}`,
+    `• Status : ${result.ok ? 'Berhasil' : 'Gagal'}`,
     `• Pesan : ${cleanMessage}`,
   ];
   if (parsed.reason) {
@@ -1141,7 +1177,7 @@ async function handleAuditCommand(
   if (!actorSubject.isOwner && actorSubject.oocRank < AUDIT_MIN_RANK) {
     await ctx.reply(
       formatFooterMessage('Akses Ditolak', [
-        `• Alasan : Melihat log audit peran membutuhkan rank OOC minimal ${AUDIT_MIN_RANK}.`,
+        `• Alasan : Melihat riwayat perubahan peran membutuhkan tingkat OOC minimal ${AUDIT_MIN_RANK}.`,
         `• Rank Anda : ${actorSubject.oocRank}`,
       ]),
       { mentions: [] },
@@ -1191,12 +1227,12 @@ async function handleAuditCommand(
         ? ` | Alasan: ${collector.sanitizeText(row.reason)}`
         : '';
       lines.push(
-        `• [${timeLabel}] ${row.action.toUpperCase()} ${row.roleKey} | Aktor: ${actorMention} -> Target: ${targetMention}${reasonSuffix}`,
+        `• [${timeLabel}] ${roleActionLabel(row.action)} ${roleLabel(row.roleKey)} | Oleh: ${actorMention} -> Pengguna: ${targetMention}${reasonSuffix}`,
       );
     }
   }
 
-  await ctx.reply(formatFooterMessage('Log Audit Peran', lines), {
+  await ctx.reply(formatFooterMessage('Riwayat Perubahan Peran', lines), {
     mentions: collector.mentions,
   });
 }
@@ -1289,11 +1325,10 @@ async function handleCreateRoleCommand(
   void fallbackServices;
   await ctx.reply(
     formatFooterMessage(result.ok ? 'Peran Kustom Dibuat' : 'Gagal Membuat Peran', [
-      `• Nama : ${name}`,
-      ...(result.roleKey ? [`• Slug : ${result.roleKey}`] : []),
-      `• Status : ${result.ok ? 'Berhasil' : 'Gagal'} (${result.code})`,
+      `• Nama peran : ${name}`,
+      `• Status : ${result.ok ? 'Berhasil' : 'Gagal'}`,
       `• Pesan : ${result.message}`,
-      ...(result.ok ? [`• Beri ke member: ${ctx.prefix}role grant @target ${result.roleKey}`, `• Tag: ${ctx.prefix}tag ${result.roleKey} [pesan]`] : []),
+      ...(result.ok ? [`• Pemberian peran ke member: ${ctx.prefix}role grant @target ${name}`, `• Tag: ${ctx.prefix}tag ${name} [pesan]`] : []),
     ]),
     { mentions: [] },
   );
@@ -1307,7 +1342,7 @@ async function handleDeleteRoleCommand(
   if (!name) {
     await ctx.reply(
       formatFooterMessage('Format Hapus Peran', [
-        `• Penggunaan : ${ctx.prefix}deleterole <nama|slug>`,
+        `• Penggunaan : ${ctx.prefix}deleterole <nama peran>`,
         '• Hanya Moderator atau Owner; peran bawaan tidak dapat dihapus.',
       ]),
       { mentions: [] },
@@ -1327,7 +1362,7 @@ async function handleDeleteRoleCommand(
   await ctx.reply(
     formatFooterMessage(result.ok ? 'Peran Kustom Dihapus' : 'Gagal Menghapus Peran', [
       `• Peran : ${name}`,
-      `• Status : ${result.ok ? 'Berhasil' : 'Gagal'} (${result.code})`,
+      `• Status : ${result.ok ? 'Berhasil' : 'Gagal'}`,
       `• Pesan : ${result.message}`,
     ]),
     { mentions: [] },
@@ -1425,11 +1460,11 @@ async function handleTagCommand(
   // jenis grup diketahui. Grup tak terdaftar: OOC boleh, IC ditolak.
   const kind = (groupKind ?? '').toLowerCase();
   if (definition.realm === 'ic' && kind !== 'rp') {
-    await ctx.reply(formatFooterMessage('Realm Tidak Sesuai', [`• Peran ${roleKey} adalah peran IC, hanya dapat di-tag di grup RP.`]), { mentions: [] });
+    await ctx.reply(formatFooterMessage('Realm Tidak Sesuai', [`• Peran ${roleLabel(roleKey, definition.displayName)} adalah peran IC, hanya dapat di-tag di grup RP.`]), { mentions: [] });
     return;
   }
   if (definition.realm === 'ooc' && kind === 'rp' && definition.isCustom) {
-    await ctx.reply(formatFooterMessage('Realm Tidak Sesuai', [`• Peran ${roleKey} adalah peran OOC, tidak dapat di-tag di grup RP.`]), { mentions: [] });
+    await ctx.reply(formatFooterMessage('Realm Tidak Sesuai', [`• Peran ${roleLabel(roleKey, definition.displayName)} adalah peran OOC, tidak dapat di-tag di grup RP.`]), { mentions: [] });
     return;
   }
 
@@ -1496,7 +1531,7 @@ async function handleTagCommand(
       formatFooterMessage('Akses Ditolak', [
         largeRole
           ? `• Peran ${roleKey} besar (${memberJids.length} anggota di grup ini); hanya staff yang dapat men-tag.`
-          : `• Peran ${roleKey} tidak mentionable; hanya staff yang dapat men-tag.`,
+          : `• Peran ${roleLabel(roleKey, definition.displayName)} tidak bisa di-tag member; hanya pengurus yang dapat men-tag.`,
       ]),
       { mentions: [] },
     );

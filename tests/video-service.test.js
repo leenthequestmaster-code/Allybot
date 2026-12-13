@@ -90,7 +90,7 @@ test('2. VideoService enforces FIFO queueing and commits usage with concise stat
 
   const quota = service.checkQuota('user1@s.whatsapp.net')
   assert.equal(quota.allowed, false)
-  assert.match(quota.reason ?? '', /Status: Diproses/i)
+  assert.match(quota.reason ?? '', /⏳ Sedang diproses/)
   assert.match(quota.reason ?? '', /Tunggu \d+ detik/i)
 })
 
@@ -110,8 +110,8 @@ test('3. VideoService daily quota decrement and exhaustion rejection', async () 
   const q2 = service.checkQuota('userA@s.whatsapp.net')
   assert.equal(q2.allowed, false)
   assert.equal(q2.remaining, 0)
-  assert.match(q2.reason ?? '', /Status: Gagal/i)
-  assert.match(q2.reason ?? '', /Batas harian 2 video telah tercapai/i)
+  assert.match(q2.reason ?? '', /❌ Belum berhasil/)
+  assert.match(q2.reason ?? '', /Jatah harian 2 video telah tercapai/i)
 })
 
 test('4. VideoPlugin registers unified !vid (with !omnivid alias) and editing commands without model names', async () => {
@@ -155,7 +155,7 @@ test('5. !vid rejects empty or too short prompt with standardized format', async
 
   await registry.dispatch(message('m-1', 'user@s.whatsapp.net', '!vid'))
   assert.equal(whatsapp.sent.length, 1)
-  assert.match(whatsapp.sent[0].text, /Status: Gagal/i)
+  assert.match(whatsapp.sent[0].text, /❌ Belum berhasil/)
   assert.match(whatsapp.sent[0].text, /Format perintah:\n!vid <deskripsi>/i)
   assert.doesNotMatch(whatsapp.sent[0].text, /veo|gemini|omni|google/i)
 })
@@ -173,13 +173,13 @@ test('6. !vidstatus and !vidmodels deliver concise standardized status', async (
 
   await registry.dispatch(message('m-2', 'user@s.whatsapp.net', '!vidstatus'))
   assert.equal(whatsapp.sent.length, 1)
-  assert.match(whatsapp.sent[0].text, /Status: Berhasil/i)
-  assert.match(whatsapp.sent[0].text, /Sisa kuota harian: 8 video/i)
+  assert.match(whatsapp.sent[0].text, /✅ Berhasil/)
+  assert.match(whatsapp.sent[0].text, /Sisa jatah harian: 8 video/i)
   assert.doesNotMatch(whatsapp.sent[0].text, /veo|gemini|omni|google/i)
 
   await registry.dispatch(message('m-3', 'user@s.whatsapp.net', '!vidmodels'))
   assert.equal(whatsapp.sent.length, 2)
-  assert.match(whatsapp.sent[1].text, /Status: Berhasil/i)
+  assert.match(whatsapp.sent[1].text, /✅ Berhasil/)
   assert.match(whatsapp.sent[1].text, /Daftar perintah video:/i)
   assert.doesNotMatch(whatsapp.sent[1].text, /\b(veo|gemini|google|flow)\b/i)
 })
@@ -208,13 +208,13 @@ test('7. End-to-end !vid dispatch renders and delivers concise video caption', a
   )
 
   assert.equal(whatsapp.sent.length, 1)
-  assert.match(whatsapp.sent[0].text, /Status: Diproses/i)
+  assert.match(whatsapp.sent[0].text, /⏳ Sedang diproses/)
   assert.match(whatsapp.sent[0].text, /Video sedang dibuat/i)
 
   assert.equal(whatsapp.media.length, 1)
   assert.equal(whatsapp.media[0].payload.kind, 'video')
   assert.equal(whatsapp.media[0].payload.mimeType, 'video/mp4')
-  assert.match(whatsapp.media[0].payload.caption, /Status: Berhasil/i)
+  assert.match(whatsapp.media[0].payload.caption, /✅ Berhasil/)
   assert.match(whatsapp.media[0].payload.caption, /Video selesai dibuat/i)
   assert.doesNotMatch(whatsapp.media[0].payload.caption, /veo|gemini|omni|google/i)
 })
@@ -231,23 +231,23 @@ test('8. Native editing commands reject safely with standardized error format', 
   plugin.load?.({ logger, config, events, commands: registry, services })
 
   await registry.dispatch(message('m-5', 'user@s.whatsapp.net', '!vcompress'))
-  assert.match(whatsapp.sent[0].text, /Status: Gagal/i)
+  assert.match(whatsapp.sent[0].text, /❌ Belum berhasil/)
   assert.match(whatsapp.sent[0].text, /Balas video dengan !vcompress/i)
 
   await registry.dispatch(message('m-6', 'user@s.whatsapp.net', '!vtrim'))
-  assert.match(whatsapp.sent[1].text, /Status: Gagal/i)
+  assert.match(whatsapp.sent[1].text, /❌ Belum berhasil/)
   assert.match(whatsapp.sent[1].text, /Format perintah: !vtrim/i)
 
   await registry.dispatch(message('m-7', 'user@s.whatsapp.net', '!vspeed'))
-  assert.match(whatsapp.sent[2].text, /Status: Gagal/i)
+  assert.match(whatsapp.sent[2].text, /❌ Belum berhasil/)
   assert.match(whatsapp.sent[2].text, /Format perintah: !vspeed/i)
 
   await registry.dispatch(message('m-8', 'user@s.whatsapp.net', '!vmute'))
-  assert.match(whatsapp.sent[3].text, /Status: Gagal/i)
+  assert.match(whatsapp.sent[3].text, /❌ Belum berhasil/)
   assert.match(whatsapp.sent[3].text, /Balas video dengan !vmute/i)
 
   await registry.dispatch(message('m-9', 'user@s.whatsapp.net', '!vvn'))
-  assert.match(whatsapp.sent[4].text, /Status: Gagal/i)
+  assert.match(whatsapp.sent[4].text, /❌ Belum berhasil/)
   assert.match(whatsapp.sent[4].text, /Balas video dengan !vvn/i)
 })
 
@@ -293,7 +293,7 @@ test('10. !vid and !omnivid alias handle Image-to-Video animation from image med
 
   // 1. Rejects if no image is present
   await registry.dispatch(message('m-10', 'user-no-img@s.whatsapp.net', '!vid'))
-  assert.match(whatsapp.sent[0].text, /Status: Gagal/i)
+  assert.match(whatsapp.sent[0].text, /❌ Belum berhasil/)
   assert.match(whatsapp.sent[0].text, /gambar ke video/i)
   assert.doesNotMatch(whatsapp.sent[0].text, /\b(veo|gemini|google|flow)\b/i)
 
@@ -303,11 +303,11 @@ test('10. !vid and !omnivid alias handle Image-to-Video animation from image med
   })
   await registry.dispatch(msgWithImage)
 
-  assert.match(whatsapp.sent[1].text, /Status: Diproses/i)
+  assert.match(whatsapp.sent[1].text, /⏳ Sedang diproses/)
   assert.match(whatsapp.sent[1].text, /Gambar sedang diunggah dan diproses/i)
   assert.equal(whatsapp.media.length, 1)
   assert.equal(whatsapp.media[0].payload.kind, 'video')
-  assert.match(whatsapp.media[0].payload.caption, /Status: Berhasil/i)
+  assert.match(whatsapp.media[0].payload.caption, /✅ Berhasil/)
   assert.match(whatsapp.media[0].payload.caption, /Video dari gambar berhasil dibuat/i)
   assert.doesNotMatch(whatsapp.media[0].payload.caption, /\b(veo|gemini|google|flow)\b/i)
 })
@@ -404,7 +404,7 @@ test('12. T4-02: burst enqueue paralel tidak melampaui sisa kuota (reserve saat 
   assert.equal(fulfilled.length, 1)
   assert.equal(rejected.length, 14)
   for (const r of rejected) {
-    assert.match(r.reason.message, /Batas harian 1 video telah tercapai/)
+    assert.match(r.reason.message, /Jatah harian 1 video telah tercapai/)
   }
 
   const quota = service.checkQuota(user)

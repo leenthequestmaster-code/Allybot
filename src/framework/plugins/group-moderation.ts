@@ -68,6 +68,12 @@ function help(prefix: string): string {
   ].join('\n')
 }
 
+function modModeLabel(mode: string): string {
+  if (mode === 'dry-run') return 'mode uji tanpa tindakan'
+  if (mode === 'live') return 'aktif'
+  return 'mati'
+}
+
 export function createGroupModerationPlugin(_whatsapp: WhatsAppPort): Plugin {
   return {
     name: 'group-moderation',
@@ -187,7 +193,7 @@ export function createGroupModerationPlugin(_whatsapp: WhatsAppPort): Plugin {
       // guarded R2 actions can actually be enabled per group.
       context.commands.register({
         name: 'setmodmode',
-        description: 'Set guarded moderation mode for this group (off, dry-run, live)',
+        description: 'Atur mode moderasi grup (off, dry-run, live)',
         category: 'moderation',
         hidden: true,
         menuOrder: 23,
@@ -199,7 +205,7 @@ export function createGroupModerationPlugin(_whatsapp: WhatsAppPort): Plugin {
           const actor = actorJid(commandContext.message, commandContext.whatsapp)
           const service = moderationService(commandContext)
           if (!mode || !['off', 'dry-run', 'live'].includes(mode) || !actor) {
-            await commandContext.reply(`Format: ${commandContext.prefix}setmodmode <off|dry-run|live>\nMode saat ini: ${service.getMode(group).mode}`)
+            await commandContext.reply(`Format: ${commandContext.prefix}setmodmode <off|dry-run|live>\nMode saat ini: ${modModeLabel(service.getMode(group).mode)}`)
             return
           }
           const current = service.getMode(group)
@@ -207,15 +213,15 @@ export function createGroupModerationPlugin(_whatsapp: WhatsAppPort): Plugin {
             await commandContext.reply(renderModerationAlreadyMode(
               'Mode Moderasi Sudah Sama',
               'Mode moderasi grup',
-              mode,
+              modModeLabel(mode),
               current.updatedAt,
             ))
             return
           }
           const updated = service.setMode(group, mode, actor)
           await commandContext.reply(renderModerationFrame('Mode Moderasi Diubah', [
-            `▪ Mode moderasi grup diubah menjadi *${updated.mode}*.`,
-            moderationField('Sebelumnya', `*${current.mode}*`),
+            `▪ Mode moderasi grup diubah menjadi *${modModeLabel(updated.mode)}*.`,
+            moderationField('Sebelumnya', `*${modModeLabel(current.mode)}*`),
             ...moderationSinceLines(updated.updatedAt),
             moderationNote(updated.mode === 'off'
               ? `${commandContext.prefix}modaction dan ${commandContext.prefix}groupmode nonaktif.`

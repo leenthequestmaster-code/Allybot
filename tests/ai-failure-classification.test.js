@@ -50,7 +50,7 @@ test('describeAiError: nama + status + cuplikan 200 karakter', () => {
 test('safeFailureMessage: provider_down jujur, yang lain tidak berubah', () => {
   assert.match(safeFailureMessage(statusError(503)), /semua jalur sudah dicoba/)
   assert.doesNotMatch(safeFailureMessage(statusError(503)), /pusing/i)
-  assert.match(safeFailureMessage(statusError(429, '[429]: Rate limit reached (reset after 8s)')), /Kuota AI lagi habis/)
-  assert.match(safeFailureMessage(new Error('AbortError: timed out')), /timeout/i)
+  assert.match(safeFailureMessage(statusError(429, '[429]: Rate limit reached (reset after 8s)')), /Jatah AI lagi habis/)
+  assert.match(safeFailureMessage(new Error('AbortError: timed out')), /lambat atau terputus/)
   assert.match(safeFailureMessage(new Error('misteri')), /pusing/i)
 })

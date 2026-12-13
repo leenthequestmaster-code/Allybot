@@ -120,7 +120,7 @@ test('R-J2-02: setmodmode enables modaction (dead before, live after)', async ()
     assert.equal(whatsapp.updatedParticipants.length, 0)
 
     await whatsapp.emitMessage(msg(GROUP, ADMIN, '!setmodmode live'))
-    assert.match(whatsapp.sentTexts.at(-1)?.text ?? '', /\*live\*/)
+    assert.match(whatsapp.sentTexts.at(-1)?.text ?? '', /\*aktif\*/)
     assert.equal(moderation.getMode(GROUP).mode, 'live')
 
     await whatsapp.emitMessage(msg(GROUP, ADMIN, '!modaction remove @628120000004', { mentionedJids: [TARGET] }))

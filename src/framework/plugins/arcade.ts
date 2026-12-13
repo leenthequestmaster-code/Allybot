@@ -201,7 +201,24 @@ export function formatArcadeLeaderboardLine(
   index: number,
 ): string {
   const medal = index === 0 ? '🥇' : index === 1 ? '🥈' : index === 2 ? '🥉' : `${index + 1}.`;
-  return `${medal} ${formatMentionTag(entry.userJid)} (*${entry.displayName}*) — Skor: ${entry.totalScore} | Menang: ${entry.totalWins}/${entry.totalGames}`;
+  const poin = Math.round(entry.totalScore).toLocaleString('id-ID');
+  return `${medal} ${formatMentionTag(entry.userJid)} (*${entry.displayName}*) — *${poin}* poin • ${entry.totalWins} menang/${entry.totalGames} main`;
+}
+
+/**
+ * Papan peringkat Arcade utuh (!arcade / !arcadelb): motif fun
+ * ꧁⋆ *Arcade Leaderboard* ⋆꧂ + divider ★×18 dari frameFun, tanpa
+ * judul ganda di body, footer © + hint main lagi. Kosong tetap rapi.
+ */
+export function formatArcadeLeaderboard(
+  entries: readonly { userJid: string; displayName: string; totalScore: number; totalWins: number; totalGames: number }[],
+  prefix = '!',
+): string {
+  const hint = `Main lagi yuk — ketik *${prefix}wordle*, *${prefix}uno*, atau *${prefix}cashguns* buat nambah poin!`;
+  const body = entries.length === 0
+    ? ['Belum ada poin tercatat. Papan peringkat masih kosong — jadi yang pertama yuk!', '', hint].join('\n')
+    : [...entries.map((entry, idx) => formatArcadeLeaderboardLine(entry, idx)), '', hint].join('\n');
+  return frameFun('Arcade Leaderboard', body, { footer: true });
 }
 
 /** Daftar token mention pemain, satu baris (dipakai beat prologue Werewolf). */
@@ -676,7 +693,7 @@ export const ARCADE_GAME_GUIDES: Partial<Record<ArcadeGameType, (prefix: string)
   ludo: (p) => frameFun('Panduan Ludo', [
     '🔴 *LUDO KLASIK 4 WARNA*',
     '',
-    'Kelilingi 52 petak jalur utama menuju Finish (Step 56).',
+    'Kelilingi 52 petak jalur utama menuju garis akhir (langkah 56).',
     'Dadu 6 untuk keluar Base. Makan pion lawan untuk kirim balik ke Base.',
     '',
     '*Perintah:*',
@@ -3270,7 +3287,7 @@ export function createArcadePlugin(
       context.commands.register({
         name: 'ludo',
         aliases: ['ludoking'],
-        description: 'Ludo 4 warna (keluar base angka 6, makan pion lawan, jalur finish)',
+        description: 'Ludo 4 warna (keluar kandang dengan angka 6, makan pion lawan, menuju garis akhir)',
         category: 'fun',
         menuOrder: 25,
         cooldownMs: 1500,
@@ -3302,12 +3319,7 @@ export function createArcadePlugin(
         handler: async (ctx: CommandContext) => {
           const svc = getSharedService(options);
           const top = svc.getLeaderboard(10);
-          if (top.length === 0) {
-            await ctx.reply(funError('📊 Belum ada data pertandingan arcade yang tercatat.', 'Arcade Leaderboard'));
-            return;
-          }
-          const lines = top.map((t, idx) => formatArcadeLeaderboardLine(t, idx));
-          await ctx.reply(frameFun('Arcade Leaderboard', `🏆 *ARCADE LEADERBOARD TOP 10*\n\n${lines.join('\n')}`, { footer: true }), {
+          await ctx.reply(formatArcadeLeaderboard(top, ctx.prefix), {
             mentions: top.map((t) => t.userJid),
           });
         },

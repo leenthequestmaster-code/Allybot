@@ -198,9 +198,9 @@ test('prefix command explains override source and reset path', async () => {
     timestamp: Date.now(),
     fromMe: false,
   })
-  assert.match(core.sent[0].text, /Sumber.*Override grup/)
-  assert.match(core.sent[0].text, /Prefix Global.*!/)
-  assert.match(core.sent[0].text, /Reset ke global: `##setprefix default`/)
+  assert.match(core.sent[0].text, /Sumber.*Diatur khusus grup ini/)
+  assert.match(core.sent[0].text, /Awalan bawaan.*!/)
+  assert.match(core.sent[0].text, /Kembali ke bawaan: `##setprefix default`/)
 
   await core.emitMessage({
     id: 'prefix-reset',
@@ -210,7 +210,7 @@ test('prefix command explains override source and reset path', async () => {
     timestamp: Date.now(),
     fromMe: false,
   })
-  assert.match(core.sent[1].text, /dikembalikan ke prefix global/)
+  assert.match(core.sent[1].text, /dikembalikan ke awalan bawaan/)
 
   await app.stop()
   rmSync(directory, { recursive: true, force: true })

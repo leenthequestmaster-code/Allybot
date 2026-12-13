@@ -988,10 +988,10 @@ export function parseFen(fen: string): {
   fullMoveNumber: number
 } | { error: string } {
   const parts = fen.trim().split(/\s+/)
-  if (parts.length < 4) return { error: 'Format FEN tidak lengkap (minimal 4 bagian).' }
+  if (parts.length < 4) return { error: 'Format kode posisi (FEN) tidak lengkap (minimal 4 bagian).' }
   const [boardPart, turnPart, castlingPart, epPart, halfPart, fullPart] = parts
   const rankStrings = boardPart.split('/')
-  if (rankStrings.length !== 8) return { error: 'FEN harus memiliki tepat 8 baris (rank).' }
+  if (rankStrings.length !== 8) return { error: 'Kode posisi (FEN) harus memiliki tepat 8 baris.' }
 
   const board: BoardGrid = []
   let wKings = 0
@@ -1007,7 +1007,7 @@ export function parseFen(fen: string): {
         const isWhite = ch === ch.toUpperCase()
         const upper = ch.toUpperCase()
         if (!['P', 'N', 'B', 'R', 'Q', 'K'].includes(upper)) {
-          return { error: `Karakter bidak FEN tidak dikenal: ${ch}` }
+          return { error: `Karakter bidak pada kode posisi (FEN) tidak dikenal: ${ch}` }
         }
         if ((r === 0 || r === 7) && upper === 'P') {
           return { error: 'Pion tidak boleh berada di baris 1 atau 8.' }
@@ -1019,7 +1019,7 @@ export function parseFen(fen: string): {
         row.push(`${isWhite ? 'w' : 'b'}${upper as PieceType}`)
       }
     }
-    if (row.length !== 8) return { error: `Baris ke-${8 - r} pada FEN tidak berjumlah 8 kotak.` }
+    if (row.length !== 8) return { error: `Baris ke-${8 - r} pada kode posisi (FEN) tidak berjumlah 8 kotak.` }
     board.push(row)
   }
 
@@ -2509,6 +2509,7 @@ export class ChessService implements Service {
     const rows = this.database()
       .prepare(
         `SELECT * FROM chess_elo_ratings
+         WHERE ${safeCat}_games_played > 0
          ORDER BY ${safeCat}_elo DESC, ${safeCat}_wins DESC, ${safeCat}_games_played ASC
          LIMIT ?`,
       )

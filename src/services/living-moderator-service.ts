@@ -632,6 +632,23 @@ export class LivingModeratorService implements Service {
   // Bila kotak laporan belum terkonfigurasi / pengiriman gagal, pelapor
   // diminta mengirim ulang lewat `!report` — laporan darurat tidak
   // boleh hilang diam-diam.
+  /** Nama grup untuk laporan staf — JID grup tidak pernah ditampilkan. */
+  private async resolveGroupDisplayName(
+    input: LivingModeratorInput,
+    targetGroupJid: string,
+  ): Promise<string> {
+    const fromMessage = input.message.groupName?.trim()
+    if (fromMessage && input.message.remoteJid === targetGroupJid) return fromMessage
+    try {
+      const metadata = await this.whatsapp?.getGroupMetadata(targetGroupJid)
+      const subject = metadata?.subject?.trim()
+      if (subject) return subject
+    } catch {
+      // jatuh ke label generik di bawah
+    }
+    return 'Grup OOC'
+  }
+
   private async forwardReportToStaffWithoutEvaluation(args: {
     readonly input: LivingModeratorInput
     readonly targetGroupJid: string
@@ -644,10 +661,11 @@ export class LivingModeratorService implements Service {
     readonly isGroup: boolean
   }): Promise<LivingModeratorResult> {
     const origin = args.isGroup ? 'grup OOC' : 'DM pelapor (grup OOC)'
+    const groupName = await this.resolveGroupDisplayName(args.input, args.targetGroupJid)
     const forwardText = [
       '🚨 *Laporan diteruskan TANPA evaluasi AI — limit harian AI habis*',
       `• *Asal:* ${origin}`,
-      `• *Grup:* \`${args.targetGroupJid}\``,
+      `• *Grup:* ${groupName}`,
       `• *Pelapor:* @${args.reporterBare.split('@')[0]}`,
       `• *Laporan:* ${args.input.instruction}`,
       ...(args.quotedContext ? [`• *Pesan yang di-reply:* ${args.quotedContext}`] : []),
@@ -873,8 +891,12 @@ export class LivingModeratorService implements Service {
     if (botLidBare) immuneBareJids.add(botLidBare)
     if (ownerBare) immuneBareJids.add(ownerBare)
 
+    let targetGroupName = input.message.remoteJid === targetGroupJid
+      ? input.message.groupName?.trim() || 'Grup OOC'
+      : 'Grup OOC'
     try {
       const metadata = await whatsapp.getGroupMetadata(targetGroupJid)
+      if (metadata.subject?.trim()) targetGroupName = metadata.subject.trim()
       if (metadata.ownerJid) immuneBareJids.add(bareJid(metadata.ownerJid))
       for (const p of metadata.participants) {
         if (p.role === 'admin' || p.role === 'superadmin') {
@@ -1050,16 +1072,16 @@ export class LivingModeratorService implements Service {
         const boxGroup = suggestSvc?.getBoxGroup('report', whatsapp.userJid)
         if (boxGroup) {
           const escalationMsg = [
-            '🚨 *Eskalasi Living Moderator (SOP-04)*',
+            '🚨 *Eskalasi Moderasi — Pelanggaran Berat*',
             '─꯭──꯭──    .  .  .    ▭▬▭▬▭',
-            `• *Grup:* \`${targetGroupJid}\``,
+            `• *Grup:* ${targetGroupName}`,
             `• *Pelaku:* @${f.targetBare.split('@')[0]}`,
-            `• *Pasal / SOP:* ${f.sopId}`,
-            `• *Bukti MsgID:* ${f.verifiedMessageIds.join(', ') || 'terdeteksi di konteks'}`,
+            `• *Dasar:* ${f.sopId}`,
+            `• *Bukti pesan:* ${f.verifiedMessageIds.length > 0 ? `${f.verifiedMessageIds.length} pesan terverifikasi` : 'terdeteksi di konteks'}`,
             `• *Ringkasan:* ${f.reason}`,
-            '• *Tindakan Sementara:* Hapus pesan, mute 30 menit, lock sementara (tanpa auto-kick).',
+            '• *Tindakan Sementara:* Hapus pesan, dibisukan 30 menit, grup dikunci sementara (tanpa pengeluaran otomatis).',
             '━━━━━━━━━━━━━━━━━━━━',
-            '_Menunggu keputusan manual Staf/Admin (Ban / Blacklist Pasal 35)._',
+            '_Menunggu keputusan manual Staf/Admin (pelarangan / daftar hitam Pasal 35)._',
           ].join('\n')
           parallelOps.push(
             whatsapp.sendText(boxGroup, escalationMsg, { mentions: [safeTargetJid] })

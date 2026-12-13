@@ -82,7 +82,7 @@ test('command gagal -> hasil gagal (bukan ok:true), fallback terkirim, event fai
   assert.equal(failed.reason, 'handler-error')
   assert.equal(failed.command, 'boom')
   assert.deepEqual(whatsapp.sent, [
-    { remoteJid: 'chat@s.whatsapp.net', text: 'Maaf, command tidak dapat diproses saat ini. Silakan coba lagi.' },
+    { remoteJid: 'chat@s.whatsapp.net', text: 'Maaf, perintah tidak dapat diproses saat ini. Silakan coba lagi.' },
   ])
   assert.equal(seen.before.length, 1)
   assert.equal(seen.executed.length, 0)

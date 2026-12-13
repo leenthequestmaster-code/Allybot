@@ -341,8 +341,8 @@ const ROADMAP_CATEGORY_NAMES = [
 
 const categoryPresentation: Record<string, CategoryPresentation> = {
   group: { label: 'GROUP', icon: '👥' },
-  moderation: { label: 'ADMIN TOOLS', icon: '🛡️' },
-  tools: { label: 'TOOLS', icon: '🧰' },
+  moderation: { label: 'PENGURUS', icon: '🛡️' },
+  tools: { label: 'ALAT BANTU', icon: '🧰' },
   fun: { label: 'FUN', icon: '🎲' },
   developer: { label: 'DEVELOPER', icon: '🛠️' },
   owner: { label: 'OWNER', icon: '👑' },
@@ -495,7 +495,7 @@ async function canSeePrivilegedCategory(
 const SUBCAT_DESCRIPTIONS: Record<string, string> = {
   // Tools
   'Artificial Intelligence': 'Tanya asisten pintar, buat & edit gambar otomatis, dan ubah teks jadi suara',
-  'Video Tools': 'Buat video sinematik, animasikan foto, dan edit video secara instan',
+  'Alat Video': 'Buat video sinematik, animasikan foto, dan edit video secara instan',
   'Media & Sticker': 'Buat stiker WhatsApp, ubah format media, dan jernihkan foto',
   'Visual Card & Stalk': 'Buat gambar kutipan percakapan dan intip profil media sosial',
   'Search & Download': 'Cari informasi dan simpan media dari internet langsung ke WhatsApp',
@@ -645,7 +645,7 @@ const CATEGORY_SUB_GROUPS: Record<string, readonly SubCategoryDef[]> = {
       ],
     },
     {
-      title: 'Video Tools',
+      title: 'Alat Video',
       commands: [
         'vid', 'video', 'omnivid', 'vidomni', 'i2v',
         'vcompress', 'vshrink', 'vtrim', 'vcut', 'vspeed', 'vtempo', 'vmute', 'vsilence',
@@ -675,7 +675,7 @@ function renderCategoryMenu(category: MenuCategory, prefix: string): string {
   const { icon, label } = presentationFor(category.name)
   const header = [
     `${icon} *${label}*`,
-    `_${category.commands.length} command tersedia_`,
+    `_${category.commands.length} perintah tersedia_`,
   ]
 
   const subDefs = CATEGORY_SUB_GROUPS[category.name]
@@ -816,7 +816,7 @@ function buildCategoryListOptions(
           return {
             id: `${prefix}menu ${idx + 1}`,
             title: `[${idx + 1}] ${icon} ${label}`.slice(0, 24),
-            description: `${cat.commands.length} command tersedia`,
+            description: `${cat.commands.length} perintah tersedia`,
           }
         }),
       },
@@ -858,14 +858,14 @@ async function sendMenu(
       return {
         id: `${prefix}menu ${idx + 1}`,
         title: `[${idx + 1}] ${icon} ${label}`.slice(0, 24),
-        description: `${cat.commands.length} command tersedia`,
+        description: `${cat.commands.length} perintah tersedia`,
       }
     })
     const infoRows = [
       { id: `${prefix}about`, title: 'ℹ️ Info Bot', description: 'Profil dan fitur utama Allybot' },
       { id: `${prefix}botprofile`, title: '🤖 Profil Bot', description: 'Identitas resmi & kontak pengembang' },
       { id: `${prefix}support`, title: '🛟 Bantuan & Support', description: 'Pusat bantuan kendala bot' },
-      { id: `${prefix}ping`, title: '⚡ Ping & Latensi', description: 'Cek kecepatan respons bot' },
+      { id: `${prefix}ping`, title: '⚡ Cek Respons', description: 'Cek kecepatan respons bot' },
     ].slice(0, Math.max(0, 10 - categoryRows.length))
 
     const listSections = [

@@ -158,20 +158,20 @@ test('5. Image commands enforce standardized Status response on missing inputs',
 
   // 1. !img with empty prompt and no image
   await registry.dispatch(message('m-1', '1203630123@g.us', '!img', { senderJid: '6281@s.whatsapp.net' }))
-  assert.match(whatsapp.sent[0].text, /Status: Gagal/i)
+  assert.match(whatsapp.sent[0].text, /❌ Belum berhasil/)
   assert.match(whatsapp.sent[0].text, /!img <deskripsi>/i)
 
   // 2. !anime alias with empty prompt
   await registry.dispatch(message('m-2', '1203630123@g.us', '!anime', { senderJid: '6282@s.whatsapp.net' }))
-  assert.match(whatsapp.sent[1].text, /Status: Gagal/i)
+  assert.match(whatsapp.sent[1].text, /❌ Belum berhasil/)
 
   // 3. !logo alias with empty prompt
   await registry.dispatch(message('m-3', '1203630123@g.us', '!logo', { senderJid: '6283@s.whatsapp.net' }))
-  assert.match(whatsapp.sent[2].text, /Status: Gagal/i)
+  assert.match(whatsapp.sent[2].text, /❌ Belum berhasil/)
 
   // 4. !bgchange alias without image fails cleanly
   await registry.dispatch(message('m-4', '1203630123@g.us', '!bgchange', { senderJid: '6284@s.whatsapp.net' }))
-  assert.match(whatsapp.sent[3].text, /Status: Gagal/i)
+  assert.match(whatsapp.sent[3].text, /❌ Belum berhasil/)
 })
 
 // Hermetik terhadap lingkungan deploy (klasifikasi 2026-12-12): di

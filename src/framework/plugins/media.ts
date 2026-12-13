@@ -157,7 +157,7 @@ export function createMediaPlugin(options: MediaPluginOptions = {}): Plugin {
             }
           } catch (error) {
             commandContext.logger.warn({ errorName: error instanceof Error ? error.name : 'UnknownError' }, 'sticker text overlay failed')
-            await commandContext.reply(error instanceof SmemeError ? frameTools('Stiker', `▹ ${error.message}`) : safeMediaFailure(error))
+            await commandContext.reply(error instanceof SmemeError ? frameTools('Stiker', '▹ Stiker berteksnya belum berhasil dibuat. Coba media lain atau yang lebih pendek ya~') : safeMediaFailure(error))
           }
         },
       })
@@ -304,8 +304,12 @@ export function createMediaPlugin(options: MediaPluginOptions = {}): Plugin {
             await commandContext.reply('Media harus berupa video, gambar, stiker, atau audio/VN ya~')
           } catch (error) {
             pendingSoundStickerVisual.delete(senderKey)
-            const msg = error instanceof Error ? error.message : 'Gagal memproses stiker bersuara.'
-            await commandContext.reply(`Gagal bikin stiker bersuara: ${msg}`)
+            commandContext.logger.warn({ error }, 'sound sticker failed')
+            await commandContext.reply(
+              error instanceof SmemeError
+                ? 'Stiker bersuaranya belum berhasil dibuat. Coba media lain atau yang lebih pendek ya~'
+                : 'Stiker bersuaranya belum berhasil dibuat. Coba lagi sebentar lagi ya~',
+            )
           }
         },
       })
@@ -465,7 +469,7 @@ export function createMediaPlugin(options: MediaPluginOptions = {}): Plugin {
             commandContext.logger.warn({ errorName: error instanceof Error ? error.name : 'UnknownError' }, 'smeme command failed')
             await commandContext.reply(
               error instanceof SmemeError
-                ? frameTools('Stiker Meme', `▹ ${error.message}`)
+                ? frameTools('Stiker Meme', '▹ Stiker memenya belum berhasil dibuat. Coba media lain atau yang lebih pendek ya~')
                 : safeMediaFailure(error),
             )
           }

@@ -99,7 +99,7 @@ test('toggle moderation idempoten: on/off dua kali dijawab sudah aktif/nonaktif,
   const already = (text, label) => {
     assert.match(text, new RegExp(`${label} sudah (aktif|nonaktif|dalam mode)`), text)
     assert.match(text, /Status sekarang/, text)
-    assert.match(text, /Command tidak diterapkan ulang/, text)
+    assert.match(text, /Perintah tidak diterapkan ulang/, text)
     assert.match(text, /【 ❖ \*/, text)
   }
 
@@ -170,17 +170,17 @@ test('toggle moderation idempoten: on/off dua kali dijawab sudah aktif/nonaktif,
   assert.match(await cmd('!setlimit status'), /Batas peringatan sebelum kick.*\*5\*/)
 
   // Safety + mode moderasi terjaga.
-  assert.match(await cmd('!setsafety dry-run'), /Mode Group Safety sekarang: \*dry-run\*/)
+  assert.match(await cmd('!setsafety dry-run'), /Mode keamanan grup sekarang: \*mode uji tanpa tindakan\*/)
   const safetySince = safety.getMode(GROUP).updatedAt
   const safetyAgain = await cmd('!setsafety dry-run')
-  assert.match(safetyAgain, /Mode Group Safety sudah dalam mode \*dry-run\*/)
+  assert.match(safetyAgain, /Mode keamanan grup sudah dalam mode \*mode uji tanpa tindakan\*/)
   assert.equal(safety.getMode(GROUP).updatedAt, safetySince)
-  assert.match(await cmd('!setsafety off'), /Mode Group Safety sekarang: \*off\*/)
-  assert.match(await cmd('!setsafety off'), /sudah dalam mode \*off\*/)
-  assert.match(await cmd('!setmodmode live'), /diubah menjadi \*live\*/)
-  assert.match(await cmd('!setmodmode live'), /Mode moderasi grup sudah dalam mode \*live\*/)
-  assert.match(await cmd('!setmodmode off'), /diubah menjadi \*off\*/)
-  assert.match(await cmd('!setmodmode off'), /sudah dalam mode \*off\*/)
+  assert.match(await cmd('!setsafety off'), /Mode keamanan grup sekarang: \*mati\*/)
+  assert.match(await cmd('!setsafety off'), /sudah dalam mode \*mati\*/)
+  assert.match(await cmd('!setmodmode live'), /diubah menjadi \*aktif\*/)
+  assert.match(await cmd('!setmodmode live'), /Mode moderasi grup sudah dalam mode \*aktif\*/)
+  assert.match(await cmd('!setmodmode off'), /diubah menjadi \*mati\*/)
+  assert.match(await cmd('!setmodmode off'), /sudah dalam mode \*mati\*/)
 
   // Lock/unlock tidak memanggil WhatsApp dua kali untuk keadaan yang sama.
   assert.match(await cmd('!lock'), /Grup telah dikunci/)

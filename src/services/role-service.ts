@@ -366,11 +366,31 @@ interface ShadowStatRow {
   sample_group: string | null;
 }
 
+/** Nama peran yang ditampilkan ke pengguna (bukan slug/role_key mentah). */
+export const CORE_ROLE_DISPLAY_NAMES: Readonly<Record<string, string>> = {
+  owner: 'Owner',
+  moderator: 'Moderator',
+  administrator: 'Administrator',
+  allystarian: 'Allystarian',
+  citizens: 'Citizens',
+  donatur: 'Donatur',
+};
+
+export function roleDisplayName(def: AnyRoleDefinition): string {
+  if ('displayName' in def && def.displayName) return def.displayName;
+  return CORE_ROLE_DISPLAY_NAMES[def.roleKey] ?? def.roleKey;
+}
+
+function mentionToken(id: string): string {
+  const digits = id.split('@')[0]?.split(':')[0]?.replace(/[^0-9]/g, '') ?? '';
+  return digits ? `@${digits}` : 'pengguna tersebut';
+}
+
 const NON_GRANTABLE_MESSAGES: Readonly<Record<string, string>> = {
-  owner: 'Role owner tidak dapat diubah melalui perintah; diatur lewat config.',
-  administrator: 'Role administrator bersifat virtual; jadikan admin WA di grup.',
-  allystarian: 'Role allystarian diberikan secara otomatis dan tidak dapat diubah manual.',
-  donatur: 'Status donatur dikelola lewat donasi/QuotaService.',
+  owner: 'Peran Owner tidak dapat diubah melalui perintah.',
+  administrator: 'Peran Administrator mengikuti admin WhatsApp di grup; jadikan admin WA di grup.',
+  allystarian: 'Peran Allystarian diberikan secara otomatis dan tidak dapat diubah manual.',
+  donatur: 'Status Donatur dikelola lewat donasi.',
 };
 
 const INACTIVE_DONATION_TIERS = new Set(['', 'none', 'free', 'inactive', 'expired']);
@@ -1034,14 +1054,14 @@ export class RoleService implements Service {
         if (nonGrantableMsg) {
           return deny('not_grantable', nonGrantableMsg, 'role_not_grantable');
         }
-        return deny('unknown_role', `Role '${roleKey}' tidak dikenal.`, 'unknown_role');
+        return deny('unknown_role', 'Peran itu tidak dikenal.', 'unknown_role');
       }
       roleDef = custom;
     }
     if (!roleDef.grantable) {
       const message =
         NON_GRANTABLE_MESSAGES[roleDef.roleKey] ??
-        `Role '${roleDef.roleKey}' tidak dapat di-grant/revoke secara langsung.`;
+        `Peran ${roleDisplayName(roleDef)} tidak dapat diberikan atau dicabut secara langsung.`;
       return deny('not_grantable', message, 'role_not_grantable');
     }
 
@@ -1049,7 +1069,7 @@ export class RoleService implements Service {
     if (actor.oocRank < roleDef.manageMinOocRank) {
       return deny(
         'insufficient_rank',
-        `Rank OOC Anda (${actor.oocRank}) tidak mencukupi untuk mengelola role '${roleDef.roleKey}' (minimal ${roleDef.manageMinOocRank}).`,
+        `Tingkat peran Anda (${actor.oocRank}) tidak mencukupi untuk mengelola peran ${roleDisplayName(roleDef)} (minimal ${roleDef.manageMinOocRank}).`,
         'insufficient_rank',
       );
     }
@@ -1058,7 +1078,7 @@ export class RoleService implements Service {
     if ('isCustom' in roleDef && roleDef.isCustom && !actor.isOwner && actor.oocRank <= roleDef.oocRank) {
       return deny(
         'insufficient_rank',
-        `Rank OOC Anda (${actor.oocRank}) harus lebih tinggi dari rank role '${roleDef.roleKey}' (${roleDef.oocRank}).`,
+        `Tingkat peran Anda (${actor.oocRank}) harus lebih tinggi dari tingkat peran ${roleDisplayName(roleDef)} (${roleDef.oocRank}).`,
         'anti_escalation',
       );
     }
@@ -1072,7 +1092,7 @@ export class RoleService implements Service {
     if (isSelf) {
       return deny(
         'self_mutation',
-        'Tidak diperbolehkan memberi atau mencabut role pada diri sendiri.',
+        'Tidak diperbolehkan memberi atau mencabut peran pada diri sendiri.',
         'self_mutation_forbidden',
       );
     }
@@ -1081,7 +1101,7 @@ export class RoleService implements Service {
     if (!target.verified || !target.canonicalId) {
       return deny(
         'target_unverified',
-        'Identitas target belum terpetakan/terverifikasi.',
+        'Identitas pengguna tersebut belum terverifikasi.',
         'target_unverified',
       );
     }
@@ -1089,7 +1109,7 @@ export class RoleService implements Service {
     if (target.isOwner && roleDef.realm === 'ooc') {
       return deny(
         'target_owner_protected',
-        'Role OOC milik Owner tidak dapat diubah melalui mutasi role.',
+        'Peran OOC milik Owner tidak dapat diubah melalui pemberian peran.',
         'target_is_owner',
       );
     }
@@ -1176,7 +1196,7 @@ export class RoleService implements Service {
         return {
           ok: true,
           code: 'already_granted',
-          message: `Pengguna sudah memiliki role '${gate.roleDef.roleKey}'.`,
+          message: `${mentionToken(gate.targetId)} sudah memiliki peran ${roleDisplayName(gate.roleDef)}.`,
         };
       }
 
@@ -1210,7 +1230,7 @@ export class RoleService implements Service {
       return {
         ok: true,
         code: 'granted',
-        message: `Role '${gate.roleDef.roleKey}' berhasil diberikan ke ${gate.targetId}.`,
+        message: `Peran ${roleDisplayName(gate.roleDef)} berhasil diberikan kepada ${mentionToken(gate.targetId)}.`,
       };
     });
 
@@ -1270,7 +1290,7 @@ export class RoleService implements Service {
         return {
           ok: false,
           code: 'not_held',
-          message: `Pengguna tidak memiliki role aktif '${gate.roleDef.roleKey}'.`,
+          message: `${mentionToken(gate.targetId)} tidak memiliki peran aktif ${roleDisplayName(gate.roleDef)}.`,
         };
       }
 
@@ -1295,7 +1315,7 @@ export class RoleService implements Service {
       return {
         ok: true,
         code: 'revoked',
-        message: `Role '${gate.roleDef.roleKey}' milik ${gate.targetId} berhasil dicabut.`,
+        message: `Peran ${roleDisplayName(gate.roleDef)} milik ${mentionToken(gate.targetId)} berhasil dicabut.`,
       };
     });
 
@@ -1415,21 +1435,21 @@ export class RoleService implements Service {
       return { ok: false, code, message };
     };
     if (!actor.isOwner && actor.oocRank < 80) {
-      return deny('insufficient_rank', 'Hanya Moderator atau Owner yang dapat membuat role kustom.');
+      return deny('insufficient_rank', 'Hanya Moderator atau Owner yang dapat membuat peran kustom.');
     }
-    if (name.length < 2 || name.length > 40) return deny('invalid_name', 'Nama role harus 2-40 karakter.');
+    if (name.length < 2 || name.length > 40) return deny('invalid_name', 'Nama peran harus 2-40 karakter.');
     if (slug.length < 2 || slug.length > 32 || !/^[a-z0-9-]+$/.test(slug)) {
-      return deny('invalid_name', 'Nama role tidak menghasilkan slug yang valid (huruf/angka).');
+      return deny('invalid_name', 'Nama peran harus mengandung huruf atau angka.');
     }
     if (RESERVED_ROLE_KEYS.has(slug) || isCoreRoleKey(slug)) {
-      return deny('reserved_name', `Nama role '${slug}' dicadangkan untuk role bawaan/sistem.`);
+      return deny('reserved_name', `Nama peran '${name}' dicadangkan untuk peran bawaan.`);
     }
     const rank = input.rank ?? 30;
     if (!Number.isInteger(rank) || rank < 0 || rank > 59) {
-      return deny('invalid_rank', 'Rank role kustom harus bilangan bulat 0-59 (tidak pernah setara staff).');
+      return deny('invalid_rank', 'Tingkat peran kustom harus bilangan bulat 0-59 (tidak pernah setara pengurus).');
     }
     if (!actor.isOwner && rank >= actor.oocRank) {
-      return deny('anti_escalation', `Rank role (${rank}) harus di bawah rank Anda (${actor.oocRank}).`);
+      return deny('anti_escalation', `Tingkat peran (${rank}) harus di bawah tingkat peran Anda (${actor.oocRank}).`);
     }
     const realm: RoleRealm = input.realm === 'ic' ? 'ic' : 'ooc';
     const mentionable = input.mentionable === true;
@@ -1437,7 +1457,7 @@ export class RoleService implements Service {
       .prepare('SELECT role_key, is_custom, deleted_at FROM role_definitions WHERE role_key = ?')
       .get(slug) as { role_key: string; is_custom: number; deleted_at: number | null } | undefined;
     if (existing && existing.deleted_at === null) {
-      return deny('already_exists', `Role '${slug}' sudah terdaftar.`);
+      return deny('already_exists', `Peran '${name}' sudah terdaftar.`);
     }
     const emoji = input.emoji?.trim().slice(0, 8) || null;
     const color = input.color?.trim().slice(0, 32) || null;
@@ -1466,7 +1486,7 @@ export class RoleService implements Service {
     tx();
     this.customRoleCache = null;
     this.writeAdminAudit({ ts: now, actorId, targetId: null, action: 'create', roleKey: slug, contextGroupId, reason: ctx.reason ?? null });
-    return { ok: true, code: 'created', message: `Role kustom '${name}' (${slug}) berhasil dibuat.`, roleKey: slug };
+    return { ok: true, code: 'created', message: `Peran kustom '${name}' berhasil dibuat.`, roleKey: slug };
   }
 
   deleteCustomRole(actorJid: string, roleKeyInput: string, ctx: RoleMutationContext = {}): RoleMutationResult {
@@ -1481,11 +1501,11 @@ export class RoleService implements Service {
       return { ok: false, code, message };
     };
     if (!actor.isOwner && actor.oocRank < 80) {
-      return deny('insufficient_rank', 'Hanya Moderator atau Owner yang dapat menghapus role kustom.');
+      return deny('insufficient_rank', 'Hanya Moderator atau Owner yang dapat menghapus peran kustom.');
     }
-    if (!def) return deny('unknown_role', `Role '${roleKeyInput}' tidak dikenal.`);
+    if (!def) return deny('unknown_role', 'Peran itu tidak dikenal.');
     if (!('isCustom' in def && def.isCustom)) {
-      return deny('not_custom', `Role bawaan '${def.roleKey}' tidak dapat dihapus.`);
+      return deny('not_custom', `Peran bawaan ${roleDisplayName(def)} tidak dapat dihapus.`);
     }
     const tx = db.transaction(() => {
       db.prepare('UPDATE role_definitions SET deleted_at = ? WHERE role_key = ?').run(now, def.roleKey);
@@ -1497,7 +1517,7 @@ export class RoleService implements Service {
     tx();
     this.customRoleCache = null;
     this.writeAdminAudit({ ts: now, actorId, targetId: null, action: 'delete', roleKey: def.roleKey, contextGroupId, reason: ctx.reason ?? null });
-    return { ok: true, code: 'deleted', message: `Role kustom '${def.roleKey}' dihapus dan semua grant-nya dicabut.`, roleKey: def.roleKey };
+    return { ok: true, code: 'deleted', message: `Peran kustom '${def.displayName}' dihapus dan semua pemberian perannya dicabut.`, roleKey: def.roleKey };
   }
 
   isMentionOptedOut(jid: string): boolean {

@@ -101,7 +101,7 @@ export class AiHandlerError extends Error {
 function toHonestAiError(error: unknown, otherError?: unknown): AiHandlerError {
   const classified = classifyAiError(error)
   if (classified.kind === 'rate_limit') {
-    return new AiHandlerError('rate_limited', 'Kuota AI lagi habis, coba lagi ' + formatRateLimitWait(classified.resetMs ?? 60_000) + ' ya~')
+    return new AiHandlerError('rate_limited', 'Jatah AI lagi habis, coba lagi ' + formatRateLimitWait(classified.resetMs ?? 60_000) + ' ya~')
   }
   if (classified.kind === 'timeout') {
     return new AiHandlerError('timeout', 'Koneksi AI timeout nih, coba tanya lagi sebentar ya~')

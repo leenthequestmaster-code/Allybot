@@ -108,7 +108,7 @@ export function renderModerationAlreadySet(
     `▪ ${label} sudah ${active ? 'aktif' : 'nonaktif'}: *${stateLabel}*.`,
     moderationField('Status sekarang', `*${stateLabel}*`),
     ...moderationSinceLines(updatedAt),
-    moderationNote('Command tidak diterapkan ulang karena statusnya memang sudah seperti itu.'),
+    moderationNote('Perintah tidak diterapkan ulang karena statusnya memang sudah seperti itu.'),
   ], { footer: true })
 }
 
@@ -122,6 +122,6 @@ export function renderModerationAlreadyMode(
     `▪ ${label} sudah dalam mode *${modeLabel}*.`,
     moderationField('Status sekarang', `*${modeLabel}*`),
     ...moderationSinceLines(updatedAt),
-    moderationNote('Command tidak diterapkan ulang karena modenya memang sudah seperti itu.'),
+    moderationNote('Perintah tidak diterapkan ulang karena modenya memang sudah seperti itu.'),
   ], { footer: true })
 }

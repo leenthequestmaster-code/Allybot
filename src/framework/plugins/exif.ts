@@ -21,7 +21,7 @@ export const exifPlugin: Plugin = {
 
       handler: async (ctx: CommandContext) => {
         if (!ctx.whatsapp.downloadMedia) {
-          await ctx.reply('Fitur download media tidak didukung pada adapter ini.')
+          await ctx.reply('Fitur ini belum tersedia di sini.')
           return
         }
 

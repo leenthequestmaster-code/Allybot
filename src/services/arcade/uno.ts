@@ -343,7 +343,7 @@ export class UnoEngine implements GameEngine<UnoState, UnoAction> {
       if (next.hasDrawnThisTurn) {
         return {
           success: false,
-          error: 'Kamu sudah mengambil kartu pada giliran ini. Mainkan kartu atau lewati giliran (PASS_TURN).',
+          error: 'Kamu sudah mengambil kartu pada giliran ini. Mainkan kartu atau lewati giliran ya.',
           state: next,
         };
       }
@@ -364,7 +364,7 @@ export class UnoEngine implements GameEngine<UnoState, UnoAction> {
       if (!next.hasDrawnThisTurn) {
         return {
           success: false,
-          error: 'Kamu wajib mengambil 1 kartu (DRAW_CARD) terlebih dahulu sebelum melewati giliran!',
+          error: 'Ambil 1 kartu dulu sebelum melewati giliran ya!',
           state: next,
         };
       }
@@ -521,7 +521,7 @@ export class UnoEngine implements GameEngine<UnoState, UnoAction> {
 
     return {
       success: false,
-      error: `Aksi Uno tidak dikenal: ${String(action.type)}`,
+      error: 'Langkah itu belum bisa dilakukan sekarang.',
       state: next,
     };
   }

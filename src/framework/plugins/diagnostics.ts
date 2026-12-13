@@ -15,52 +15,43 @@ function formatUptime(seconds: number): string {
   const minutes = Math.floor((totalSeconds % 3_600) / 60)
   const remainingSeconds = totalSeconds % 60
   const parts: string[] = []
-  if (days) parts.push(`${days}d`)
-  if (hours || days) parts.push(`${hours}h`)
-  if (minutes || hours || days) parts.push(`${minutes}m`)
-  parts.push(`${remainingSeconds}s`)
+  if (days) parts.push(`${days} hari`)
+  if (hours || days) parts.push(`${hours} jam`)
+  if (minutes || hours || days) parts.push(`${minutes} menit`)
+  parts.push(`${remainingSeconds} detik`)
   return parts.join(' ')
 }
 
-function formatBytes(bytes: number): string {
-  if (!Number.isFinite(bytes) || bytes < 0) return 'unknown'
-  if (bytes < 1024) return `${Math.round(bytes)} B`
-  if (bytes < 1024 ** 2) return `${(bytes / 1024).toFixed(1)} KiB`
-  if (bytes < 1024 ** 3) return `${(bytes / 1024 ** 2).toFixed(1)} MiB`
-  return `${(bytes / 1024 ** 3).toFixed(1)} GiB`
+function connectionLabel(context: CommandContext): string {
+  if (context.whatsapp.isConnected) return 'Terhubung ke WhatsApp'
+  const raw = context.whatsapp.currentStatus
+  if (raw === 'connected') return 'Terhubung ke WhatsApp'
+  if (raw === 'connecting') return 'Sedang menyambung ke WhatsApp'
+  return 'Belum terhubung ke WhatsApp'
 }
 
-function status(context: CommandContext): string {
-  return context.whatsapp.currentStatus ?? (context.whatsapp.isConnected ? 'connected' : 'idle')
+function responseSpeedLabel(): string {
+  const lagP95Ms = elHistogram.percentile(95) / 1e6
+  if (!Number.isFinite(lagP95Ms) || lagP95Ms <= 50) return 'Sangat cepat'
+  if (lagP95Ms <= 150) return 'Cepat'
+  if (lagP95Ms <= 400) return 'Normal'
+  return 'Sedang agak lambat'
 }
 
 function commonHealth(context: CommandContext): string {
-  const services = context.services.list().join(',') || 'no-services'
-  const lagP95Ms = (elHistogram.percentile(95) / 1e6).toFixed(1)
-  const gate = context.whatsapp.getSendGateMetrics?.()
-  const gateStr = gate
-    ? `gate=media:${gate.activeMedia}/1,waiters:${gate.mediaWaiters}/${gate.maxWaiters},rej:${gate.rejections}`
-    : ''
   return [
-    'Allybot framework ready',
-    `connected=${context.whatsapp.isConnected}`,
-    `status=${status(context)}`,
-    `lag_p95=${lagP95Ms}ms`,
-    ...(gateStr ? [gateStr] : []),
-    `uptime=${formatUptime(process.uptime())}`,
-    `rss=${formatBytes(process.memoryUsage().rss)}`,
-    `services=${services}`,
-  ].join(' | ')
+    'Allybot aktif dan siap dipakai.',
+    `Koneksi: ${connectionLabel(context)}`,
+    `Aktif sejak: ${formatUptime(process.uptime())} lalu`,
+    `Kecepatan respons: ${responseSpeedLabel()}`,
+  ].join('\n')
 }
 
 function detailedDiagnostics(context: CommandContext): string {
   return [
     commonHealth(context),
-    `node=${process.versions.node}`,
-    `arch=${process.arch}`,
-    `platform=${process.platform}`,
-    `mode=${isGroupJid(context.message.remoteJid) ? 'group' : 'private'}`,
-  ].join(' | ')
+    `Obrolan ini: ${isGroupJid(context.message.remoteJid) ? 'Grup' : 'Pribadi'}`,
+  ].join('\n')
 }
 
 export const diagnosticsPlugin: Plugin = {
@@ -69,24 +60,24 @@ export const diagnosticsPlugin: Plugin = {
   load(context) {
     context.commands.register({
       name: 'health',
-      description: 'Show a concise non-sensitive framework health snapshot',
+      description: 'Cek Allybot aktif, koneksi, dan kecepatan respons',
       category: 'tools',
       menuOrder: 5,
       cooldownMs: 3000,
       hidden: true,
       handler: async (commandContext) => {
-        await commandContext.reply(frameTools('Health', `▹ ${commonHealth(commandContext)}`))
+        await commandContext.reply(frameTools('Kondisi Allybot', commonHealth(commandContext)))
       },
     })
 
     context.commands.register({
       name: 'diag',
-      description: 'Show a detailed non-sensitive framework diagnostics snapshot',
+      description: 'Cek kondisi Allybot dan kecepatan responsnya',
       category: 'tools',
       menuOrder: 6,
       cooldownMs: 3000,
       handler: async (commandContext) => {
-        await commandContext.reply(frameTools('Diagnostics', `▹ ${detailedDiagnostics(commandContext)}`))
+        await commandContext.reply(frameTools('Kondisi Allybot', detailedDiagnostics(commandContext)))
       },
     })
 

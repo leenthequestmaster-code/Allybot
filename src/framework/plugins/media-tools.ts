@@ -406,7 +406,7 @@ export function registerMediaToolCommands(
             return
           }
           if (!commandContext.whatsapp.downloadMedia) {
-            await commandContext.reply('Fitur download media tidak didukung pada adapter ini.')
+            await commandContext.reply('Fitur ini belum tersedia di sini.')
             return
           }
           await commandContext.react('🔍')
@@ -607,20 +607,18 @@ export function registerMediaToolCommands(
             // Bila RAM guard menurunkan input 1024 px ke 512 px, caption
             // menyebutnya jujur (hasil tetap 2048 px, dari input 512 px).
             const outSide = upscaled.outputPx.split('x')[0] || '2048'
-            const ramNote = upscaled.ramDownscaled ? ' • turun ke 512 px (RAM rendah)' : ''
             await commandContext.whatsapp.sendMedia(commandContext.message.remoteJid, {
               kind: 'document',
               data: new Uint8Array(upscaled.buffer),
               mimeType: 'image/png',
               fileName: `hd-${outSide}.png`,
-              caption: mediaCaption('Gambar HD', [`HD • ${upscaled.model} • ${(upscaled.latencyMs / 1000).toFixed(1)}s${ramNote}`]),
+              caption: mediaCaption('Gambar HD', [`Gambar HD selesai dalam ${(upscaled.latencyMs / 1000).toFixed(1).replace('.', ',')} detik.`]),
             })
             quotaService?.commitQuota(senderJid, 'hd')
           } catch (error) {
             quotaService?.refundQuota(senderJid, 'hd')
             commandContext.logger.warn({ error }, 'hd upscale failed')
-            const msg = error instanceof Error ? error.message : 'Gagal memproses gambar.'
-            await commandContext.reply(`Waduh, proses HD belum berhasil nih: ${msg} 🙏`)
+            await commandContext.reply('Waduh, gambar HD-nya belum berhasil dibuat nih. Coba kirim gambar lain atau ulangi sebentar lagi ya 🙏')
           } finally {
             releaseUpscaleSlot()
           }

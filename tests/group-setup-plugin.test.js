@@ -44,7 +44,7 @@ test('Group Setup Mission plugin persists and resumes active wizard across plugi
     })
     assert.match(replies[0], /dimulai/)
     await first.listeners[0]({ id: 'input-1', remoteJid: '123@g.us', senderJid: 'admin@s.whatsapp.net', text: 'Rules', timestamp: 2, fromMe: false })
-    assert.match(first.sent[0].text, /welcome/)
+    assert.match(first.sent[0].text, /sambutan/)
     first.plugin.unload(first.context)
 
     const second = createHarness(databasePath)
@@ -56,7 +56,7 @@ test('Group Setup Mission plugin persists and resumes active wizard across plugi
       args: [], prefix: '!', config: second.context.config, logger: second.context.logger, services: second.context.services, whatsapp: second.whatsapp,
       reply: async (text) => resumed.push(text),
     })
-    assert.match(resumed[0], /welcome/)
+    assert.match(resumed[0], /sambutan/)
     second.plugin.unload(second.context)
   } finally {
     rmSync(directory, { recursive: true, force: true })

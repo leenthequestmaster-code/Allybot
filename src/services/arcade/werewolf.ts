@@ -3270,7 +3270,7 @@ export class WerewolfEngine implements GameEngine<WerewolfState, WerewolfAction>
       if (state.status !== 'prologue') {
         return {
           success: false,
-          error: 'ADVANCE_PROLOGUE hanya valid saat fase prologue.',
+          error: 'Langkah itu belum bisa dilakukan di fase ini.',
           state,
           skipBoardRender: true,
         };
@@ -3282,7 +3282,7 @@ export class WerewolfEngine implements GameEngine<WerewolfState, WerewolfAction>
       if (state.status !== 'role_distribution' && state.status !== 'vote_resolution') {
         return {
           success: false,
-          error: 'START_NIGHT hanya valid dari fase role_distribution atau vote_resolution.',
+          error: 'Langkah itu belum bisa dilakukan di fase ini.',
           state,
           skipBoardRender: true,
         };
@@ -3663,7 +3663,7 @@ export class WerewolfEngine implements GameEngine<WerewolfState, WerewolfAction>
       if (state.status !== 'night') {
         return {
           success: false,
-          error: 'RESOLVE_NIGHT hanya valid saat fase malam.',
+          error: 'Langkah itu belum bisa dilakukan di fase ini.',
           state,
           skipBoardRender: true,
         };
@@ -3969,7 +3969,7 @@ export class WerewolfEngine implements GameEngine<WerewolfState, WerewolfAction>
       if (state.status !== 'role_distribution') {
         return {
           success: false,
-          error: 'RESOLVE_SERVANT_CHOICE hanya valid saat fase role_distribution.',
+          error: 'Langkah itu belum bisa dilakukan di fase ini.',
           state,
           skipBoardRender: true,
         };
@@ -4012,7 +4012,7 @@ export class WerewolfEngine implements GameEngine<WerewolfState, WerewolfAction>
       if (state.status !== 'dawn_transition') {
         return {
           success: false,
-          error: 'ADVANCE_DAWN hanya valid saat fase dawn_transition.',
+          error: 'Langkah itu belum bisa dilakukan di fase ini.',
           state,
           skipBoardRender: true,
         };
@@ -4243,7 +4243,7 @@ export class WerewolfEngine implements GameEngine<WerewolfState, WerewolfAction>
       if (state.status !== 'day_vote_dm') {
         return {
           success: false,
-          error: 'RESOLVE_VOTES hanya valid saat fase day_vote_dm.',
+          error: 'Langkah itu belum bisa dilakukan di fase ini.',
           state,
           skipBoardRender: true,
         };
@@ -4546,7 +4546,7 @@ export class WerewolfEngine implements GameEngine<WerewolfState, WerewolfAction>
       if (state.status !== 'epilogue_win') {
         return {
           success: false,
-          error: 'START_AWARDS hanya valid saat fase epilogue_win.',
+          error: 'Langkah itu belum bisa dilakukan di fase ini.',
           state,
           skipBoardRender: true,
         };
@@ -4569,7 +4569,7 @@ export class WerewolfEngine implements GameEngine<WerewolfState, WerewolfAction>
       if (state.status !== 'epilogue_win' && state.status !== 'award_ceremony') {
         return {
           success: false,
-          error: 'FINISH_CEREMONY hanya valid saat fase epilogue_win atau award_ceremony.',
+          error: 'Langkah itu belum bisa dilakukan di fase ini.',
           state,
           skipBoardRender: true,
         };
@@ -4602,7 +4602,7 @@ export class WerewolfEngine implements GameEngine<WerewolfState, WerewolfAction>
 
     return {
       success: false,
-      error: `Aksi Werewolf tidak dikenal: ${action.type}`,
+      error: 'Langkah itu belum bisa dilakukan di fase ini.',
       state,
       skipBoardRender: true,
     };

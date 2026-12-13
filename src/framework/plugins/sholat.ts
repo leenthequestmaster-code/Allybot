@@ -3,6 +3,14 @@ import { getJadwal } from '../../services/sholat-api.js'
 import { subscribe, unsubscribe, setKota, getStatus } from '../../services/sholat-subs.js'
 import { frameUtility } from '../../services/category-templates.js'
 
+function friendlyKotaError(err: unknown): string {
+  const raw = err instanceof Error ? err.message : ''
+  if (/tidak ditemukan|nggak ketemu/i.test(raw)) {
+    return 'Kotanya belum ketemu. Coba nama kota lain, misalnya Jakarta, Bandung, atau Surabaya.'
+  }
+  return 'Jadwal sholatnya belum bisa diambil sekarang. Coba lagi sebentar lagi ya.'
+}
+
 function isOwner(ctx: CommandContext): boolean {
   if (!ctx.message.senderJid || !ctx.config.botOwnerJid) return false
   return ctx.message.senderJid.split('@')[0] === ctx.config.botOwnerJid.split('@')[0]
@@ -77,7 +85,8 @@ export const sholatPlugin: Plugin = {
           try {
              await getJadwal(kota)
           } catch (e: any) {
-             await ctx.reply(e.message || 'Gagal ngecek kota.')
+             ctx.logger.warn({ err: e }, 'sholat kota validation failed')
+             await ctx.reply(friendlyKotaError(e))
              return
           }
 
@@ -110,7 +119,8 @@ export const sholatPlugin: Plugin = {
              await setKota(groupJid, kota)
              await ctx.reply(frameUtility('Reminder Sholat', `• ✅ Kota reminder sholat udah diganti ke: ${kota.toUpperCase()}`))
           } catch (e: any) {
-             await ctx.reply(e.message || 'Gagal ngecek kota.')
+             ctx.logger.warn({ err: e }, 'sholat kota validation failed')
+             await ctx.reply(friendlyKotaError(e))
           }
           return
         }
@@ -174,7 +184,8 @@ export const sholatPlugin: Plugin = {
                           
           await ctx.reply(message)
         } catch (err: any) {
-          await ctx.reply(err.message || 'Waduh, servernya lagi penuh nih. Coba tes bentar lagi ya.')
+          ctx.logger.warn({ err }, 'sholat jadwal lookup failed')
+          await ctx.reply(friendlyKotaError(err))
         }
       },
     })
