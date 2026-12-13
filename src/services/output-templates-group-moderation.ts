@@ -71,3 +71,57 @@ export function moderationField(label: string, value: string | number): string {
 export function moderationNote(text: string): string {
   return `\u25ab ${text}`
 }
+
+/** "Sejak 13 Des 2026, 09.15 WIB" dari timestamp ms; undefined bila tidak tercatat. */
+export function formatSettingSince(updatedAt: number | null | undefined): string | undefined {
+  if (!updatedAt || !Number.isFinite(updatedAt) || updatedAt <= 0) return undefined
+  const formatted = new Intl.DateTimeFormat('id-ID', {
+    timeZone: 'Asia/Jakarta',
+    day: 'numeric',
+    month: 'short',
+    year: 'numeric',
+    hour: '2-digit',
+    minute: '2-digit',
+    hourCycle: 'h23',
+  }).format(new Date(updatedAt))
+  return `Sejak ${formatted.replace(' pukul ', ', ')} WIB`
+}
+
+export function moderationSinceLines(updatedAt: number | null | undefined): string[] {
+  const since = formatSettingSince(updatedAt)
+  return since ? [moderationField('Berlaku', since)] : []
+}
+
+/**
+ * Jawaban toggle idempoten: status yang diminta memang sudah berlaku,
+ * command tidak diterapkan ulang. Wajib menyebut status sekarang dan,
+ * bila tercatat, sejak kapan status itu berlaku.
+ */
+export function renderModerationAlreadySet(
+  title: string,
+  label: string,
+  stateLabel: string,
+  updatedAt: number | null | undefined,
+  active: boolean,
+): string {
+  return renderModerationFrame(title, [
+    `▪ ${label} sudah ${active ? 'aktif' : 'nonaktif'}: *${stateLabel}*.`,
+    moderationField('Status sekarang', `*${stateLabel}*`),
+    ...moderationSinceLines(updatedAt),
+    moderationNote('Command tidak diterapkan ulang karena statusnya memang sudah seperti itu.'),
+  ], { footer: true })
+}
+
+export function renderModerationAlreadyMode(
+  title: string,
+  label: string,
+  modeLabel: string,
+  updatedAt: number | null | undefined,
+): string {
+  return renderModerationFrame(title, [
+    `▪ ${label} sudah dalam mode *${modeLabel}*.`,
+    moderationField('Status sekarang', `*${modeLabel}*`),
+    ...moderationSinceLines(updatedAt),
+    moderationNote('Command tidak diterapkan ulang karena modenya memang sudah seperti itu.'),
+  ], { footer: true })
+}

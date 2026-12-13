@@ -20,7 +20,10 @@ import {
   groupField,
   moderationField,
   moderationNote,
+  moderationSinceLines as sinceLines,
   renderGroupFrame,
+  renderModerationAlreadyMode as renderAlreadyMode,
+  renderModerationAlreadySet as renderAlreadySet,
   renderModerationFrame,
 } from '../../services/output-templates-group-moderation.js'
 import { evaluateMessageLinks, hasWhatsAppInviteLink } from '../../utils/link-matcher.js'
@@ -967,6 +970,11 @@ export function createModerationSuitePlugin(whatsapp: WhatsAppPort): Plugin {
           }
 
           try {
+            const metadata = await commandContext.whatsapp.getGroupMetadata(group).catch(() => undefined)
+            if (metadata?.announce) {
+              await commandContext.reply(renderAlreadyMode('Grup Sudah Terkunci', 'Grup', 'TERKUNCI', undefined))
+              return
+            }
             await commandContext.whatsapp.groupSettingUpdate(group, 'announcement')
             await commandContext.reply(renderModerationFrame('Grup Dikunci', [
               '▪ Grup telah dikunci. Sekarang hanya admin yang dapat mengirim pesan.',
@@ -994,6 +1002,11 @@ export function createModerationSuitePlugin(whatsapp: WhatsAppPort): Plugin {
           }
 
           try {
+            const metadata = await commandContext.whatsapp.getGroupMetadata(group).catch(() => undefined)
+            if (metadata && metadata.announce === false) {
+              await commandContext.reply(renderAlreadyMode('Grup Sudah Terbuka', 'Grup', 'TERBUKA', undefined))
+              return
+            }
             await commandContext.whatsapp.groupSettingUpdate(group, 'not_announcement')
             await commandContext.reply(renderModerationFrame('Grup Dibuka', [
               '▪ Kunci grup telah dibuka. Semua anggota dapat mengirim pesan.',
@@ -1022,6 +1035,7 @@ export function createModerationSuitePlugin(whatsapp: WhatsAppPort): Plugin {
             const current = suite.getAutomod(group)
             await commandContext.reply(renderModerationFrame('Status Antilink', [
               moderationField('Antilink', `*${current.antilinkMode.toUpperCase()}*`),
+              ...sinceLines(current.antilinkUpdatedAt),
               moderationNote('*on*: link member dihapus (admin bebas)'),
               moderationNote('*strict*: link semua orang dihapus (admin ikut kena, Owner/Moderator bebas)'),
               moderationNote('*off*: bebas'),
@@ -1033,9 +1047,20 @@ export function createModerationSuitePlugin(whatsapp: WhatsAppPort): Plugin {
             await commandContext.reply(`Format: ${commandContext.prefix}antilink <on|strict|off|status>`)
             return
           }
-          suite.setAntilinkMode(group, state)
+          const result = suite.setAntilinkMode(group, state)
+          if (!result.changed) {
+            await commandContext.reply(renderAlreadyMode(
+              state === 'off' ? 'Filter Antilink Sudah Nonaktif' : 'Filter Antilink Sudah Aktif',
+              'Filter antilink',
+              state.toUpperCase(),
+              result.updatedAt,
+            ))
+            return
+          }
           await commandContext.reply(renderModerationFrame('Filter Antilink Diubah', [
             `▪ Filter antilink sekarang: *${state.toUpperCase()}*.`,
+            moderationField('Sebelumnya', `*${result.previous.toUpperCase()}*`),
+            ...sinceLines(result.updatedAt),
           ]))
         },
       })
@@ -1057,6 +1082,7 @@ export function createModerationSuitePlugin(whatsapp: WhatsAppPort): Plugin {
             const current = suite.getAutomod(group)
             await commandContext.reply(renderModerationFrame('Status Antispam', [
               moderationField('Filter antispam', `*${current.antispam ? 'ON' : 'OFF'}*`),
+              ...sinceLines(current.antispamUpdatedAt),
               moderationNote(`Format: ${commandContext.prefix}antispam <on|off|status>`),
             ], { footer: true }))
             return
@@ -1065,9 +1091,21 @@ export function createModerationSuitePlugin(whatsapp: WhatsAppPort): Plugin {
             await commandContext.reply(`Format: ${commandContext.prefix}antispam <on|off|status>`)
             return
           }
-          suite.setAutomod(group, 'antispam', state === 'on')
+          const result = suite.setAutomod(group, 'antispam', state === 'on')
+          if (!result.changed) {
+            await commandContext.reply(renderAlreadySet(
+              state === 'on' ? 'Filter Antispam Sudah Aktif' : 'Filter Antispam Sudah Nonaktif',
+              'Filter antispam',
+              state.toUpperCase(),
+              result.updatedAt,
+              state === 'on',
+            ))
+            return
+          }
           await commandContext.reply(renderModerationFrame('Filter Antispam Diubah', [
             `▪ Filter antispam sekarang: *${state.toUpperCase()}*.`,
+            moderationField('Sebelumnya', `*${result.previous ? 'ON' : 'OFF'}*`),
+            ...sinceLines(result.updatedAt),
           ]))
         },
       })
@@ -1089,6 +1127,7 @@ export function createModerationSuitePlugin(whatsapp: WhatsAppPort): Plugin {
             const current = suite.getAutomod(group)
             await commandContext.reply(renderModerationFrame('Status Antitoxic', [
               moderationField('Filter antitoxic', `*${current.antitoxic ? 'ON' : 'OFF'}*`),
+              ...sinceLines(current.antitoxicUpdatedAt),
               moderationNote(`Format: ${commandContext.prefix}antitoxic <on|off|status>`),
             ], { footer: true }))
             return
@@ -1097,9 +1136,21 @@ export function createModerationSuitePlugin(whatsapp: WhatsAppPort): Plugin {
             await commandContext.reply(`Format: ${commandContext.prefix}antitoxic <on|off|status>`)
             return
           }
-          suite.setAutomod(group, 'antitoxic', state === 'on')
+          const result = suite.setAutomod(group, 'antitoxic', state === 'on')
+          if (!result.changed) {
+            await commandContext.reply(renderAlreadySet(
+              state === 'on' ? 'Filter Antitoxic Sudah Aktif' : 'Filter Antitoxic Sudah Nonaktif',
+              'Filter antitoxic',
+              state.toUpperCase(),
+              result.updatedAt,
+              state === 'on',
+            ))
+            return
+          }
           await commandContext.reply(renderModerationFrame('Filter Antitoxic Diubah', [
             `▪ Filter antitoxic sekarang: *${state.toUpperCase()}*.`,
+            moderationField('Sebelumnya', `*${result.previous ? 'ON' : 'OFF'}*`),
+            ...sinceLines(result.updatedAt),
           ]))
         },
       })
@@ -1115,19 +1166,43 @@ export function createModerationSuitePlugin(whatsapp: WhatsAppPort): Plugin {
         handler: async (commandContext) => {
           const group = requireGroup(commandContext)
           if (!group) return
+          const arg = commandContext.args[0]?.toLowerCase()
+          if (arg && arg !== 'status') {
+            await commandContext.reply(`Format: ${commandContext.prefix}automod status`)
+            return
+          }
           const suite = getSuiteService(commandContext.services)
           const automod = suite.getAutomod(group)
           const security = suite.getSecuritySettings(group)
+          const welcomeLeave = suite.getWelcomeLeaveSettings(group)
           const dryRun = isSafetyDryRun(commandContext.services, group)
-          await commandContext.reply(renderModerationFrame('Filter Otomatis Grup', [
+          let safetyMode: string | undefined
+          try {
+            safetyMode = commandContext.services.get<{ readonly name: string; getMode(group: string): { mode: string } }>('group-safety').getMode(group).mode
+          } catch {}
+          let reactionLine: string | undefined
+          try {
+            const reactions = commandContext.services.has('proactive-reactions')
+              ? commandContext.services.get<ProactiveReactionService>('proactive-reactions')
+              : undefined
+            if (reactions) {
+              reactionLine = moderationField('Reaksi spontan', `*${reactions.isGroupOptedIn(group) ? 'ON' : 'OFF'}*`)
+            }
+          } catch {}
+          await commandContext.reply(renderModerationFrame('Status Moderasi Grup', [
             moderationField('Antilink', `*${automod.antilinkMode.toUpperCase()}*`),
             moderationField('Antispam', `*${automod.antispam ? 'ON' : 'OFF'}*`),
             moderationField('Antitoxic', `*${automod.antitoxic ? 'ON' : 'OFF'}*`),
             moderationField('Banstc (stiker)', `*${security.banstc.toUpperCase()}*`),
             moderationField('Antiraid', `*${security.antiraid ? 'ON' : 'OFF'}*`),
+            moderationField('Pesan welcome', `*${welcomeLeave.welcomeEnabled ? 'ON' : 'OFF'}*`),
+            moderationField('Pesan leave', `*${welcomeLeave.leaveEnabled ? 'ON' : 'OFF'}*`),
+            ...(reactionLine ? [reactionLine] : []),
+            ...(safetyMode ? [moderationField('Group safety', `*${safetyMode.toUpperCase()}*`)] : []),
             moderationField('Batas peringatan sebelum kick', `*${suite.getWarnLimit(group)}*`),
             ...(dryRun ? [moderationNote('Mode safety dry-run aktif: pesan tetap dihapus + peringatan, kick ditahan.')] : []),
             moderationNote('Admin grup bebas kecuali mode strict; Owner/Moderator selalu bebas.'),
+            moderationNote(`Detail per filter: ${commandContext.prefix}antilink status, ${commandContext.prefix}antispam status, ${commandContext.prefix}antitoxic status, ${commandContext.prefix}banstc status, ${commandContext.prefix}antiraid status.`),
           ], { footer: true }))
         },
       })
@@ -1162,21 +1237,34 @@ export function createModerationSuitePlugin(whatsapp: WhatsAppPort): Plugin {
 
           const state = commandContext.args[0]?.toLowerCase()
           if (state !== 'on' && state !== 'off') {
-            const current = reactions.isGroupOptedIn(group) ? 'ON' : 'OFF'
+            const current = reactions.getGroupOptInSettings(group)
             await commandContext.reply(renderModerationFrame('Status Reaksi Spontan', [
-              `▪ Status reaksi spontan Chlona di grup ini: *${current}*.`,
-              moderationNote(`Format: ${commandContext.prefix}reaksi <on|off>`),
-            ]))
+              moderationField('Reaksi spontan Chlona', `*${current.enabled ? 'ON' : 'OFF'}*`),
+              ...sinceLines(current.updatedAt),
+              moderationNote(`Format: ${commandContext.prefix}reaksi <on|off|status>`),
+            ], { footer: true }))
             return
           }
 
-          reactions.setGroupOptIn(
+          const result = reactions.setGroupOptIn(
             group,
             state === 'on',
             commandContext.message.senderJid,
           )
+          if (!result.changed) {
+            await commandContext.reply(renderAlreadySet(
+              state === 'on' ? 'Reaksi Spontan Sudah Aktif' : 'Reaksi Spontan Sudah Nonaktif',
+              'Reaksi spontan Chlona di grup ini',
+              state.toUpperCase(),
+              result.updatedAt,
+              state === 'on',
+            ))
+            return
+          }
           await commandContext.reply(renderModerationFrame('Reaksi Spontan Diubah', [
             `▪ Oke, reaksi spontan Chlona di grup ini sekarang *${state.toUpperCase()}*.`,
+            moderationField('Sebelumnya', `*${result.previous ? 'ON' : 'OFF'}*`),
+            ...sinceLines(result.updatedAt),
             ...(state === 'on' ? [moderationNote('Sesekali aja ya, biar tetap terasa spesial~ 🌳')] : []),
           ]))
         },
@@ -1195,22 +1283,34 @@ export function createModerationSuitePlugin(whatsapp: WhatsAppPort): Plugin {
           if (!group) return
 
           const suite = getSuiteService(commandContext.services)
-          const mode = commandContext.args[0]?.toLowerCase() as BanStcMode | undefined
+          const mode = commandContext.args[0]?.toLowerCase() as BanStcMode | 'status' | undefined
           if (mode !== 'on' && mode !== 'strict' && mode !== 'off') {
             const current = suite.getSecuritySettings(group)
-            await commandContext.reply(renderModerationFrame('Kebijakan Stiker Grup', [
-              moderationField('Status saat ini', `*${current.banstc.toUpperCase()}*`),
+            await commandContext.reply(renderModerationFrame('Status Banstc', [
+              moderationField('Banstc (stiker)', `*${current.banstc.toUpperCase()}*`),
+              ...sinceLines(current.banstcUpdatedAt),
               moderationNote('*on*: Blokir stiker member biasa (admin bebas)'),
               moderationNote('*strict*: Blokir stiker semua orang (termasuk admin)'),
               moderationNote('*off*: Stiker diizinkan'),
-              moderationNote(`Format: ${commandContext.prefix}banstc <on|strict|off>`),
+              moderationNote(`Format: ${commandContext.prefix}banstc <on|strict|off|status>`),
             ], { footer: true }))
             return
           }
 
-          suite.setBanstc(group, mode)
+          const result = suite.setBanstc(group, mode)
+          if (!result.changed) {
+            await commandContext.reply(renderAlreadyMode(
+              mode === 'off' ? 'Banstc Sudah Nonaktif' : 'Banstc Sudah Aktif',
+              'Banstc (stiker)',
+              mode.toUpperCase(),
+              result.updatedAt,
+            ))
+            return
+          }
           await commandContext.reply(renderModerationFrame('Kebijakan Stiker Diubah', [
             `▪ Kebijakan stiker grup berhasil diubah ke: *${mode.toUpperCase()}*.`,
+            moderationField('Sebelumnya', `*${result.previous.toUpperCase()}*`),
+            ...sinceLines(result.updatedAt),
           ]))
         },
       })
@@ -1231,7 +1331,8 @@ export function createModerationSuitePlugin(whatsapp: WhatsAppPort): Plugin {
           if (arg !== 'on' && arg !== 'off' && arg !== 'status') {
             const current = suite.getSecuritySettings(group)
             await commandContext.reply(renderModerationFrame('Status Antiraid', [
-              `▪ Status antiraid saat ini: *${current.antiraid ? 'AKTIF (ON)' : 'NONAKTIF (OFF)'}*`,
+              moderationField('Antiraid', `*${current.antiraid ? 'AKTIF (ON)' : 'NONAKTIF (OFF)'}*`),
+              ...sinceLines(current.antiraidUpdatedAt),
               moderationNote(`Format: ${commandContext.prefix}antiraid <on|off|status>`),
             ], { footer: true }))
             return
@@ -1241,6 +1342,7 @@ export function createModerationSuitePlugin(whatsapp: WhatsAppPort): Plugin {
             const current = suite.getSecuritySettings(group)
             await commandContext.reply(renderModerationFrame('Status Antiraid', [
               moderationField('Antiraid', `*${current.antiraid ? 'AKTIF (ON)' : 'NONAKTIF (OFF)'}*`),
+              ...sinceLines(current.antiraidUpdatedAt),
               moderationNote('*Join Velocity Guard*: Kunci grup otomatis + reset link jika >= 3 join dalam 10 detik'),
               moderationNote('*Newcomer Quarantine*: Akun baru dilarang kirim media & link selama 24 jam pertama'),
               moderationNote('*Auto-Evict*: Penyerang raid langsung ditendang seketika'),
@@ -1248,9 +1350,21 @@ export function createModerationSuitePlugin(whatsapp: WhatsAppPort): Plugin {
             return
           }
 
-          suite.setAntiraid(group, arg === 'on')
+          const result = suite.setAntiraid(group, arg === 'on')
+          if (!result.changed) {
+            await commandContext.reply(renderAlreadySet(
+              arg === 'on' ? 'Antiraid Sudah Aktif' : 'Antiraid Sudah Nonaktif',
+              'Antiraid',
+              arg === 'on' ? 'AKTIF (ON)' : 'NONAKTIF (OFF)',
+              result.updatedAt,
+              arg === 'on',
+            ))
+            return
+          }
           await commandContext.reply(renderModerationFrame('Antiraid Diubah', [
             `▪ Fitur pertahanan grup sekarang: *${arg === 'on' ? 'AKTIF (ON)' : 'NONAKTIF (OFF)'}*.`,
+            moderationField('Sebelumnya', `*${result.previous ? 'AKTIF (ON)' : 'NONAKTIF (OFF)'}*`),
+            ...sinceLines(result.updatedAt),
           ]))
         },
       })
@@ -1266,16 +1380,36 @@ export function createModerationSuitePlugin(whatsapp: WhatsAppPort): Plugin {
           const group = requireGroup(commandContext)
           if (!group) return
 
-          const limit = parseInt(commandContext.args[0] ?? '', 10)
-          if (!Number.isInteger(limit) || limit <= 0) {
-            await commandContext.reply(`Format: ${commandContext.prefix}setlimit <jumlah>\nJumlah harus angka positif lebih dari 0.`)
+          const suite = getSuiteService(commandContext.services)
+          const arg = commandContext.args[0]?.toLowerCase()
+          if (!arg || arg === 'status') {
+            await commandContext.reply(renderModerationFrame('Status Batas Warning', [
+              moderationField('Batas peringatan sebelum kick', `*${suite.getWarnLimit(group)}*`),
+              ...sinceLines(suite.getWarnLimitUpdatedAt(group)),
+              moderationNote(`Format: ${commandContext.prefix}setlimit <jumlah|status>`),
+            ], { footer: true }))
+            return
+          }
+          const limit = parseInt(arg, 10)
+          if (!Number.isInteger(limit) || limit <= 0 || String(limit) !== arg) {
+            await commandContext.reply(`Format: ${commandContext.prefix}setlimit <jumlah|status>\nJumlah harus angka positif lebih dari 0.`)
             return
           }
 
-          const suite = getSuiteService(commandContext.services)
-          suite.setWarnLimit(group, limit)
+          const result = suite.setWarnLimit(group, limit)
+          if (!result.changed) {
+            await commandContext.reply(renderModerationFrame('Batas Warning Sudah Sama', [
+              `▪ Batas warning sudah *${limit}* kali.`,
+              moderationField('Status sekarang', `*${limit}*`),
+              ...sinceLines(result.updatedAt),
+              moderationNote('Command tidak diterapkan ulang karena batasnya memang sudah seperti itu.'),
+            ], { footer: true }))
+            return
+          }
           await commandContext.reply(renderModerationFrame('Batas Warning Diubah', [
             `▪ Batas warning sebelum auto-kick diatur menjadi *${limit}* kali.`,
+            moderationField('Sebelumnya', `*${result.previous}*`),
+            ...sinceLines(result.updatedAt),
           ]))
         },
       })
@@ -1291,24 +1425,49 @@ export function createModerationSuitePlugin(whatsapp: WhatsAppPort): Plugin {
           const group = requireGroup(commandContext)
           if (!group) return
 
+          const suite = getSuiteService(commandContext.services)
           const state = commandContext.args[0]?.toLowerCase()
+          if (!state || state === 'status') {
+            const current = suite.getWelcomeLeaveSettings(group)
+            await commandContext.reply(renderModerationFrame('Status Pesan Welcome', [
+              moderationField('Pesan welcome', `*${current.welcomeEnabled ? 'ON' : 'OFF'}*`),
+              ...sinceLines(current.welcomeUpdatedAt),
+              moderationNote(`Format: ${commandContext.prefix}welcome <on|off|status> [pesan kustom]`),
+            ], { footer: true }))
+            return
+          }
           if (state !== 'on' && state !== 'off') {
-            await commandContext.reply(`Format: ${commandContext.prefix}welcome <on|off> [pesan kustom]`)
+            await commandContext.reply(`Format: ${commandContext.prefix}welcome <on|off|status> [pesan kustom]`)
             return
           }
 
-          const suite = getSuiteService(commandContext.services)
-          suite.setWelcomeToggle(group, state === 'on')
-
+          const result = suite.setWelcomeToggle(group, state === 'on')
           const custom = commandContext.args.slice(1).join(' ').trim()
           if (state === 'on' && custom) {
             const config = commandContext.services.get<GroupConfigurationService>('group-configuration')
             config.setWelcome(group, custom, commandContext.message.senderJid ?? 'admin')
           }
 
-          await commandContext.reply(renderModerationFrame('Pesan Welcome Diubah', [
-            `▪ Pesan welcome grup sekarang: *${state.toUpperCase()}*${custom ? ' (template kustom tersimpan)' : ''}.`,
-          ]))
+          if (!result.changed && !custom) {
+            await commandContext.reply(renderAlreadySet(
+              state === 'on' ? 'Pesan Welcome Sudah Aktif' : 'Pesan Welcome Sudah Nonaktif',
+              'Pesan welcome grup',
+              state.toUpperCase(),
+              result.updatedAt,
+              state === 'on',
+            ))
+            return
+          }
+          await commandContext.reply(renderModerationFrame(
+            result.changed ? 'Pesan Welcome Diubah' : 'Pesan Welcome Sudah Aktif',
+            [
+              result.changed
+                ? `▪ Pesan welcome grup sekarang: *${state.toUpperCase()}*${custom ? ' (template kustom tersimpan)' : ''}.`
+                : `▪ Pesan welcome grup sudah aktif: *ON*. Template kustom baru tersimpan.`,
+              moderationField('Status sekarang', `*${state.toUpperCase()}*`),
+              ...sinceLines(result.updatedAt),
+            ],
+          ))
         },
       })
 
@@ -1324,24 +1483,49 @@ export function createModerationSuitePlugin(whatsapp: WhatsAppPort): Plugin {
           const group = requireGroup(commandContext)
           if (!group) return
 
+          const suite = getSuiteService(commandContext.services)
           const state = commandContext.args[0]?.toLowerCase()
+          if (!state || state === 'status') {
+            const current = suite.getWelcomeLeaveSettings(group)
+            await commandContext.reply(renderModerationFrame('Status Pesan Leave', [
+              moderationField('Pesan leave', `*${current.leaveEnabled ? 'ON' : 'OFF'}*`),
+              ...sinceLines(current.leaveUpdatedAt),
+              moderationNote(`Format: ${commandContext.prefix}left <on|off|status> [pesan kustom]`),
+            ], { footer: true }))
+            return
+          }
           if (state !== 'on' && state !== 'off') {
-            await commandContext.reply(`Format: ${commandContext.prefix}left <on|off> [pesan kustom]`)
+            await commandContext.reply(`Format: ${commandContext.prefix}left <on|off|status> [pesan kustom]`)
             return
           }
 
-          const suite = getSuiteService(commandContext.services)
-          suite.setLeaveToggle(group, state === 'on')
-
+          const result = suite.setLeaveToggle(group, state === 'on')
           const custom = commandContext.args.slice(1).join(' ').trim()
           if (state === 'on' && custom) {
             const config = commandContext.services.get<GroupConfigurationService>('group-configuration')
             config.setLeave(group, custom, commandContext.message.senderJid ?? 'admin')
           }
 
-          await commandContext.reply(renderModerationFrame('Pesan Leave Diubah', [
-            `▪ Pesan leave grup sekarang: *${state.toUpperCase()}*${custom ? ' (template kustom tersimpan)' : ''}.`,
-          ]))
+          if (!result.changed && !custom) {
+            await commandContext.reply(renderAlreadySet(
+              state === 'on' ? 'Pesan Leave Sudah Aktif' : 'Pesan Leave Sudah Nonaktif',
+              'Pesan leave grup',
+              state.toUpperCase(),
+              result.updatedAt,
+              state === 'on',
+            ))
+            return
+          }
+          await commandContext.reply(renderModerationFrame(
+            result.changed ? 'Pesan Leave Diubah' : 'Pesan Leave Sudah Aktif',
+            [
+              result.changed
+                ? `▪ Pesan leave grup sekarang: *${state.toUpperCase()}*${custom ? ' (template kustom tersimpan)' : ''}.`
+                : `▪ Pesan leave grup sudah aktif: *ON*. Template kustom baru tersimpan.`,
+              moderationField('Status sekarang', `*${state.toUpperCase()}*`),
+              ...sinceLines(result.updatedAt),
+            ],
+          ))
         },
       })
 

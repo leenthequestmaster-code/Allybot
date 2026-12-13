@@ -26,6 +26,23 @@ export interface AutomodSettings {
   readonly antilinkMode: AntilinkMode
   readonly antispam: boolean
   readonly antitoxic: boolean
+  readonly antilinkUpdatedAt: number | null
+  readonly antispamUpdatedAt: number | null
+  readonly antitoxicUpdatedAt: number | null
+}
+
+export interface SettingChangeResult<T> {
+  readonly changed: boolean
+  readonly previous: T
+  readonly current: T
+  readonly updatedAt: number | null
+}
+
+export interface WelcomeLeaveSettings {
+  readonly welcomeEnabled: boolean
+  readonly leaveEnabled: boolean
+  readonly welcomeUpdatedAt: number | null
+  readonly leaveUpdatedAt: number | null
 }
 
 export interface AutomodWarnResult {
@@ -39,6 +56,8 @@ export type BanStcMode = 'off' | 'on' | 'strict'
 export interface GroupSecuritySettings {
   readonly banstc: BanStcMode
   readonly antiraid: boolean
+  readonly banstcUpdatedAt: number | null
+  readonly antiraidUpdatedAt: number | null
 }
 
 export class GroupModerationSuiteService implements Service {
@@ -171,6 +190,21 @@ export class GroupModerationSuiteService implements Service {
       this.db.exec("ALTER TABLE group_automod_settings ADD COLUMN antilink_mode TEXT NOT NULL DEFAULT 'off'")
       this.db.exec("UPDATE group_automod_settings SET antilink_mode = CASE WHEN antilink = 1 THEN 'on' ELSE 'off' END")
     }
+    // Timestamp per filter: updated_at lama dipakai bersama satu tabel,
+    // jadi tidak bisa membuktikan sejak kapan filter tertentu berubah.
+    // Kolom baru nullable; baris lama tetap null (sejak kapan tidak
+    // tercatat) sampai filter itu benar-benar berubah lagi.
+    const addColumns = (table: string, columns: readonly string[]) => {
+      const existing = this.db.prepare(`PRAGMA table_info(${table})`).all() as Array<{ name: string }>
+      for (const column of columns) {
+        if (!existing.some((c) => c.name === column)) {
+          this.db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} INTEGER`)
+        }
+      }
+    }
+    addColumns('group_automod_settings', ['antilink_updated_at', 'antispam_updated_at', 'antitoxic_updated_at'])
+    addColumns('group_security_settings', ['banstc_updated_at', 'antiraid_updated_at'])
+    addColumns('group_welcome_leave_toggle', ['welcome_updated_at', 'leave_updated_at'])
   }
 
   // --- User Identities (JID <-> LID Mapping) ---
@@ -608,7 +642,11 @@ export class GroupModerationSuiteService implements Service {
   }
 
   // --- Warn Limit ---
-  setWarnLimit(groupJid: string, limit: number): void {
+  setWarnLimit(groupJid: string, limit: number): SettingChangeResult<number> {
+    const previous = this.getWarnLimit(groupJid)
+    if (previous === limit) {
+      return { changed: false, previous, current: previous, updatedAt: this.getWarnLimitUpdatedAt(groupJid) }
+    }
     const now = Date.now()
     this.db
       .prepare(
@@ -619,6 +657,14 @@ export class GroupModerationSuiteService implements Service {
            updated_at = excluded.updated_at`,
       )
       .run({ groupJid, limit, now })
+    return { changed: true, previous, current: limit, updatedAt: now }
+  }
+
+  getWarnLimitUpdatedAt(groupJid: string): number | null {
+    const row = this.db
+      .prepare('SELECT updated_at FROM group_warn_limits WHERE group_jid = ?')
+      .get(groupJid) as { updated_at: number } | undefined
+    return row?.updated_at ?? null
   }
 
   getWarnLimit(groupJid: string): number {
@@ -629,16 +675,20 @@ export class GroupModerationSuiteService implements Service {
   }
 
   // --- Auto Mod Filters ---
-  setAntilinkMode(groupJid: string, mode: AntilinkMode): void {
-    const now = Date.now()
+  setAntilinkMode(groupJid: string, mode: AntilinkMode): SettingChangeResult<AntilinkMode> {
     const current = this.getAutomod(groupJid)
+    if (current.antilinkMode === mode) {
+      return { changed: false, previous: mode, current: mode, updatedAt: current.antilinkUpdatedAt }
+    }
+    const now = Date.now()
     this.db
       .prepare(
-        `INSERT INTO group_automod_settings (group_jid, antilink, antispam, antitoxic, antilink_mode, updated_at)
-         VALUES (@groupJid, @antilink, @antispam, @antitoxic, @mode, @now)
+        `INSERT INTO group_automod_settings (group_jid, antilink, antispam, antitoxic, antilink_mode, antilink_updated_at, updated_at)
+         VALUES (@groupJid, @antilink, @antispam, @antitoxic, @mode, @now, @now)
          ON CONFLICT(group_jid) DO UPDATE SET
            antilink = excluded.antilink,
            antilink_mode = excluded.antilink_mode,
+           antilink_updated_at = excluded.antilink_updated_at,
            updated_at = excluded.updated_at`,
       )
       .run({
@@ -649,30 +699,45 @@ export class GroupModerationSuiteService implements Service {
         mode,
         now,
       })
+    return { changed: true, previous: current.antilinkMode, current: mode, updatedAt: now }
   }
 
-  setAutomod(groupJid: string, filter: 'antilink' | 'antispam' | 'antitoxic', enabled: boolean): void {
-    const now = Date.now()
+  setAutomod(
+    groupJid: string,
+    filter: 'antilink' | 'antispam' | 'antitoxic',
+    enabled: boolean,
+  ): SettingChangeResult<boolean> {
     const current = this.getAutomod(groupJid)
+    const previous = filter === 'antilink' ? current.antilink : filter === 'antispam' ? current.antispam : current.antitoxic
+    const previousUpdatedAt = filter === 'antilink'
+      ? current.antilinkUpdatedAt
+      : filter === 'antispam' ? current.antispamUpdatedAt : current.antitoxicUpdatedAt
+    if (previous === enabled) {
+      return { changed: false, previous, current: previous, updatedAt: previousUpdatedAt }
+    }
+    const now = Date.now()
     const antilink = filter === 'antilink' ? (enabled ? 1 : 0) : (current.antilink ? 1 : 0)
     const antispam = filter === 'antispam' ? (enabled ? 1 : 0) : (current.antispam ? 1 : 0)
     const antitoxic = filter === 'antitoxic' ? (enabled ? 1 : 0) : (current.antitoxic ? 1 : 0)
+    const timestampColumn = `${filter}_updated_at`
 
     this.db
       .prepare(
-        `INSERT INTO group_automod_settings (group_jid, antilink, antispam, antitoxic, antilink_mode, updated_at)
-         VALUES (@groupJid, @antilink, @antispam, @antitoxic, @mode, @now)
+        `INSERT INTO group_automod_settings (group_jid, antilink, antispam, antitoxic, antilink_mode, ${timestampColumn}, updated_at)
+         VALUES (@groupJid, @antilink, @antispam, @antitoxic, @mode, @now, @now)
          ON CONFLICT(group_jid) DO UPDATE SET
            antilink = excluded.antilink,
            antispam = excluded.antispam,
            antitoxic = excluded.antitoxic,
            antilink_mode = excluded.antilink_mode,
+           ${timestampColumn} = excluded.${timestampColumn},
            updated_at = excluded.updated_at`,
       )
       .run({
         groupJid, antilink, antispam, antitoxic, now,
         mode: filter === 'antilink' ? (enabled ? 'on' : 'off') : current.antilinkMode,
       })
+    return { changed: true, previous, current: enabled, updatedAt: now }
   }
 
   ensureGroupDefaults(
@@ -682,8 +747,8 @@ export class GroupModerationSuiteService implements Service {
     const now = Date.now()
     this.db
       .prepare(
-        `INSERT OR IGNORE INTO group_automod_settings (group_jid, antilink, antispam, antitoxic, antilink_mode, updated_at)
-         VALUES (@groupJid, @antilink, @antispam, @antitoxic, @mode, @now)`,
+        `INSERT OR IGNORE INTO group_automod_settings (group_jid, antilink, antispam, antitoxic, antilink_mode, antilink_updated_at, antispam_updated_at, antitoxic_updated_at, updated_at)
+         VALUES (@groupJid, @antilink, @antispam, @antitoxic, @mode, @now, @now, @now, @now)`,
       )
       .run({
         groupJid,
@@ -707,8 +772,16 @@ export class GroupModerationSuiteService implements Service {
 
   getAutomod(groupJid: string): AutomodSettings {
     const row = this.db
-      .prepare('SELECT antilink, antispam, antitoxic, antilink_mode FROM group_automod_settings WHERE group_jid = ?')
-      .get(groupJid) as { antilink: number; antispam: number; antitoxic: number; antilink_mode: string | null } | undefined
+      .prepare('SELECT antilink, antispam, antitoxic, antilink_mode, antilink_updated_at, antispam_updated_at, antitoxic_updated_at FROM group_automod_settings WHERE group_jid = ?')
+      .get(groupJid) as {
+        antilink: number
+        antispam: number
+        antitoxic: number
+        antilink_mode: string | null
+        antilink_updated_at: number | null
+        antispam_updated_at: number | null
+        antitoxic_updated_at: number | null
+      } | undefined
     const mode: AntilinkMode =
       row?.antilink_mode === 'strict' || row?.antilink_mode === 'on' || row?.antilink_mode === 'off'
         ? row.antilink_mode
@@ -718,50 +791,74 @@ export class GroupModerationSuiteService implements Service {
       antilinkMode: mode,
       antispam: Boolean(row?.antispam),
       antitoxic: Boolean(row?.antitoxic),
+      antilinkUpdatedAt: row?.antilink_updated_at ?? null,
+      antispamUpdatedAt: row?.antispam_updated_at ?? null,
+      antitoxicUpdatedAt: row?.antitoxic_updated_at ?? null,
     }
   }
 
   // --- Welcome / Leave Toggle ---
-  setWelcomeToggle(groupJid: string, enabled: boolean): void {
-    const now = Date.now()
-    const leaveEnabled = this.isLeaveEnabled(groupJid) ? 1 : 0
-    this.db
-      .prepare(
-        `INSERT INTO group_welcome_leave_toggle (group_jid, welcome_enabled, leave_enabled, updated_at)
-         VALUES (@groupJid, @enabled, @leaveEnabled, @now)
-         ON CONFLICT(group_jid) DO UPDATE SET
-           welcome_enabled = excluded.welcome_enabled,
-           updated_at = excluded.updated_at`,
-      )
-      .run({ groupJid, enabled: enabled ? 1 : 0, leaveEnabled, now })
+  getWelcomeLeaveSettings(groupJid: string): WelcomeLeaveSettings {
+    const row = this.db
+      .prepare('SELECT welcome_enabled, leave_enabled, welcome_updated_at, leave_updated_at FROM group_welcome_leave_toggle WHERE group_jid = ?')
+      .get(groupJid) as {
+        welcome_enabled: number
+        leave_enabled: number
+        welcome_updated_at: number | null
+        leave_updated_at: number | null
+      } | undefined
+    return {
+      welcomeEnabled: row ? Boolean(row.welcome_enabled) : true,
+      leaveEnabled: row ? Boolean(row.leave_enabled) : true,
+      welcomeUpdatedAt: row?.welcome_updated_at ?? null,
+      leaveUpdatedAt: row?.leave_updated_at ?? null,
+    }
   }
 
-  setLeaveToggle(groupJid: string, enabled: boolean): void {
+  setWelcomeToggle(groupJid: string, enabled: boolean): SettingChangeResult<boolean> {
+    const current = this.getWelcomeLeaveSettings(groupJid)
+    if (current.welcomeEnabled === enabled) {
+      return { changed: false, previous: enabled, current: enabled, updatedAt: current.welcomeUpdatedAt }
+    }
     const now = Date.now()
-    const welcomeEnabled = this.isWelcomeEnabled(groupJid) ? 1 : 0
     this.db
       .prepare(
-        `INSERT INTO group_welcome_leave_toggle (group_jid, welcome_enabled, leave_enabled, updated_at)
-         VALUES (@groupJid, @welcomeEnabled, @enabled, @now)
+        `INSERT INTO group_welcome_leave_toggle (group_jid, welcome_enabled, leave_enabled, welcome_updated_at, updated_at)
+         VALUES (@groupJid, @enabled, @leaveEnabled, @now, @now)
          ON CONFLICT(group_jid) DO UPDATE SET
-           leave_enabled = excluded.leave_enabled,
+           welcome_enabled = excluded.welcome_enabled,
+           welcome_updated_at = excluded.welcome_updated_at,
            updated_at = excluded.updated_at`,
       )
-      .run({ groupJid, welcomeEnabled, enabled: enabled ? 1 : 0, now })
+      .run({ groupJid, enabled: enabled ? 1 : 0, leaveEnabled: current.leaveEnabled ? 1 : 0, now })
+    return { changed: true, previous: current.welcomeEnabled, current: enabled, updatedAt: now }
+  }
+
+  setLeaveToggle(groupJid: string, enabled: boolean): SettingChangeResult<boolean> {
+    const current = this.getWelcomeLeaveSettings(groupJid)
+    if (current.leaveEnabled === enabled) {
+      return { changed: false, previous: enabled, current: enabled, updatedAt: current.leaveUpdatedAt }
+    }
+    const now = Date.now()
+    this.db
+      .prepare(
+        `INSERT INTO group_welcome_leave_toggle (group_jid, welcome_enabled, leave_enabled, leave_updated_at, updated_at)
+         VALUES (@groupJid, @welcomeEnabled, @enabled, @now, @now)
+         ON CONFLICT(group_jid) DO UPDATE SET
+           leave_enabled = excluded.leave_enabled,
+           leave_updated_at = excluded.leave_updated_at,
+           updated_at = excluded.updated_at`,
+      )
+      .run({ groupJid, welcomeEnabled: current.welcomeEnabled ? 1 : 0, enabled: enabled ? 1 : 0, now })
+    return { changed: true, previous: current.leaveEnabled, current: enabled, updatedAt: now }
   }
 
   isWelcomeEnabled(groupJid: string): boolean {
-    const row = this.db
-      .prepare('SELECT welcome_enabled FROM group_welcome_leave_toggle WHERE group_jid = ?')
-      .get(groupJid) as { welcome_enabled: number } | undefined
-    return row ? Boolean(row.welcome_enabled) : true
+    return this.getWelcomeLeaveSettings(groupJid).welcomeEnabled
   }
 
   isLeaveEnabled(groupJid: string): boolean {
-    const row = this.db
-      .prepare('SELECT leave_enabled FROM group_welcome_leave_toggle WHERE group_jid = ?')
-      .get(groupJid) as { leave_enabled: number } | undefined
-    return row ? Boolean(row.leave_enabled) : true
+    return this.getWelcomeLeaveSettings(groupJid).leaveEnabled
   }
 
   // --- In-Memory Sliding Window Antispam ---
@@ -811,41 +908,58 @@ export class GroupModerationSuiteService implements Service {
   // --- Group Security Settings (banstc, antiraid) ---
   getSecuritySettings(groupJid: string): GroupSecuritySettings {
     const row = this.db
-      .prepare('SELECT banstc_mode, antiraid_enabled FROM group_security_settings WHERE group_jid = ?')
-      .get(groupJid) as { banstc_mode: string; antiraid_enabled: number } | undefined
+      .prepare('SELECT banstc_mode, antiraid_enabled, banstc_updated_at, antiraid_updated_at FROM group_security_settings WHERE group_jid = ?')
+      .get(groupJid) as {
+        banstc_mode: string
+        antiraid_enabled: number
+        banstc_updated_at: number | null
+        antiraid_updated_at: number | null
+      } | undefined
 
     return {
       banstc: (row?.banstc_mode as BanStcMode) || 'off',
       antiraid: row ? Boolean(row.antiraid_enabled) : true,
+      banstcUpdatedAt: row?.banstc_updated_at ?? null,
+      antiraidUpdatedAt: row?.antiraid_updated_at ?? null,
     }
   }
 
-  setBanstc(groupJid: string, mode: BanStcMode): void {
-    const now = Date.now()
+  setBanstc(groupJid: string, mode: BanStcMode): SettingChangeResult<BanStcMode> {
     const current = this.getSecuritySettings(groupJid)
+    if (current.banstc === mode) {
+      return { changed: false, previous: mode, current: mode, updatedAt: current.banstcUpdatedAt }
+    }
+    const now = Date.now()
     this.db
       .prepare(
-        `INSERT INTO group_security_settings (group_jid, banstc_mode, antiraid_enabled, updated_at)
-         VALUES (@groupJid, @mode, @antiraid, @now)
+        `INSERT INTO group_security_settings (group_jid, banstc_mode, antiraid_enabled, banstc_updated_at, updated_at)
+         VALUES (@groupJid, @mode, @antiraid, @now, @now)
          ON CONFLICT(group_jid) DO UPDATE SET
            banstc_mode = excluded.banstc_mode,
+           banstc_updated_at = excluded.banstc_updated_at,
            updated_at = excluded.updated_at`,
       )
       .run({ groupJid, mode, antiraid: current.antiraid ? 1 : 0, now })
+    return { changed: true, previous: current.banstc, current: mode, updatedAt: now }
   }
 
-  setAntiraid(groupJid: string, enabled: boolean): void {
-    const now = Date.now()
+  setAntiraid(groupJid: string, enabled: boolean): SettingChangeResult<boolean> {
     const current = this.getSecuritySettings(groupJid)
+    if (current.antiraid === enabled) {
+      return { changed: false, previous: enabled, current: enabled, updatedAt: current.antiraidUpdatedAt }
+    }
+    const now = Date.now()
     this.db
       .prepare(
-        `INSERT INTO group_security_settings (group_jid, banstc_mode, antiraid_enabled, updated_at)
-         VALUES (@groupJid, @mode, @enabled, @now)
+        `INSERT INTO group_security_settings (group_jid, banstc_mode, antiraid_enabled, antiraid_updated_at, updated_at)
+         VALUES (@groupJid, @mode, @enabled, @now, @now)
          ON CONFLICT(group_jid) DO UPDATE SET
            antiraid_enabled = excluded.antiraid_enabled,
+           antiraid_updated_at = excluded.antiraid_updated_at,
            updated_at = excluded.updated_at`,
       )
       .run({ groupJid, mode: current.banstc, enabled: enabled ? 1 : 0, now })
+    return { changed: true, previous: current.antiraid, current: enabled, updatedAt: now }
   }
 
   // --- Sticker Strikes (1h TTL) ---
