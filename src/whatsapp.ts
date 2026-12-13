@@ -53,6 +53,11 @@ import type { RedisService } from './redis.js'
 import { isGroupJid } from './framework/validation.js'
 import { decideOutputText } from './services/output-formatter.js'
 
+/** JID chat pribadi (bukan grup/status/broadcast/newsletter). */
+export function isDmJid(jid: string): boolean {
+  return jid.endsWith('@s.whatsapp.net') || jid.endsWith('@lid')
+}
+
 function isEditedWrapper(content: unknown): boolean {
   const c = content as Record<string, any> | null | undefined
   return Boolean(c?.editedMessage || c?.protocolMessage?.editedMessage)
@@ -453,6 +458,22 @@ export class SendGate {
     low: [],
   }
   private sendPumpTimer: NodeJS.Timeout | undefined
+  // Antrean DM global anti-spam (insiden 13 Des 2026: DM massal sesi
+  // Werewolf terbaca spam WhatsApp, nomor dibatasi + sesi logout).
+  // DM non-interaktif (priority normal/low) dikirim serial dengan jeda
+  // acak antar-penerima + cap per menit; balasan interaktif 'high'
+  // melewati antrean. Antrean penuh ditolak jujur agar retry pemanggil
+  // tidak menumpuk, dan dedupeKey yang sama digabung jadi satu permit.
+  private readonly dmSpacingMinMs: number
+  private readonly dmSpacingMaxMs: number
+  private readonly dmCapPerMinute: number
+  private readonly dmMaxWaiters: number
+  private readonly dmCapWindowMs: number
+  private dmChain: Promise<void> = Promise.resolve()
+  private dmLastPermitAt = 0
+  private dmPermitTimestamps: number[] = []
+  private dmWaiterCount = 0
+  private readonly dmPendingByKey = new Map<string, Promise<void>>()
 
   constructor(options: {
     maxBurst?: number
@@ -460,6 +481,11 @@ export class SendGate {
     maxMediaInFlight?: number
     maxMediaWaiters?: number
     mediaWaitTimeoutMs?: number
+    dmSpacingMinMs?: number
+    dmSpacingMaxMs?: number
+    dmCapPerMinute?: number
+    dmMaxWaiters?: number
+    dmCapWindowMs?: number
   } = {}) {
     this.maxTokens = options.maxBurst ?? 10
     this.tokens = this.maxTokens
@@ -468,6 +494,11 @@ export class SendGate {
     this.maxMediaInFlight = options.maxMediaInFlight ?? 2
     this.maxMediaWaiters = options.maxMediaWaiters ?? 50
     this.mediaWaitTimeoutMs = options.mediaWaitTimeoutMs ?? 15_000
+    this.dmSpacingMinMs = options.dmSpacingMinMs ?? 2_000
+    this.dmSpacingMaxMs = Math.max(this.dmSpacingMinMs, options.dmSpacingMaxMs ?? 4_000)
+    this.dmCapPerMinute = options.dmCapPerMinute ?? 20
+    this.dmMaxWaiters = options.dmMaxWaiters ?? 64
+    this.dmCapWindowMs = options.dmCapWindowMs ?? 60_000
   }
 
   private totalRejections = 0
@@ -486,6 +517,58 @@ export class SendGate {
 
   getRejectionCount(): number {
     return this.totalRejections
+  }
+
+  getDmWaiterCount(): number {
+    return this.dmWaiterCount
+  }
+
+  /**
+   * Permit kirim DM anti-spam. 'high' (balasan interaktif yang ditunggu
+   * user) langsung lolos; normal/low antre serial: jeda acak
+   * dmSpacingMinMs..dmSpacingMaxMs sejak permit DM terakhir dan cap
+   * dmCapPerMinute permit per 60 detik. dedupeKey sama yang masih antre
+   * digabung (retry tidak menumpuk jadi kiriman ganda).
+   */
+  acquireDmPermit(priority: SendPriority = 'normal', dedupeKey?: string): Promise<void> {
+    if (priority === 'high') return Promise.resolve()
+    if (dedupeKey) {
+      const pending = this.dmPendingByKey.get(dedupeKey)
+      if (pending) return pending
+    }
+    if (this.dmWaiterCount >= this.dmMaxWaiters) {
+      this.totalRejections++
+      return Promise.reject(new Error(`DM queue full (max ${this.dmMaxWaiters} waiters), please try again later`))
+    }
+    this.dmWaiterCount++
+    const task = this.dmChain.then(async () => {
+      try {
+        for (;;) {
+          const now = Date.now()
+          this.dmPermitTimestamps = this.dmPermitTimestamps.filter((t) => now - t < this.dmCapWindowMs)
+          let waitMs = 0
+          if (this.dmLastPermitAt > 0) {
+            const spacing = this.dmSpacingMinMs + Math.random() * (this.dmSpacingMaxMs - this.dmSpacingMinMs)
+            waitMs = Math.max(waitMs, this.dmLastPermitAt + spacing - now)
+          }
+          if (this.dmPermitTimestamps.length >= this.dmCapPerMinute) {
+            waitMs = Math.max(waitMs, this.dmPermitTimestamps[0] + this.dmCapWindowMs - now)
+          }
+          if (waitMs <= 0) break
+          await new Promise((resolve) => setTimeout(resolve, waitMs))
+        }
+        const grantedAt = Date.now()
+        this.dmLastPermitAt = grantedAt
+        this.dmPermitTimestamps.push(grantedAt)
+      } finally {
+        this.dmWaiterCount--
+        if (dedupeKey) this.dmPendingByKey.delete(dedupeKey)
+      }
+    })
+    // Rantai tidak boleh putus oleh satu permit yang gagal.
+    this.dmChain = task.catch(() => undefined)
+    if (dedupeKey) this.dmPendingByKey.set(dedupeKey, task)
+    return task
   }
 
   private refillTokens(): void {
@@ -710,6 +793,9 @@ export class WhatsAppConnection implements WhatsAppPort, NativeQuickReplyTranspo
         source: 'sendText',
         logger: this.logger,
       }).text
+    }
+    if (isDmJid(remoteJid)) {
+      await this.sendGate.acquireDmPermit(options?.priority ?? 'normal')
     }
     await this.sendGate.acquireSendPermit(options?.priority ?? 'normal')
     const getPNForLID = (socket as unknown as {
@@ -980,6 +1066,9 @@ export class WhatsAppConnection implements WhatsAppPort, NativeQuickReplyTranspo
     const socket = this.requireSocket()
     const releaseMediaSlot = await this.sendGate.acquireMediaSlot()
     try {
+      if (isDmJid(remoteJid)) {
+        await this.sendGate.acquireDmPermit(options?.priority ?? 'normal')
+      }
       await this.sendGate.acquireSendPermit(options?.priority ?? 'normal')
       const data = Buffer.from(payload.data)
       if (!remoteJid || data.length === 0 || data.length > MEDIA_SEND_MAX_BYTES) throw new Error('Media payload is out of bounds')
