@@ -1,8 +1,14 @@
 import type { CommandContext, Plugin } from '../contracts.js'
-import { FfmpegMediaTransformer, MediaTransformError, STICKER_CROP_FILTER, type MediaTransformer } from '../../media.js'
-import { analyzeVideoFileSmartCrop, explicitCropFilter } from '../../services/smart-crop.js'
+import { FfmpegMediaTransformer, type MediaTransformer } from '../../media.js'
 import { setStickerExif } from '../../services/sticker-exif.js'
 import { buildSoundStickerAssets } from '../../services/sound-sticker.js'
+import {
+  buildSmemeAudioSticker,
+  renderSmemeAnimatedSticker,
+  SmemeError,
+  SMEME_ANIMATED_MAX_DURATION_SEC,
+  SMEME_AUDIO_MAX_DURATION_SEC,
+} from '../../services/smeme-media.js'
 import { VisualCardService } from '../../services/visual-card-service.js'
 import {
   MEDIA_INPUT_MAX_BYTES,
@@ -220,14 +226,18 @@ export function createMediaPlugin(options: MediaPluginOptions = {}): Plugin {
       context.commands.register({
         name: 'smeme',
         aliases: [],
-        description: 'Buat stiker meme dari gambar + teks atas dan bawah',
+        description: 'Buat stiker meme berteks dari gambar, video/GIF, atau audio/VN',
         category: 'tools',
         menuOrder: 15,
         cooldownMs: MEDIA_COMMAND_COOLDOWN_MS,
         handler: async (commandContext) => {
+          const usage =
+            `Format: ${commandContext.prefix}smeme <teks atas> | <teks bawah> [ukuran%]\n` +
+            `Kirim/reply gambar, video/GIF/stiker animasi (dipotong maks ${SMEME_ANIMATED_MAX_DURATION_SEC} detik), atau audio/VN (jadi stiker bersuara berteks, audio maks ${SMEME_AUDIO_MAX_DURATION_SEC} detik), lalu ketik command-nya.\n` +
+            `Contoh: ${commandContext.prefix}smeme ketika bot | berhasil diperbaiki | 70%\n(Ukuran default 50%, rentang 10-90%)`
           const selected = sourceFor(commandContext)
           if (!selected) {
-            await commandContext.reply(`Kirim gambar dengan caption ${commandContext.prefix}smeme <teks atas> | <teks bawah>, atau balas gambar lalu ketik command.`)
+            await commandContext.reply(usage)
             return
           }
           const inputLimit = maxInputBytesFor(selected.descriptor)
@@ -275,9 +285,10 @@ export function createMediaPlugin(options: MediaPluginOptions = {}): Plugin {
           }
 
           if (!topText && !bottomText) {
-            await commandContext.reply(
-              `Format: ${commandContext.prefix}smeme <teks atas> | <teks bawah> [ukuran%]\nContoh: ${commandContext.prefix}smeme ketika bot | berhasil diperbaiki | 70%\n(Ukuran default 50%, rentang 10-90%)`,
-            )
+            const hint = selected.descriptor.kind === 'audio'
+              ? `\nTeksnya wajib untuk !smeme audio. Kalau mau stiker bersuara tanpa teks, pakai ${commandContext.prefix}saudio ya~`
+              : ''
+            await commandContext.reply(usage + hint)
             return
           }
 
@@ -287,6 +298,45 @@ export function createMediaPlugin(options: MediaPluginOptions = {}): Plugin {
               timeoutMs: MEDIA_DOWNLOAD_TIMEOUT_MS,
             })
             const autocrop = resolveAutocropEnabled(commandContext.services, commandContext.message.senderJid)
+            const remoteJid = commandContext.message.remoteJid
+
+            // Audio/VN + teks → stiker bersuara: waveform berteks + opus
+            // maks 10 detik, dikirim lewat jalur sendSoundSticker (!saudio).
+            if (downloaded.kind === 'audio') {
+              const built = await buildSmemeAudioSticker({
+                audioBuffer: Buffer.from(downloaded.data),
+                topText,
+                bottomText,
+                sizePercent,
+              })
+              const finalSticker = setStickerExif(built.stickerBuffer, 'Meme Stickers', 'Allybot')
+              if (commandContext.whatsapp.sendSoundSticker) {
+                await commandContext.whatsapp.sendSoundSticker(remoteJid, {
+                  sticker: finalSticker,
+                  audio: built.audioBuffer,
+                  isAnimated: false,
+                  durationSeconds: built.durationSeconds,
+                })
+              } else {
+                // Transport tanpa stiker bersuara: jujur kirim stiker
+                // berteks + VN pendamping terpisah, bukan diam-diam polos.
+                await commandContext.whatsapp.sendMedia(remoteJid, {
+                  kind: 'sticker',
+                  data: new Uint8Array(finalSticker),
+                  mimeType: 'image/webp',
+                })
+                await commandContext.whatsapp.sendMedia(remoteJid, {
+                  kind: 'audio',
+                  data: new Uint8Array(built.audioBuffer),
+                  mimeType: 'audio/ogg; codecs=opus',
+                  ptt: true,
+                  durationSeconds: built.durationSeconds,
+                })
+                await commandContext.reply(frameTools('Stiker Meme Audio',
+                  '▹ Transport ini belum mendukung stiker bersuara, jadi stiker berteks dan VN-nya dikirim terpisah ya~'))
+              }
+              return
+            }
 
             const isAnimated =
               downloaded.kind === 'video' ||
@@ -294,105 +344,29 @@ export function createMediaPlugin(options: MediaPluginOptions = {}): Plugin {
               (downloaded.kind === 'sticker' &&
                 (Buffer.from(downloaded.data).includes('ANIM') || Buffer.from(downloaded.data).includes('ANMF')))
 
-            let dataWithExif: Buffer | null = null
-
-            try {
-              if (isAnimated) {
-                const { writeFile, unlink, readFile } = await import('node:fs/promises')
-                const { spawn } = await import('node:child_process')
-                const { join } = await import('node:path')
-                const { tmpdir } = await import('node:os')
-
-                const tmpId = `smeme_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`
-                const outPath = join(tmpdir(), `${tmpId}_out.webp`)
-                const overlayPath = join(tmpdir(), `${tmpId}_overlay.png`)
-                const ext = downloaded.kind === 'video' ? 'mp4' : (downloaded.mimeType === 'image/gif' ? 'gif' : 'webp')
-                const animInPath = join(tmpdir(), `${tmpId}_in.${ext}`)
-
-                try {
-                  const overlayPng = await VisualCardService.renderSmemeOverlay(topText, bottomText, sizePercent)
-                  await Promise.all([
-                    writeFile(overlayPath, overlayPng),
-                    writeFile(animInPath, downloaded.data),
-                  ])
-
-                  // Smart crop: satu frame tengah dianalisis; gagal → center (null).
-                  const smartWindow = autocrop
-                    ? await analyzeVideoFileSmartCrop(animInPath).catch(() => null)
-                    : null
-                  const baseFilter = autocrop && smartWindow
-                    ? `[0:v]fps=10,${explicitCropFilter(smartWindow)},scale=512:512,format=rgba[base]`
-                    : autocrop
-                      ? `[0:v]fps=10,${STICKER_CROP_FILTER},scale=512:512,format=rgba[base]`
-                      : '[0:v]fps=10,scale=512:512:force_original_aspect_ratio=decrease,pad=512:512:(ow-iw)/2:(oh-ih)/2:color=black@0.0,format=rgba[base]'
-
-                  await new Promise<void>((resolve, reject) => {
-                    const ffmpeg = spawn('ffmpeg', [
-                      '-y',
-                      '-i', animInPath,
-                      '-loop', '1',
-                      '-i', overlayPath,
-                      '-t', '6',
-                      '-filter_complex',
-                      `${baseFilter};[base][1:v]overlay=0:0:shortest=1[v]`,
-                      '-map', '[v]',
-                      '-an',
-                      '-c:v', 'libwebp',
-                      '-lossless', '0',
-                      '-compression_level', '4',
-                      '-q:v', '45',
-                      '-loop', '0',
-                      '-f', 'webp',
-                      outPath,
-                    ])
-                    let settled = false
-                    const timer = setTimeout(() => {
-                      if (!settled) {
-                        settled = true
-                        ffmpeg.kill('SIGKILL')
-                        reject(new Error('ffmpeg timeout'))
-                      }
-                    }, 25_000)
-                    ffmpeg.once('error', (err) => {
-                      if (!settled) {
-                        settled = true
-                        clearTimeout(timer)
-                        reject(err)
-                      }
-                    })
-                    ffmpeg.once('close', (code) => {
-                      if (!settled) {
-                        settled = true
-                        clearTimeout(timer)
-                        if (code === 0) resolve()
-                        else reject(new Error(`ffmpeg exited with code ${code}`))
-                      }
-                    })
-                  })
-                  const rawData = await readFile(outPath)
-                  dataWithExif = setStickerExif(rawData, 'Meme Stickers', 'Allybot')
-                } finally {
-                  await unlink(animInPath).catch(() => {})
-                  await unlink(overlayPath).catch(() => {})
-                  await unlink(outPath).catch(() => {})
-                }
-              } else {
-                // Static image: 100% in-memory via VisualCardService (Resvg + Sharp)
-                const rawWebp = await VisualCardService.renderSmemeStatic(
-                  Buffer.from(downloaded.data),
-                  topText,
-                  bottomText,
-                  sizePercent,
-                  autocrop,
-                )
-                dataWithExif = setStickerExif(rawWebp, 'Meme Stickers', 'Allybot')
-              }
-            } catch {
-              const rawData = await transformer.transform(downloaded.data, downloaded.mimeType, downloaded.kind, 'sticker', { autocrop })
-              dataWithExif = setStickerExif(Buffer.from(rawData), 'Meme Stickers', 'Allybot')
+            // Teks wajib nempel: kegagalan render = error jujur, TIDAK ada
+            // fallback stiker polos tanpa teks.
+            let rawWebp: Buffer
+            if (isAnimated) {
+              const overlayPng = await VisualCardService.renderSmemeOverlay(topText, bottomText, sizePercent)
+              rawWebp = await renderSmemeAnimatedSticker({
+                buffer: Buffer.from(downloaded.data),
+                extension: downloaded.kind === 'video' ? 'mp4' : downloaded.mimeType === 'image/gif' ? 'gif' : 'webp',
+                overlayPng,
+                autocrop,
+              })
+            } else {
+              rawWebp = await VisualCardService.renderSmemeStatic(
+                Buffer.from(downloaded.data),
+                topText,
+                bottomText,
+                sizePercent,
+                autocrop,
+              )
             }
+            const dataWithExif = setStickerExif(rawWebp, 'Meme Stickers', 'Allybot')
 
-            await commandContext.whatsapp.sendMedia(commandContext.message.remoteJid, {
+            await commandContext.whatsapp.sendMedia(remoteJid, {
               kind: 'sticker',
               data: new Uint8Array(dataWithExif),
               mimeType: 'image/webp',
@@ -400,7 +374,11 @@ export function createMediaPlugin(options: MediaPluginOptions = {}): Plugin {
             })
           } catch (error) {
             commandContext.logger.warn({ errorName: error instanceof Error ? error.name : 'UnknownError' }, 'smeme command failed')
-            await commandContext.reply(safeMediaFailure(error))
+            await commandContext.reply(
+              error instanceof SmemeError
+                ? frameTools('Stiker Meme', `▹ ${error.message}`)
+                : safeMediaFailure(error),
+            )
           }
         },
       })

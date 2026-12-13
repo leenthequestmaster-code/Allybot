@@ -259,7 +259,7 @@ Nama-nama ini diklaim katalog lama (terakhir diubah 2026-10-10) tetapi tidak ter
 | `!togif` (gif) | Member | BOT_PROFILE=general | Ubah video pendek menjadi GIF | Balas stiker bergerak dengan mengetik !togif. |
 | `!version` [hidden] | Member | Selalu | Lihat informasi runtime non-sensitif | — |
 | `!toaudio` (audio, tomp3) | Member | BOT_PROFILE=general | Ambil audio dari video atau audio | Balas rekaman video di obrolan dengan mengetik !toaudio. |
-| `!smeme` | Member | BOT_PROFILE=general | Buat stiker meme dari gambar + teks atas dan bawah | Balas gambar atau stiker dengan mengetik: !smeme <teks atas> \| <teks bawah> |
+| `!smeme` | Member | BOT_PROFILE=general | Buat stiker meme berteks dari gambar, video/GIF, atau audio/VN | Balas gambar/video/GIF/audio lalu ketik: !smeme <teks atas> \| <teks bawah> [ukuran%] |
 | `!support` [hidden] | Member | Selalu | Lihat langkah bantuan saat command bermasalah | — |
 | `!vid` (i2v, omnivid, video, vidomni) | Member | BOT_PROFILE=general | Membuat video dari teks atau gambar | — |
 | `!autocrop` | Member | BOT_PROFILE=general | Atur auto-crop stiker ke 1:1 untuk kamu (on/off) | — |
