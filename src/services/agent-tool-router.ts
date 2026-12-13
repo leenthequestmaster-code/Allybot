@@ -8,11 +8,11 @@
  * tidak ada perubahan perilaku eksekutor tool mana pun — router hanya
  * memilih SUBSET tool yang dikirim ke model di turn itu.
  *
- * Profil v1: `chat_core` (9 tool, selalu dikirim) + hasil trigger +
+ * Profil v1: `chat_core` (11 tool, selalu dikirim) + hasil trigger +
  * eskalasi mandiri lewat `enable_extra_tools`. Bila router ragu
  * (tidak ada trigger cocok) → inti saja + `enable_extra_tools`,
- * BUKAN 29 tool penuh. Bila router error / dimatikan (kill-switch
- * `AGENT_TOOL_ROUTER_ENABLED=false`) → fail-open ke 29 tool penuh.
+ * BUKAN 31 tool penuh. Bila router error / dimatikan (kill-switch
+ * `AGENT_TOOL_ROUTER_ENABLED=false`) → fail-open ke 31 tool penuh.
  */
 import { tool } from 'ai'
 import { z } from 'zod'
@@ -20,7 +20,7 @@ import { z } from 'zod'
 /** Nama tool `enable_extra_tools` — eskalasi mandiri model (§5). */
 export const ENABLE_EXTRA_TOOLS_NAME = 'enable_extra_tools'
 
-/** 9 tool inti `chat_core` (§3.1) — selalu dikirim. */
+/** 11 tool inti `chat_core` (§3.1 + 2 ekspresi diri Chlona) — selalu dikirim. */
 export const CHAT_CORE_TOOLS: readonly string[] = [
   'dispatch_bot_tool',
   'query_database',
@@ -31,6 +31,10 @@ export const CHAT_CORE_TOOLS: readonly string[] = [
   'search_cross_group_archive',
   'run_moderation_triage',
   'who_mentioned',
+  // Ekspresi diri Chlona (13 Des 2026): stiker chibi + potret diri
+  // sebagai alat persona — selalu tersedia, termasuk fast lane.
+  'send_chlona_sticker',
+  'send_chlona_portrait',
 ]
 
 /** 3 tool high-impact (§4.2) — compound gate + DIKECUALIKAN dari enum eskalasi. */
@@ -64,7 +68,7 @@ export const EXTRA_TOOLS_ENUM: readonly string[] = [
   'flow_studio',
 ]
 
-/** Seluruh 29 tool agent (§2 desain) — urutan daftar desain. */
+/** Seluruh 31 tool agent (§2 desain + 2 ekspresi diri) — urutan daftar desain. */
 export const ALL_AGENT_TOOLS: readonly string[] = [
   'read_group_history',
   'search_cross_group_archive',
@@ -95,6 +99,8 @@ export const ALL_AGENT_TOOLS: readonly string[] = [
   'run_sandbox_compute',
   'dispatch_bot_tool',
   'flow_studio',
+  'send_chlona_sticker',
+  'send_chlona_portrait',
 ]
 
 export interface AgentToolRouterContext {
@@ -419,7 +425,7 @@ export function selectToolsForTurn(
   }
 }
 
-/** Set penuh 29 tool (fail-open §6 / kill-switch mati) — tanpa `enable_extra_tools`. */
+/** Set penuh 31 tool (fail-open §6 / kill-switch mati) — tanpa `enable_extra_tools`. */
 export function buildFullToolSet(): readonly string[] {
   return [...ALL_AGENT_TOOLS]
 }
@@ -435,7 +441,7 @@ export const FAST_LANE_MAX_WORDS = 45
 
 /**
  * Tool yang boleh diminta model dari fast lane lewat `enable_extra_tools`:
- * inti + ekstra (26), TANPA 3 high-impact. Panggilan apa pun dari fast
+ * inti + ekstra (28), TANPA 3 high-impact. Panggilan apa pun dari fast
  * lane mengeskalasi turn ke lane penuh di langkah berikutnya.
  */
 export const FAST_LANE_ESCALATION_TOOLS: readonly string[] = [

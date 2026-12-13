@@ -48,6 +48,14 @@ import {
   type AgentToolRouterContext,
 } from './agent-tool-router.js'
 import { appendTurnTelemetry } from './agent-telemetry-archive.js'
+import {
+  CHLONA_SELF_EXPRESSION_GUIDANCE,
+  CHLONA_SELF_EXPRESSION_TOOLS,
+  SEND_CHLONA_PORTRAIT_DESCRIPTION,
+  SEND_CHLONA_STICKER_DESCRIPTION,
+  executeSendChlonaPortrait,
+  executeSendChlonaSticker,
+} from './chlona-self-expression.js'
 import type { AiTurn } from './ai-memory-service.js'
 import {
   clampHistoryWindowHours,
@@ -1409,7 +1417,7 @@ export interface AllysseaAgentServiceOptions {
    */
   readonly quotaService?: QuotaService
   readonly logger?: Logger
-  // Fase 2 token diet (router R2): kill-switch — false = 29 tool penuh
+  // Fase 2 token diet (router R2): kill-switch — false = 31 tool penuh
   // (perilaku hari ini). Default true (env AGENT_TOOL_ROUTER_ENABLED).
   readonly toolRouterEnabled?: boolean
   // Fase 2 (§8): direktori arsip telemetri turn. Default
@@ -1882,11 +1890,12 @@ const AGENT_TOOL_RULE_BULLET_TOOLS: readonly (readonly string[])[] = [
   ['resolve_group_mentions'],
   ['tag_all_group_members'],
   ['who_mentioned'],
+  ['send_chlona_sticker', 'send_chlona_portrait'],
   [], // GROUNDING
   [], // Efisiensi & output
 ]
 
-/** Baris dinamis §7 — ditambah bila set aktif ≠ 29 tool penuh. */
+/** Baris dinamis §7 — ditambah bila set aktif ≠ 31 tool penuh. */
 export const ENABLE_EXTRA_TOOLS_NOTE =
   'Tool di luar daftar di atas tidak tersedia di turn ini; bila tugasmu butuh salah satunya, panggil enable_extra_tools dengan namanya.'
 
@@ -1913,6 +1922,7 @@ export function buildAgentToolRulesBlock(activeTools?: ReadonlySet<string> | rea
     '- Tag/ping member tertentu: panggil `resolve_group_mentions` dengan nama panggilan / nama karakter / alias direktori / nomor orangnya, lalu tulis token `@tagN` persis seperti hasil tool (maks 5 orang) — JANGAN tulis nomor. Bila hasil kosong, JANGAN jawab orang itu tidak ada di grup — sebutkan cakupan yang dicek (direktori staff + direktori nama member + 50 pesan terakhir + daftar anggota dari metadata tanpa nama) dan alasan di `unresolved` (ambigu → minta klarifikasi; bukan nama / jabatan → jelaskan), lalu minta nomornya atau suruh ia reply-mention orang itu.',
     '- Jika Admin/Owner minta `@semua`/`@all`/tagall, panggil `tag_all_group_members`.',
     '- Bila `who_mentioned` bilang di luar jangkauan (out_of_window), katakan itu — jangan jawab "tidak ada".',
+    CHLONA_SELF_EXPRESSION_GUIDANCE,
     '- GROUNDING (JANGAN HALUSINASI): jangan menyatakan fakta tentang anggota, grup, atau arsip dari dugaan. Bila hasil tool kosong atau sesuatu tidak ada di konteksmu, katakan apa yang kamu cek dan sejauh apa — jangan menyimpulkan "tidak ada". Bila tidak yakin, tanyakan balik / minta nomor / minta orang itu reply. Nama yang kamu tahu berasal dari direktori member + pesan terakhir; member yang tidak pernah bicara tidak punya nama di data — untuk mereka, minta nomor, jangan tebak. Bila user meminta rekap/kejadian pada tanggal tertentu, PERIKSA tanggal pada hasil tool (`requestedDate`, `from`/`to`, dan tanggal di tiap baris transkrip) sebelum menjawab. Bila tidak ada pesan pada tanggal itu, katakan apa yang kamu cek dan rentang tanggal yang sebenarnya kamu dapat — jangan merangkum tanggal lain sebagai tanggal yang diminta.',
     '- Efisiensi & output: Jika sebuah tool sudah mengirimkan outputnya sendiri ke chat (lagu sudah diputar, stiker sudah terkirim, `@all` sudah dikirim), teks finalmu cukup konfirmasi singkat — JANGAN mengulang isi output tool itu. Jawab dengan penjelasan, bukan cuma hasil akhir: kalau memakai tool, sampaikan hasilnya dengan lengkap (alasan, langkah, atau angka penting) — jangan cuma 1-2 kalimat bila pertanyaan butuh penjelasan. Sebelum memanggil tool, pastikan tool itu bisa memenuhi permintaan (mis. filter tanggal, grup tertentu); bila tidak ada tool yang bisa, katakan batasnya dengan jujur atau tanyakan klarifikasi — jangan panggil tool yang salah lalu sajikan hasilnya sebagai jawaban. Jangan panggil tool yang sama berulang kali dengan argumen yang sama; bila hasilnya sudah ada atau tool mengembalikan error yang sama, pakai hasil yang ada dan jawab. Satu tool dengan argumen yang SAMA maksimal 3× per turn (panggilan ke-4 ditolak sebagai loop); argumen berbeda boleh, total maksimal 12 pemanggilan tool per turn.',
   ]
@@ -2437,7 +2447,7 @@ export class AllysseaAgentService implements Service {
 
     // Fase 2 token diet (router R2, desain §3–§6): pilih subset tool
     // turn ini SEKALI (step 0) dari teks pesan + quote + konteks ruang.
-    // Kill-switch mati atau error router → fail-open ke 29 tool penuh
+    // Kill-switch mati atau error router → fail-open ke 31 tool penuh
     // (perilaku hari ini), tanpa `enable_extra_tools`.
     const routerContext: AgentToolRouterContext = {
       isGroup,
@@ -2500,7 +2510,10 @@ export class AllysseaAgentService implements Service {
     let lane: AgentLane = fastLaneClassification.fast ? 'fast' : 'full'
     const fullActiveToolNames = activeToolNames
     if (lane === 'fast') {
-      activeToolNames = [ENABLE_EXTRA_TOOLS_NAME]
+      // Ekspresi diri aktif langsung di fast lane: obrolan kasual
+      // adalah tempat stiker/foto spontan hidup; memanggilnya TIDAK
+      // mengeskalasi turn (eskalasi hanya lewat enable_extra_tools).
+      activeToolNames = [ENABLE_EXTRA_TOOLS_NAME, ...CHLONA_SELF_EXPRESSION_TOOLS]
       this.logger?.info(
         { lane, reason: fastLaneClassification.reason },
         'Agent turn routed to fast lane',
@@ -2709,7 +2722,8 @@ export class AllysseaAgentService implements Service {
     const fastSystemPrompt = [
       buildPersonaSystemPrompt({}, input.persona ?? DEFAULT_CHLONA_PERSONA),
       policyInstruction,
-      '[MODE OBROLAN CEPAT]: Jawab langsung, natural, dan ringkas sesuai persona. Kamu TIDAK punya tool data/fitur di langkah ini selain enable_extra_tools. Bila jawaban yang benar butuh data grup/arsip/orang/kanon, fitur command bot, pencarian, media, atau tulisan panjang/detail, JANGAN mengarang dan JANGAN menolak — panggil enable_extra_tools dengan nama tool yang paling relevan, lalu lanjutkan di langkah berikut. Untuk obrolan biasa dan pertanyaan umum pendek, jawab langsung tanpa tool.',
+      '[MODE OBROLAN CEPAT]: Jawab langsung, natural, dan ringkas sesuai persona. Kamu TIDAK punya tool data/fitur di langkah ini selain enable_extra_tools. Bila jawaban yang benar butuh data grup/arsip/orang/kanon, fitur command bot, pencarian, media, atau tulisan panjang/detail, JANGAN mengarang dan JANGAN menolak — panggil enable_extra_tools dengan nama tool yang paling relevan, lalu lanjutkan di langkah berikut. Untuk obrolan biasa dan pertanyaan umum pendek, jawab langsung tanpa tool. Pengecualian ekspresi diri: send_chlona_sticker dan send_chlona_portrait tersedia langsung di mode ini tanpa eskalasi.',
+      CHLONA_SELF_EXPRESSION_GUIDANCE,
       userSlotBlock,
       nicknameLine,
       episodicBlock,
@@ -4449,6 +4463,46 @@ export class AllysseaAgentService implements Service {
             describeFailure: describeDispatchFailure,
           }),
       }),
+      send_chlona_sticker: tool({
+        description: SEND_CHLONA_STICKER_DESCRIPTION,
+        inputSchema: z.object({
+          expression: z.string().min(1).max(80).describe('Slug ekspresi persis dari katalog stiker chibi dirimu.'),
+        }),
+        execute: async ({ expression }) => {
+          const result = await executeSendChlonaSticker(
+            { expression },
+            {
+              chatJid: input.message.remoteJid,
+              contextPolicy: input.contextPolicy,
+              sendMedia: input.whatsapp?.sendMedia
+                ? (remoteJid, payload) => input.whatsapp!.sendMedia!(remoteJid, payload)
+                : undefined,
+            },
+          )
+          if (result.ok) toolsCalled.push('send_chlona_sticker')
+          return result
+        },
+      }),
+      send_chlona_portrait: tool({
+        description: SEND_CHLONA_PORTRAIT_DESCRIPTION,
+        inputSchema: z.object({
+          caption: z.string().max(200).optional().describe('Satu kalimat pendek suaramu mencerminkan mood; boleh kosong.'),
+        }),
+        execute: async ({ caption }) => {
+          const result = await executeSendChlonaPortrait(
+            { caption },
+            {
+              chatJid: input.message.remoteJid,
+              contextPolicy: input.contextPolicy,
+              sendMedia: input.whatsapp?.sendMedia
+                ? (remoteJid, payload) => input.whatsapp!.sendMedia!(remoteJid, payload)
+                : undefined,
+            },
+          )
+          if (result.ok) toolsCalled.push('send_chlona_portrait')
+          return result
+        },
+      }),
     }
 
     // Fase 3 (mengganti P3.3): rem pengulangan tool per (tool + argumen)
@@ -4464,7 +4518,7 @@ export class AllysseaAgentService implements Service {
     const toolCallCap = new ToolCallCap()
     const isSoftToolFailure = (result: unknown): boolean =>
       typeof result === 'object' && result !== null && (result as { ok?: unknown }).ok === false
-    // Fase 2 (R2): SEMUA 29 tool dibungkus cap seperti biasa.
+    // Fase 2 (R2): SEMUA 31 tool dibungkus cap seperti biasa.
     // Pembatasan per langkah BUKAN di sini, melainkan via `activeTools`
     // (top-level streamText untuk step 0 + prepareStep untuk langkah
     // berikut): `activeTools` hanya boleh memilih dari tool yang
@@ -4708,7 +4762,7 @@ export class AllysseaAgentService implements Service {
           tools: cappedAgentTools,
           // Fase 2 (R2): hanya set aktif turn ini yang dikirim di
           // step 0. Bila router mati, activeTools dibiarkan undefined
-          // (29 tool penuh, perilaku hari ini).
+          // (31 tool penuh, perilaku hari ini).
           ...(routerEnabled ? { activeTools: [...initialActiveTools] } : {}),
           ...(forceMentionTool && !isFastRun
             ? { toolChoice: { type: 'tool' as const, toolName: 'who_mentioned' } }
@@ -4802,7 +4856,7 @@ export class AllysseaAgentService implements Service {
             // Fase 2 (R2): `activeTools` per langkah — set dasar turn ini,
             // ditambah tool yang dibuka lewat `enable_extra_tools` di
             // langkah sebelumnya (composeActiveTools). Bila router mati,
-            // activeTools dibiarkan undefined (29 tool penuh).
+            // activeTools dibiarkan undefined (31 tool penuh).
             const escalated = routerEnabled
               ? composeActiveTools(fullActiveToolNames, steps)
               : undefined
