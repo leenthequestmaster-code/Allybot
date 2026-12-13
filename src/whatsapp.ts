@@ -53,6 +53,34 @@ import type { RedisService } from './redis.js'
 import { isGroupJid } from './framework/validation.js'
 import { decideOutputText } from './services/output-formatter.js'
 
+
+/** Identitas companion standar: WhatsApp menolak platform WEB/non-standar sejak akhir 2026. */
+export function companionBrowser(): [string, string, string] {
+  return Browsers.macOS('Chrome') as [string, string, string]
+}
+
+/** Pairing code hanya boleh diminta sekali per sesi socket (generation). */
+export class PairingCodeGuard {
+  private attemptedGeneration = -1
+  tryAcquire(generation: number): boolean {
+    if (this.attemptedGeneration === generation) return false
+    this.attemptedGeneration = generation
+    return true
+  }
+}
+
+/** Detail error pairing tanpa nomor/JID, untuk diagnosis penolakan tautan. */
+export function describePairingError(error: unknown): Record<string, unknown> {
+  const e = error as Record<string, any> | null
+  const out: Record<string, unknown> = {}
+  if (e?.name) out.name = String(e.name)
+  if (e?.message) out.message = String(e.message).slice(0, 300)
+  const code = e?.output?.statusCode ?? e?.statusCode ?? e?.code
+  if (code !== undefined) out.statusCode = code
+  if (e?.data) out.data = JSON.stringify(e.data).slice(0, 300)
+  return out
+}
+
 /** JID chat pribadi (bukan grup/status/broadcast/newsletter). */
 export function isDmJid(jid: string): boolean {
   return jid.endsWith('@s.whatsapp.net') || jid.endsWith('@lid')
@@ -673,6 +701,7 @@ export class WhatsAppConnection implements WhatsAppPort, NativeQuickReplyTranspo
   private stopping = false
   private failures = 0
   private generation = 0
+  private readonly pairingCodeGuard = new PairingCodeGuard()
   private status: CoreConnectionStatus = 'idle'
   private readonly retryCounterCache: CacheStore
   private watchdogTimer: NodeJS.Timeout | undefined
@@ -1694,7 +1723,7 @@ export class WhatsAppConnection implements WhatsAppPort, NativeQuickReplyTranspo
       const socket = makeWASocket({
         version: waVersion,
         auth: { creds, keys },
-        browser: Browsers.ubuntu('Allybot'),
+        browser: companionBrowser(),
         markOnlineOnConnect: true,
         syncFullHistory: false,
         shouldSyncHistoryMessage: () => this.config.ENABLE_HISTORY_SYNC,
@@ -1728,13 +1757,20 @@ export class WhatsAppConnection implements WhatsAppPort, NativeQuickReplyTranspo
     generation: number,
     logger: AppLogger,
   ): void {
+    const ws = (socket as unknown as { ws?: { on?: (ev: string, fn: (node: any) => void) => void } }).ws
+    ws?.on?.('CB:notification,type:companion_reg_refresh', (node: any) => {
+      logger.info({ stanza: 'companion_reg_refresh', attrKeys: Object.keys(node?.attrs ?? {}) }, 'pairing stanza received')
+    })
+    ws?.on?.('CB:stream:error', (node: any) => {
+      logger.warn({ stanza: 'stream:error', attrs: node?.attrs ?? {} }, 'pairing stanza received')
+    })
     socket.ev.process(async (events: Partial<BaileysEventMap>) => {
       if (this.socket !== socket || generation !== this.generation) return
       this.lastActivityAt = Date.now()
 
       const connectionUpdate = events['connection.update']
       if (connectionUpdate) {
-        await this.handleConnectionUpdate(socket, creds, connectionUpdate, logger)
+        await this.handleConnectionUpdate(socket, creds, connectionUpdate, logger, generation)
         if (connectionUpdate.connection) {
           await this.emitConnectionState({ status: this.status, at: Date.now() })
         }
@@ -1800,6 +1836,7 @@ export class WhatsAppConnection implements WhatsAppPort, NativeQuickReplyTranspo
     creds: ReturnType<SqliteStorage['loadCreds']>,
     update: BaileysEventMap['connection.update'],
     logger: AppLogger,
+    generation: number,
   ): Promise<void> {
     const { connection, lastDisconnect, qr } = update
 
@@ -1809,7 +1846,7 @@ export class WhatsAppConnection implements WhatsAppPort, NativeQuickReplyTranspo
         formatQr(qr)
       }
 
-      if (this.config.PAIRING_ENABLED && this.config.PAIRING_PHONE_NUMBER) {
+      if (this.config.PAIRING_ENABLED && this.config.PAIRING_PHONE_NUMBER && this.pairingCodeGuard.tryAcquire(generation)) {
         try {
           const code = await withTimeout(
             socket.requestPairingCode(this.config.PAIRING_PHONE_NUMBER),
@@ -1818,7 +1855,7 @@ export class WhatsAppConnection implements WhatsAppPort, NativeQuickReplyTranspo
           )
           logger.info({ pairingCode: code }, 'pairing code generated')
         } catch (error) {
-          logger.error({ err: error }, 'pairing code request failed')
+          logger.error({ pairingError: describePairingError(error) }, 'pairing code request failed')
         }
       }
     }
@@ -1844,7 +1881,7 @@ export class WhatsAppConnection implements WhatsAppPort, NativeQuickReplyTranspo
 
     this.socket = undefined
     const statusCode = statusCodeFromError(lastDisconnect?.error)
-    logger.warn({ statusCode }, 'WhatsApp connection closed')
+    logger.warn({ statusCode, pairingError: describePairingError(lastDisconnect?.error) }, 'WhatsApp connection closed')
 
     if (this.stopping) return
 
