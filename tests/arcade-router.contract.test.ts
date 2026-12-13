@@ -2265,7 +2265,7 @@ describe('Werewolf v2 Wave 2 Orchestrator, Arena Gate, Recovery & Award Ceremony
     }
   });
 
-  test('werewolf-arena-gate: spectator delete + DM cooldown + collective reminder, media/forward 2x warn-to-eliminate, quotedMedia allowed, @lid alias & vote block', async () => {
+  test('werewolf-arena-gate: spectator delete + no DM + collective reminder, media/forward 2x warn-to-eliminate, quotedMedia allowed, @lid alias & vote block', async () => {
     const p2Lid = '777000222@lid';
     const spec1 = '6289990001@s.whatsapp.net';
     const spec2 = '6289990002@s.whatsapp.net';
@@ -2319,18 +2319,18 @@ describe('Werewolf v2 Wave 2 Orchestrator, Arena Gate, Recovery & Award Ceremony
       assert.equal(blockedVote.allowed, false);
       assert.match(h.groupTexts[h.groupTexts.length - 1].text, /belum dibuka|diskusi/i);
 
-      // 3. Spectators: delete via rawKey, DM warning w/ 180s cooldown, collective reminder on 3 distinct spectators
+      // 3. Spectators: delete via rawKey, NO DM to non-players (anti-spam PR #130), collective reminder on 3 distinct spectators
       const rawKey1 = { id: 'SPEC-1', remoteJid: GROUP, participant: spec1, fromMe: false };
       const s1a = await h.evaluateGate({ senderJid: spec1, text: 'hai', rawKey: rawKey1 });
       assert.equal(s1a.allowed, false);
       assert.deepEqual(h.deletedKeys[h.deletedKeys.length - 1].key, rawKey1);
       const spec1DmsBefore = h.dmTexts.filter((d) => d.to === spec1).length;
-      assert.equal(spec1DmsBefore, 1);
+      assert.equal(spec1DmsBefore, 0);
 
-      // Repeat within 180s -> deleted, but NO duplicate DM warning
+      // Repeat -> deleted, still NO DM to spectator
       const s1b = await h.evaluateGate({ senderJid: spec1, text: 'hai lagi' });
       assert.equal(s1b.allowed, false);
-      assert.equal(h.dmTexts.filter((d) => d.to === spec1).length, 1);
+      assert.equal(h.dmTexts.filter((d) => d.to === spec1).length, 0);
 
       // 2 more distinct spectators -> triggers collective group reminder (3 distinct within 30s)
       await h.evaluateGate({ senderJid: spec2, text: 'nonton ah' });
