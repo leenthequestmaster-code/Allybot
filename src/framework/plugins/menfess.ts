@@ -265,7 +265,7 @@ export function createMenfessPlugin(
               '• *Zero-Knowledge:* Nomor tidak disimpan dalam teks biasa (AES-GCM + HMAC).',
               '• *Dukungan Media Penuh:* Kirim teks, gambar/foto, video, audio/VN, stiker, hingga dokumen.',
               '• *Privasi Foto:* EXIF GPS/metadata foto otomatis dilucuti.',
-              '• *Sticky Session:* Balas langsung chat tanpa perintah khusus selama 24 jam.',
+              '• *Sesi balas langsung:* Balas langsung chat tanpa perintah khusus selama 24 jam.',
               '• Ketik `!stopmenfess` untuk mengakhiri sesi obrolan (satu pihak berhenti, sesi selesai sepenuhnya).',
               '• Ketik `!blockmenfess` jika kamu menerima pesan spam/gangguan.',
               '• Ketik `!offmenfess` untuk menonaktifkan penerimaan pesan menfess dari siapapun (Do Not Disturb).',

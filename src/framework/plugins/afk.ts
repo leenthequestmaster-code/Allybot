@@ -62,7 +62,7 @@ function mentionSourceLines(mention: AfkMentionRecord): string[] {
   // Privacy: message/quoted content is no longer stored with mentions, so only
   // the group context is rendered.
   return [
-    `↳ *Grup* : ${mention.groupName || (isGroupJid(mention.chatJid) ? mention.chatJid : 'Personal')}`,
+    `↳ *Grup* : ${mention.groupName || (isGroupJid(mention.chatJid) ? 'Grup' : 'Personal')}`,
   ]
 }
 
@@ -200,7 +200,7 @@ function structuredMentionForward(
       // terstruktur tidak pernah menampilkan JID (bumbu dapur).
       {
         label: 'Grup',
-        value: mention.groupName || (isGroupJid(mention.chatJid) ? 'Grup WhatsApp' : 'Personal'),
+        value: mention.groupName || (isGroupJid(mention.chatJid) ? 'Grup' : 'Personal'),
       },
       { label: 'Alasan AFK', value: record.reason },
     ],

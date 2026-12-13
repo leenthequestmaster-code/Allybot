@@ -469,7 +469,7 @@ export class VideoService {
       const waitSec = Math.ceil((this.cooldownMs - diff) / 1_000)
       return {
         allowed: false,
-        reason: `Status: Diproses\nTunggu ${waitSec} detik sebelum membuat video berikutnya.`,
+        reason: `⏳ Sedang diproses\nTunggu ${waitSec} detik sebelum membuat video berikutnya.`,
         remaining: 0,
       }
     }
@@ -498,7 +498,7 @@ export class VideoService {
     if (daily.count >= this.dailyLimit) {
       return {
         allowed: false,
-        reason: `Status: Gagal\nBatas harian ${this.dailyLimit} video telah tercapai. Kuota diperbarui besok.`,
+        reason: `❌ Belum berhasil\nJatah harian ${this.dailyLimit} video telah tercapai. Jatah diperbarui besok.`,
         remaining: 0,
       }
     }
@@ -580,18 +580,18 @@ export class VideoService {
 
     const quota = this.checkQuota(senderJid)
     if (!quota.allowed) {
-      throw new Error(quota.reason ?? 'Status: Gagal\nBatas kuota pembuatan video tercapai.')
+      throw new Error(quota.reason ?? '❌ Belum berhasil\nJatah pembuatan video hari ini sudah habis.')
     }
 
     if (this.outstandingFor(senderJid) >= this.maxQueuePerUser) {
       throw new Error(
-        `Status: Gagal\nAntrean video penuh untuk kamu (maks. ${this.maxQueuePerUser} video berjalan/menunggu). Tunggu video sebelumnya selesai dulu.`,
+        `❌ Belum berhasil\nAntrean video penuh untuk kamu (maks. ${this.maxQueuePerUser} video berjalan/menunggu). Tunggu video sebelumnya selesai dulu.`,
       )
     }
 
     if (this.queueSize >= this.maxQueueGlobal) {
       throw new Error(
-        `Status: Gagal\nAntrean video sedang penuh (maks. ${this.maxQueueGlobal} video). Coba lagi beberapa menit lagi.`,
+        `❌ Belum berhasil\nAntrean video sedang penuh (maks. ${this.maxQueueGlobal} video). Coba lagi beberapa menit lagi.`,
       )
     }
 

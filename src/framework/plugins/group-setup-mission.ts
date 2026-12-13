@@ -20,8 +20,8 @@ import {
 } from '../../services/output-formatter.js'
 import { renderGroupFrame } from '../../services/output-templates-group-moderation.js'
 
-const INITIAL_PROMPT = renderGroupFrame('Group Setup Mission Dimulai', [
-  '▸ Group Setup Mission dimulai. Kirim aturan grup, atau ketik `skip` untuk melewati.',
+const INITIAL_PROMPT = renderGroupFrame('Penyiapan Grup Dimulai', [
+  '▸ Penyiapan grup dimulai. Kirim aturan grup, atau ketik `lewati` untuk melewati.',
 ])
 
 export function createGroupSetupMissionPlugin(whatsapp: WhatsAppPort): Plugin {
@@ -59,7 +59,7 @@ export function createGroupSetupMissionPlugin(whatsapp: WhatsAppPort): Plugin {
       unregisterCommand = context.commands.register({
         name: 'groupsetup',
         aliases: ['setupgroup'],
-        description: 'Start or resume the persistent group setup mission',
+        description: 'Mulai atau lanjutkan penyiapan grup',
         category: 'group',
         menuOrder: 30,
         permission: 'group.admin',
@@ -69,8 +69,8 @@ export function createGroupSetupMissionPlugin(whatsapp: WhatsAppPort): Plugin {
           if (!isGroupJid(groupJid)) {
             await replyStructured(
               commandContext,
-              { kind: 'error', message: 'Group Setup Mission hanya dapat digunakan di dalam grup.' },
-              'Group Setup Mission hanya dapat digunakan di dalam grup.',
+              { kind: 'error', message: 'Penyiapan grup hanya dapat digunakan di dalam grup.' },
+              'Penyiapan grup hanya dapat digunakan di dalam grup.',
             )
             return
           }
@@ -80,10 +80,10 @@ export function createGroupSetupMissionPlugin(whatsapp: WhatsAppPort): Plugin {
               commandContext,
               {
                 kind: 'error',
-                message: 'Pengirim tidak terdeteksi; mission tidak dapat dimulai.',
+                message: 'Identitas pengirim tidak terdeteksi; penyiapan grup tidak dapat dimulai.',
                 nextStep: 'Kirim ulang perintahnya dari dalam grup.',
               },
-              'JID pengirim tidak tersedia; mission tidak dapat dimulai.',
+              'Identitas pengirim tidak tersedia; penyiapan grup tidak dapat dimulai.',
             )
             return
           }
@@ -92,8 +92,8 @@ export function createGroupSetupMissionPlugin(whatsapp: WhatsAppPort): Plugin {
           if (!current && requestedCancel) {
             await replyStructured(
               commandContext,
-              { kind: 'error', message: 'Tidak ada Group Setup Mission aktif untuk dibatalkan.' },
-              'Tidak ada Group Setup Mission aktif untuk dibatalkan.',
+              { kind: 'error', message: 'Tidak ada penyiapan grup aktif untuk dibatalkan.' },
+              'Tidak ada penyiapan grup aktif untuk dibatalkan.',
             )
             return
           }
@@ -101,18 +101,18 @@ export function createGroupSetupMissionPlugin(whatsapp: WhatsAppPort): Plugin {
             if (requestedCancel) {
               const cancelled = engine?.cancel(current.id, actorJid, current.revision)
               if (cancelled) {
-                await commandContext.reply(renderGroupFrame('Group Setup Mission Dibatalkan', [
-                  '▸ Group Setup Mission dibatalkan.',
+                await commandContext.reply(renderGroupFrame('Penyiapan Grup Dibatalkan', [
+                  '▸ Penyiapan grup dibatalkan.',
                 ]))
               } else {
                 await replyStructured(
                   commandContext,
                   {
                     kind: 'error',
-                    message: 'Mission berubah bersamaan dengan request.',
+                    message: 'Data penyiapan berubah bersamaan dengan permintaan lain.',
                     nextStep: 'Coba lagi.',
                   },
-                  'Mission berubah bersamaan dengan request; coba lagi.',
+                  'Data penyiapan berubah bersamaan dengan permintaan lain; coba lagi.',
                 )
               }
               return
@@ -134,10 +134,10 @@ export function createGroupSetupMissionPlugin(whatsapp: WhatsAppPort): Plugin {
               commandContext,
               {
                 kind: 'error',
-                message: 'Mission engine belum siap.',
+                message: 'Penyiapan grup belum siap.',
                 nextStep: 'Coba lagi sebentar.',
               },
-              'Mission engine belum siap. Coba lagi sebentar.',
+              'Penyiapan grup belum siap. Coba lagi sebentar.',
             )
             return
           }
@@ -181,9 +181,9 @@ export function createGroupSetupMissionPlugin(whatsapp: WhatsAppPort): Plugin {
           message.remoteJid,
           {
             kind: 'error',
-            message: 'Akses Group Setup Mission dicabut karena kamu bukan admin grup lagi.',
+            message: 'Akses penyiapan grup dicabut karena kamu bukan admin grup lagi.',
           },
-          'Akses Group Setup Mission dicabut karena kamu bukan admin grup lagi.',
+          'Akses penyiapan grup dicabut karena kamu bukan admin grup lagi.',
           { category: 'group', command: 'groupsetup', logger },
         )
         return

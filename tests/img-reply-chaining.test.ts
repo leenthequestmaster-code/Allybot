@@ -136,16 +136,16 @@ describe('reply-chaining edit gambar', () => {
       quotedMedia: { kind: 'image', mimeType: 'image/jpeg' },
       quotedMessageId: 'img-bot-2',
     }))
-    assert.match(whatsapp.sent.at(-1)!.text, /menolak mengedit/)
+    assert.match(whatsapp.sent.at(-1)!.text, /belum bisa diedit/)
   })
 
   test('klasifikasi pesan gagal per kelas', () => {
     const withKind = (kind: string) => Object.assign(new Error('x'), { imageErrorKind: kind })
     assert.match(imgFailureUserMessage(new Error('NO_IMAGE'), 'i2i'), /tidak bisa dibaca/)
     assert.match(imgFailureUserMessage(withKind('invalid-reference'), 'i2i'), /tidak bisa dibaca/)
-    assert.match(imgFailureUserMessage(withKind('limit'), 't2i'), /Kuota/)
-    assert.match(imgFailureUserMessage(withKind('auth'), 'i2i'), /sesi provider/)
-    assert.match(imgFailureUserMessage(withKind('timeout'), 't2i'), /kehabisan waktu/)
+    assert.match(imgFailureUserMessage(withKind('limit'), 't2i'), /Jatah/)
+    assert.match(imgFailureUserMessage(withKind('auth'), 'i2i'), /Layanan gambar sedang tidak tersedia/)
+    assert.match(imgFailureUserMessage(withKind('timeout'), 't2i'), /lambat atau terputus/)
     assert.match(imgFailureUserMessage(new Error('lain'), 'i2i'), /Gagal memproses gambar/)
   })
 

@@ -97,7 +97,7 @@ test('!menu mengirim satu thumbnail dengan biodata dan ringkasan kategori menu',
   assert.ok(whatsapp.media[0].payload.data.length > 1000)
   assert.match(whatsapp.media[0].payload.caption, /`Allybot Menu`/)
   assert.match(whatsapp.media[0].payload.caption, /Nama : \*Allybot\*/)
-  assert.match(whatsapp.media[0].payload.caption, /TOOLS/)
+  assert.match(whatsapp.media[0].payload.caption, /ALAT BANTU/)
   assert.doesNotMatch(whatsapp.media[0].payload.caption, /DEVELOPER/)
 })
 
@@ -108,7 +108,7 @@ test('!menu fallback ke satu pesan teks jika thumbnail tidak tersedia atau gagal
   await unavailableRegistry.dispatch(message('text-menu', '120363012345678902@g.us', '!menu'))
   assert.equal(unavailableWhatsapp.sent.length, 1)
   assert.match(unavailableWhatsapp.sent[0].text, /`Allybot Menu`/)
-  assert.match(unavailableWhatsapp.sent[0].text, /TOOLS/)
+  assert.match(unavailableWhatsapp.sent[0].text, /ALAT BANTU/)
 
   const failedWhatsapp = fakeWhatsapp({ media: true, mediaFailure: true })
   const { registry: failedRegistry } = createRegistry(failedWhatsapp)
@@ -127,7 +127,7 @@ test('navigasi kategori angka & nama menampilkan submenu dengan deskripsi dan in
 
   await registry.dispatch(message('main', '120363012345678904@g.us', '!menu'))
   assert.match(whatsapp.sent[0].text, /\[1\] 👥 GROUP/)
-  assert.match(whatsapp.sent[0].text, /\[2\] 🧰 TOOLS/)
+  assert.match(whatsapp.sent[0].text, /\[2\] 🧰 ALAT BANTU/)
 
   await registry.dispatch(message('first-submenu', '120363012345678904@g.us', '!menu 1'))
   assert.match(whatsapp.sent[1].text, /GROUP/)
@@ -135,7 +135,7 @@ test('navigasi kategori angka & nama menampilkan submenu dengan deskripsi dan in
   assert.doesNotMatch(whatsapp.sent[1].text, /!ping/)
 
   await registry.dispatch(message('second-submenu', '120363012345678904@g.us', '!menu 2'))
-  assert.match(whatsapp.sent[2].text, /TOOLS/)
+  assert.match(whatsapp.sent[2].text, /ALAT BANTU/)
   assert.match(whatsapp.sent[2].text, /!ping/)
 
   await registry.dispatch(message('unknown-keyword', '120363012345678904@g.us', '!menu unknowncat'))
@@ -189,10 +189,10 @@ test('kategori admin/moderasi hanya tampil untuk admin grup dan disembunyikan un
   registerCommand(registry, 'ping', 'general', 'Check latency')
 
   await registry.dispatch({ id: 'm-1', remoteJid: groupJid, senderJid: memberJid, text: '!menu', timestamp: Date.now(), fromMe: false })
-  assert.doesNotMatch(whatsapp.sent.at(-1)?.text ?? '', /ADMIN TOOLS/)
+  assert.doesNotMatch(whatsapp.sent.at(-1)?.text ?? '', /PENGURUS/)
 
   await registry.dispatch({ id: 'm-2', remoteJid: groupJid, senderJid: adminJid, text: '!menu', timestamp: Date.now(), fromMe: false })
-  assert.match(whatsapp.sent.at(-1)?.text ?? '', /ADMIN TOOLS/)
+  assert.match(whatsapp.sent.at(-1)?.text ?? '', /PENGURUS/)
 })
 
 test('menu mengikuti effective prefix tanpa mengandalkan nama kategori', async () => {
@@ -253,11 +253,11 @@ test('!menu <category> menampilkan deskripsi singkat per command, list ganti kat
   assert.equal(relayed.length, 1)
   const im = relayed[0].msg.interactiveMessage
   assert.ok(im)
-  assert.match(im.body?.text, /TOOLS/)
-  assert.match(im.body?.text, /command tersedia/)
+  assert.match(im.body?.text, /ALAT BANTU/)
+  assert.match(im.body?.text, /perintah tersedia/)
   assert.match(im.body?.text, /!ping/)
   assert.match(im.body?.text, /_.*_/)
-  assert.match(im.body?.text, /╔═◆ \*Menu TOOLS\* ◆═╗/)
+  assert.match(im.body?.text, /╔═◆ \*Menu ALAT BANTU\* ◆═╗/)
   assert.match(im.body?.text, /\*© Allyssea Roleplay Community\*/)
   assert.doesNotMatch(im.body?.text, /Versi :/)
 
@@ -422,7 +422,7 @@ test('submenu: loading 0% -> bar 100% + submenu -> loading diedit siap, tanpa VN
   await registry.dispatch(message('menu-loading-sub', '120363012345678911@g.us', '!menu 1'))
 
   assert.equal(whatsapp.events[0].text, MENU_LOADING_TEXT)
-  assert.ok(whatsapp.events.some((e) => e.type === 'text' && /TOOLS/.test(e.text)), 'submenu terkirim')
+  assert.ok(whatsapp.events.some((e) => e.type === 'text' && /ALAT BANTU/.test(e.text)), 'submenu terkirim')
   assert.deepEqual(editTexts(whatsapp), [...FULL_PROGRESS_EDITS, MENU_READY_TEXT])
   assert.equal(whatsapp.media.length, 0)
   assert.equal(synthCalls, 0)

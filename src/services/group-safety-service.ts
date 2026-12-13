@@ -546,7 +546,7 @@ export class GroupSafetyService implements Service {
         try {
           await wa.sendText(
             params.groupJid,
-            `🚨 @${bare.split('@')[0]} mencapai batas ${activeCount}/${limit} peringatan pada status *SP 2* → masuk *SP ${nextSp}* (di luar wewenang bot). Member di-mute 30 menit & dieskalasikan ke Staf.`,
+            `🚨 @${bare.split('@')[0]} mencapai batas ${activeCount}/${limit} peringatan pada status *SP 2* → masuk *SP ${nextSp}* (di luar wewenang bot). Member dibisukan 30 menit & diteruskan ke Staf.`,
             { mentions: [params.targetJid] },
           )
         } catch {}

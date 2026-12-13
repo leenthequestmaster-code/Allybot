@@ -352,7 +352,7 @@ test('!listdonatur handles empty list and missing quota service honestly', async
       timestamp: Date.now(),
       fromMe: false,
     })
-    assert.match(sent.at(-1)?.text ?? '', /Layanan quota tidak aktif/)
+    assert.match(sent.at(-1)?.text ?? '', /Layanan batas pemakaian belum aktif/)
   } finally {
     rmSync(root, { recursive: true, force: true })
   }

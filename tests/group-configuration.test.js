@@ -180,31 +180,31 @@ test('prefix configuration remains validated, group-scoped, and persistent', asy
     assert.equal(core.sent[0].text, 'Command ini khusus admin')
 
     await core.emitMessage(message('admin-prefix', groupA, adminJid, '!setprefix ##'))
-    assert.match(core.sent[1].text, /Prefix grup berhasil diubah menjadi `##`/)
+    assert.match(core.sent[1].text, /Awalan perintah grup berhasil diubah menjadi `##`/)
 
     await core.emitMessage(message('old-prefix', groupA, adminJid, '!prefix'))
-    assert.match(core.sent[2].text, /Prefix [Aa]ktif.*##/i)
+    assert.match(core.sent[2].text, /Awalan aktif.*##/i)
 
     await core.emitMessage(message('new-prefix', groupA, adminJid, '##prefix'))
-    assert.match(core.sent[3].text, /Prefix [Aa]ktif.*##/i)
+    assert.match(core.sent[3].text, /Awalan aktif.*##/i)
 
     await core.emitMessage(message('invalid-prefix', groupA, adminJid, '##setprefix abc'))
-    assert.match(core.sent[4].text, /Prefix harus terdiri/)
+    assert.match(core.sent[4].text, /Awalan perintah harus terdiri/)
 
     await core.emitMessage(message('change-prefix', groupA, adminJid, '##setprefix ??'))
-    assert.match(core.sent[5].text, /Prefix grup berhasil diubah menjadi `\?\?`/)
+    assert.match(core.sent[5].text, /Awalan perintah grup berhasil diubah menjadi `\?\?`/)
     await app.stop()
 
     core.sent = []
     app = createApp(core, databasePath)
     await app.start()
     await core.emitMessage(message('after-restart', groupA, adminJid, '??prefix'))
-    assert.match(core.sent[0].text, /Prefix [Aa]ktif.*\?\?/i)
+    assert.match(core.sent[0].text, /Awalan aktif.*\?\?/i)
     await core.emitMessage(message('fallback-prefix', groupA, adminJid, '!prefix'))
-    assert.match(core.sent[1].text, /Prefix [Aa]ktif.*\?\?/i)
+    assert.match(core.sent[1].text, /Awalan aktif.*\?\?/i)
 
     await core.emitMessage(message('reset-prefix', groupA, adminJid, '??setprefix default'))
-    assert.match(core.sent[2].text, /dikembalikan ke prefix global/)
+    assert.match(core.sent[2].text, /dikembalikan ke awalan bawaan/)
     await app.stop()
   } finally {
     if (app.state.phase !== 'stopped') await app.stop()

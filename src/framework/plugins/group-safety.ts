@@ -37,12 +37,44 @@ function shorten(value: string): string {
   return value.length > MAX_RENDERED_REASON ? `${value.slice(0, MAX_RENDERED_REASON - 3)}...` : value
 }
 
+const WARNING_STATUS_LABELS: Readonly<Record<string, string>> = {
+  active: 'aktif',
+  revoked: 'dicabut',
+  expired: 'kedaluwarsa',
+}
+
+const CASE_STATUS_LABELS: Readonly<Record<string, string>> = {
+  open: 'terbuka',
+  claimed: 'diambil alih',
+  resolved: 'diselesaikan',
+  dismissed: 'ditutup',
+  appealed: 'banding',
+}
+
+const RULE_LABELS: Readonly<Record<string, string>> = {
+  'anti-link': 'tautan terlarang',
+  'anti-spam': 'pesan beruntun',
+  'member.report': 'laporan member',
+}
+
+export function safetyStatusLabel(status: string): string {
+  return CASE_STATUS_LABELS[status] ?? WARNING_STATUS_LABELS[status] ?? 'tidak diketahui'
+}
+
+export function safetyRuleLabel(ruleId: string): string {
+  return RULE_LABELS[ruleId] ?? 'aturan grup'
+}
+
+export function safetyModeLabel(mode: string): string {
+  return mode === 'dry-run' ? 'mode uji tanpa tindakan' : 'mati'
+}
+
 function formatWarning(warning: WarningRecord): string {
-  return `▪ [${warning.id.slice(0, 8)}] @${warning.targetJid.split('@')[0]} (${warning.status}) — ${shorten(warning.reason)}`
+  return `▪ Kode peringatan ${warning.id.slice(0, 8)} — @${warning.targetJid.split('@')[0]} (${safetyStatusLabel(warning.status)}) — ${shorten(warning.reason)}`
 }
 
 function formatCase(record: ModerationCaseRecord): string {
-  return `▪ [${record.id.slice(0, 8)}] [${record.status.toUpperCase()}] ${record.ruleId} — @${record.targetJid.split('@')[0]} — ${shorten(record.reason)}`
+  return `▪ Kode kasus ${record.id.slice(0, 8)} — ${safetyStatusLabel(record.status)} — aturan ${safetyRuleLabel(record.ruleId)} — @${record.targetJid.split('@')[0]} — ${shorten(record.reason)}`
 }
 
 function isAdmin(metadata: WhatsAppGroupMetadata, jid: string | undefined): boolean {
@@ -63,7 +95,7 @@ function findCaseByPrefix(service: GroupSafetyService, group: string, prefix: st
 }
 
 function modeHelp(prefix: string): string {
-  return `Format: ${prefix}setsafety <dry-run|off>\nDry-run hanya mencatat deteksi tanpa tindakan otomatis.`
+  return `Format: ${prefix}setsafety <dry-run|off>\nMode uji tanpa tindakan (dry-run) hanya mencatat deteksi tanpa tindakan otomatis.`
 }
 
 export function createGroupSafetyPlugin(whatsapp: WhatsAppPort): Plugin {
@@ -73,34 +105,34 @@ export function createGroupSafetyPlugin(whatsapp: WhatsAppPort): Plugin {
     load(context) {
       context.commands.register({
         name: 'safety',
-        description: 'Show group safety mode',
+        description: 'Lihat mode keamanan grup',
         category: 'moderation',
         menuOrder: 1,
         handler: async (commandContext) => {
           const group = requireGroup(commandContext.message)
           if (!group) {
-            await commandContext.reply('Command ini hanya dapat digunakan di dalam grup WhatsApp.')
+            await commandContext.reply('Perintah ini hanya dapat digunakan di dalam grup WhatsApp.')
             return
           }
           const settings = safetyService(commandContext).getMode(group)
-          await commandContext.reply(renderModerationFrame('Status Group Safety', [
-            moderationField('Mode', `*${settings.mode}*`),
+          await commandContext.reply(renderModerationFrame('Status Keamanan Grup', [
+            moderationField('Mode', `*${safetyModeLabel(settings.mode)}*`),
             ...moderationSinceLines(settings.updatedAt),
-            moderationNote(`Aktifkan dry-run dengan: ${commandContext.prefix}setsafety dry-run`),
+            moderationNote(`Aktifkan mode uji tanpa tindakan dengan: ${commandContext.prefix}setsafety dry-run`),
           ], { footer: true }))
         },
       })
 
       context.commands.register({
         name: 'setsafety',
-        description: 'Enable or disable group safety dry-run',
+        description: 'Aktifkan atau matikan mode uji keamanan grup tanpa tindakan',
         category: 'moderation',
         menuOrder: 2,
         permission: permissionNames.groupAdmin,
         handler: async (commandContext) => {
           const group = requireGroup(commandContext.message)
           if (!group) {
-            await commandContext.reply('Command ini hanya dapat digunakan di dalam grup WhatsApp.')
+            await commandContext.reply('Perintah ini hanya dapat digunakan di dalam grup WhatsApp.')
             return
           }
           const mode = commandContext.args[0]?.toLowerCase()
@@ -110,23 +142,23 @@ export function createGroupSafetyPlugin(whatsapp: WhatsAppPort): Plugin {
           }
           const actor = actorJid(commandContext.message, commandContext.whatsapp)
           if (!actor) {
-            await commandContext.reply('Identitas actor tidak tersedia; perubahan safety ditolak.')
+            await commandContext.reply('Identitas pengirim tidak tersedia; perubahan keamanan grup ditolak.')
             return
           }
           const current = safetyService(commandContext).getMode(group)
           if (current.mode === mode) {
             await commandContext.reply(renderModerationAlreadyMode(
-              'Mode Group Safety Sudah Sama',
-              'Mode Group Safety',
-              mode,
+              'Mode Keamanan Grup Sudah Sama',
+              'Mode keamanan grup',
+              safetyModeLabel(mode),
               current.updatedAt,
             ))
             return
           }
           const record = safetyService(commandContext).setMode(group, mode, actor)
-          await commandContext.reply(renderModerationFrame('Mode Group Safety Diubah', [
-            `▪ Mode Group Safety sekarang: *${record.mode}*.`,
-            moderationField('Sebelumnya', `*${current.mode}*`),
+          await commandContext.reply(renderModerationFrame('Mode Keamanan Grup Diubah', [
+            `▪ Mode keamanan grup sekarang: *${safetyModeLabel(record.mode)}*.`,
+            moderationField('Sebelumnya', `*${safetyModeLabel(current.mode)}*`),
             ...moderationSinceLines(record.updatedAt),
           ]))
         },
@@ -134,14 +166,14 @@ export function createGroupSafetyPlugin(whatsapp: WhatsAppPort): Plugin {
 
       context.commands.register({
         name: 'warn',
-        description: 'Issue an auditable warning to a group member',
+        description: 'Beri peringatan tercatat kepada member grup',
         category: 'moderation',
         menuOrder: 3,
         permission: permissionNames.groupAdmin,
         handler: async (commandContext) => {
           const group = requireGroup(commandContext.message)
           if (!group) {
-            await commandContext.reply('Command ini hanya dapat digunakan di dalam grup WhatsApp.')
+            await commandContext.reply('Perintah ini hanya dapat digunakan di dalam grup WhatsApp.')
             return
           }
           const target = targetJid(commandContext.message, commandContext.whatsapp)
@@ -235,7 +267,7 @@ export function createGroupSafetyPlugin(whatsapp: WhatsAppPort): Plugin {
               if (thresholdRes.action === 'escalated_sp3') {
                 await commandContext.reply(
                   renderModerationFrame('Batas Peringatan Tercapai', [
-                    `▪ @${target.split('@')[0]} mencapai batas ${activeCount}/${limit} peringatan pada status SP 2 → masuk *SP ${thresholdRes.spLevel}* (di luar wewenang bot, di-mute 30 menit & dieskalasikan ke Staf).`,
+                    `▪ @${target.split('@')[0]} mencapai batas ${activeCount}/${limit} peringatan pada status SP 2 → masuk *SP ${thresholdRes.spLevel}* (di luar wewenang bot, dibisukan 30 menit & diteruskan ke Staf).`,
                     moderationNote(`Alasan: ${reason}`),
                   ], { footer: true }),
                   { mentions: [target] },
@@ -250,7 +282,7 @@ export function createGroupSafetyPlugin(whatsapp: WhatsAppPort): Plugin {
           await commandContext.reply(
             renderModerationFrame('Peringatan Diberikan', [
               `▪ @${target.split('@')[0]} mendapat peringatan ke-${activeCount}/${limit}.`,
-              moderationNote(`Alasan: ${reason} (ID: ${warning.id.slice(0, 8)})`),
+              moderationNote(`Alasan: ${reason} (kode peringatan: ${warning.id.slice(0, 8)})`),
             ]),
             { mentions: [target] },
           )
@@ -266,7 +298,7 @@ export function createGroupSafetyPlugin(whatsapp: WhatsAppPort): Plugin {
         handler: async (commandContext) => {
           const group = requireGroup(commandContext.message)
           if (!group) {
-            await commandContext.reply('Command ini hanya dapat digunakan di dalam grup WhatsApp.')
+            await commandContext.reply('Perintah ini hanya dapat digunakan di dalam grup WhatsApp.')
             return
           }
           const target = targetJid(commandContext.message, commandContext.whatsapp)
@@ -293,21 +325,21 @@ export function createGroupSafetyPlugin(whatsapp: WhatsAppPort): Plugin {
       context.commands.register({
         name: 'warnings',
         aliases: ['warns'],
-        description: 'List recent group warnings',
+        description: 'Lihat daftar peringatan grup terbaru',
         category: 'moderation',
         menuOrder: 4,
         permission: permissionNames.groupAdmin,
         handler: async (commandContext) => {
           const group = requireGroup(commandContext.message)
           if (!group) {
-            await commandContext.reply('Command ini hanya dapat digunakan di dalam grup WhatsApp.')
+            await commandContext.reply('Perintah ini hanya dapat digunakan di dalam grup WhatsApp.')
             return
           }
           const target = commandContext.message.mentionedJids?.[0] ?? commandContext.message.quotedSenderJid
           const warnings = safetyService(commandContext).listWarnings(group, target)
           await commandContext.reply(renderModerationFrame(
-            'Daftar Peringatan (Warnings)',
-            warnings.length === 0 ? ['▪ Belum ada warning tercatat.'] : warnings.map(formatWarning),
+            'Daftar Peringatan',
+            warnings.length === 0 ? ['▪ Belum ada peringatan tercatat.'] : warnings.map(formatWarning),
             { footer: true },
           ))
         },
@@ -315,14 +347,14 @@ export function createGroupSafetyPlugin(whatsapp: WhatsAppPort): Plugin {
 
       context.commands.register({
         name: 'clearwarn',
-        description: 'Revoke warning by id prefix or clear all active warnings for a member',
+        description: 'Cabut peringatan berdasarkan kode atau bersihkan peringatan aktif member',
         category: 'moderation',
         menuOrder: 5,
         permission: permissionNames.groupAdmin,
         handler: async (commandContext) => {
           const group = requireGroup(commandContext.message)
           if (!group) {
-            await commandContext.reply('Command ini hanya dapat digunakan di dalam grup WhatsApp.')
+            await commandContext.reply('Perintah ini hanya dapat digunakan di dalam grup WhatsApp.')
             return
           }
           const target = commandContext.message.mentionedJids?.[0] ?? commandContext.message.quotedSenderJid
@@ -351,18 +383,18 @@ export function createGroupSafetyPlugin(whatsapp: WhatsAppPort): Plugin {
             const warningId = warning?.id.slice(0, 8)
             const revoked = warning ? safetyService(commandContext).revokeWarning(group, warning.id, actor) : undefined
             await commandContext.reply(revoked && warningId
-              ? renderModerationFrame('Peringatan Dicabut', [`▪ Warning ${warningId} dicabut.`])
-              : 'Warning tidak ditemukan, sudah expired, atau sudah dicabut.')
+              ? renderModerationFrame('Peringatan Dicabut', [`▪ Peringatan berkode ${warningId} dicabut.`])
+              : 'Peringatan tidak ditemukan, sudah kedaluwarsa, atau sudah dicabut.')
             return
           }
 
-          await commandContext.reply(`Format: ${commandContext.prefix}clearwarn @member atau ${commandContext.prefix}clearwarn <id>`)
+          await commandContext.reply(`Format: ${commandContext.prefix}clearwarn @member atau ${commandContext.prefix}clearwarn <kode peringatan>`)
         },
       })
 
       context.commands.register({
         name: 'cases',
-        description: 'List recent group safety cases',
+        description: 'Lihat daftar kasus keamanan grup terbaru',
         category: 'moderation',
         hidden: true,
         menuOrder: 7,
@@ -370,13 +402,13 @@ export function createGroupSafetyPlugin(whatsapp: WhatsAppPort): Plugin {
         handler: async (commandContext) => {
           const group = requireGroup(commandContext.message)
           if (!group) {
-            await commandContext.reply('Command ini hanya dapat digunakan di dalam grup WhatsApp.')
+            await commandContext.reply('Perintah ini hanya dapat digunakan di dalam grup WhatsApp.')
             return
           }
           const cases = safetyService(commandContext).listCases(group, ['open', 'claimed', 'appealed'])
           await commandContext.reply(renderModerationFrame(
-            'Daftar Kasus Terbuka (Open Cases)',
-            cases.length === 0 ? ['▪ Tidak ada case terbuka.'] : cases.map(formatCase),
+            'Daftar Kasus Terbuka',
+            cases.length === 0 ? ['▪ Tidak ada kasus terbuka.'] : cases.map(formatCase),
             { footer: true },
           ))
         },
@@ -384,7 +416,7 @@ export function createGroupSafetyPlugin(whatsapp: WhatsAppPort): Plugin {
 
       context.commands.register({
         name: 'case',
-        description: 'Show one group safety case',
+        description: 'Lihat satu kasus keamanan grup',
         category: 'moderation',
         hidden: true,
         menuOrder: 8,
@@ -392,27 +424,27 @@ export function createGroupSafetyPlugin(whatsapp: WhatsAppPort): Plugin {
         handler: async (commandContext) => {
           const group = requireGroup(commandContext.message)
           if (!group) {
-            await commandContext.reply('Command ini hanya dapat digunakan di dalam grup WhatsApp.')
+            await commandContext.reply('Perintah ini hanya dapat digunakan di dalam grup WhatsApp.')
             return
           }
           const id = commandContext.args[0]
           if (!id) {
-            await commandContext.reply(`Format: ${commandContext.prefix}case <id>`)
+            await commandContext.reply(`Format: ${commandContext.prefix}case <kode kasus>`)
             return
           }
           const record = findCaseByPrefix(safetyService(commandContext), group, id)
           if (!record) {
-            await commandContext.reply('Case tidak ditemukan di grup ini.')
+            await commandContext.reply('Kasus tidak ditemukan di grup ini.')
             return
           }
-          await commandContext.reply(renderModerationFrame(`Detail Kasus #${record.id.slice(0, 8)}`, [
-            moderationField('Status', record.status),
-            moderationField('Rule', record.ruleId),
+          await commandContext.reply(renderModerationFrame(`Detail Kasus ${record.id.slice(0, 8)}`, [
+            moderationField('Kode kasus', record.id.slice(0, 8)),
+            moderationField('Status', safetyStatusLabel(record.status)),
+            moderationField('Aturan', safetyRuleLabel(record.ruleId)),
             moderationField('Target', `@${record.targetJid.split('@')[0]}`),
             moderationField('Pelapor', `@${record.reporterJid.split('@')[0]}`),
             moderationField('Alasan', record.reason),
-            moderationField('Bukti', record.evidenceMessageId ? 'ID pesan tersimpan' : 'Tidak ada'),
-            moderationField('Revisi', record.revision),
+            moderationField('Bukti', record.evidenceMessageId ? 'Pesan bukti tersimpan' : 'Tidak ada'),
           ], { footer: true }))
         },
       })
@@ -420,7 +452,7 @@ export function createGroupSafetyPlugin(whatsapp: WhatsAppPort): Plugin {
       context.commands.register({
         name: 'claimcase',
         aliases: ['takecase'],
-        description: 'Claim an open safety case',
+        description: 'Ambil alih kasus keamanan grup yang terbuka',
         category: 'moderation',
         hidden: true,
         menuOrder: 9,
@@ -428,24 +460,23 @@ export function createGroupSafetyPlugin(whatsapp: WhatsAppPort): Plugin {
         handler: async (commandContext) => {
           const group = requireGroup(commandContext.message)
           if (!group) {
-            await commandContext.reply('Command ini hanya dapat digunakan di dalam grup WhatsApp.')
+            await commandContext.reply('Perintah ini hanya dapat digunakan di dalam grup WhatsApp.')
             return
           }
           const id = commandContext.args[0]
           const expectedRevision = Number(commandContext.args[1])
           const actor = actorJid(commandContext.message, commandContext.whatsapp)
           if (!id || !Number.isInteger(expectedRevision) || !actor) {
-            await commandContext.reply(`Format: ${commandContext.prefix}claimcase <id> <revision>`)
+            await commandContext.reply(`Format: ${commandContext.prefix}claimcase <kode kasus> <nomor revisi>`)
             return
           }
           const targetCase = findCaseByPrefix(safetyService(commandContext), group, id)
           const record = targetCase ? safetyService(commandContext).claimCase(group, targetCase.id, actor, expectedRevision) : undefined
           await commandContext.reply(record
-            ? renderModerationFrame('Kasus Di-claim', [
-                `▪ Case ${record.id.slice(0, 8)} di-claim.`,
-                moderationNote(`Revisi: ${record.revision}.`),
+            ? renderModerationFrame('Kasus Diambil Alih', [
+                `▪ Kasus berkode ${record.id.slice(0, 8)} sudah diambil alih.`,
               ])
-            : 'Case tidak ditemukan, bukan status yang dapat di-claim, atau revision sudah berubah.')
+            : 'Kasus tidak ditemukan, statusnya belum bisa diambil alih, atau datanya sudah berubah.')
         },
       })
 
@@ -460,7 +491,7 @@ export function createGroupSafetyPlugin(whatsapp: WhatsAppPort): Plugin {
           handler: async (commandContext) => {
             const group = requireGroup(commandContext.message)
             if (!group) {
-              await commandContext.reply('Command ini hanya dapat digunakan di dalam grup WhatsApp.')
+              await commandContext.reply('Perintah ini hanya dapat digunakan di dalam grup WhatsApp.')
               return
             }
             const id = commandContext.args[0]
@@ -468,7 +499,7 @@ export function createGroupSafetyPlugin(whatsapp: WhatsAppPort): Plugin {
             const note = normalizeReason(commandContext.args.slice(2))
             const actor = actorJid(commandContext.message, commandContext.whatsapp)
             if (!id || !Number.isInteger(expectedRevision) || !note || !actor) {
-              await commandContext.reply(`Format: ${commandContext.prefix}${name} <id> <revision> <catatan>`)
+              await commandContext.reply(`Format: ${commandContext.prefix}${name} <kode kasus> <nomor revisi> <catatan>`)
               return
             }
             const targetCase = findCaseByPrefix(safetyService(commandContext), group, id)
@@ -477,48 +508,48 @@ export function createGroupSafetyPlugin(whatsapp: WhatsAppPort): Plugin {
               : safetyService(commandContext).dismissCase(group, targetCase.id, actor, note, expectedRevision))
             await commandContext.reply(record
               ? renderModerationFrame(status === 'resolved' ? 'Kasus Diselesaikan' : 'Kasus Ditutup', [
-                  `▪ Case ${record.id.slice(0, 8)} berhasil ${label}.`,
+                  `▪ Kasus berkode ${record.id.slice(0, 8)} berhasil ${label}.`,
                 ])
-              : 'Case tidak ditemukan, status tidak sesuai, atau revision sudah berubah.')
+              : 'Kasus tidak ditemukan, statusnya tidak sesuai, atau datanya sudah berubah.')
           },
         })
       }
 
       context.commands.register({
         name: 'appeal',
-        description: 'Appeal your own resolved or dismissed case',
+        description: 'Ajukan banding untuk kasusmu yang sudah diselesaikan atau ditutup',
         category: 'moderation',
         menuOrder: 12,
         handler: async (commandContext) => {
           const group = requireGroup(commandContext.message)
           if (!group) {
-            await commandContext.reply('Command ini hanya dapat digunakan di dalam grup WhatsApp.')
+            await commandContext.reply('Perintah ini hanya dapat digunakan di dalam grup WhatsApp.')
             return
           }
           const id = commandContext.args[0]
           const reason = normalizeReason(commandContext.args.slice(1))
           const actor = actorJid(commandContext.message, commandContext.whatsapp)
           if (!id || !reason || !actor) {
-            await commandContext.reply(`Format: ${commandContext.prefix}appeal <id> <alasan>`)
+            await commandContext.reply(`Format: ${commandContext.prefix}appeal <kode kasus> <alasan>`)
             return
           }
           const targetCase = findCaseByPrefix(safetyService(commandContext), group, id)
           const result = targetCase ? safetyService(commandContext).appealCase(group, targetCase.id, actor, reason) : undefined
           await commandContext.reply(result
             ? result.created
-              ? renderModerationFrame('Appeal Dibuat', [
-                  `▪ Appeal dibuat untuk case ${result.record.id.slice(0, 8)}.`,
+              ? renderModerationFrame('Banding Dibuat', [
+                  `▪ Banding dibuat untuk kasus berkode ${result.record.id.slice(0, 8)}.`,
                 ], { footer: true })
-              : renderModerationFrame('Appeal Tercatat', [
-                  `▪ Appeal untuk case ${result.record.id.slice(0, 8)} sudah tercatat.`,
+              : renderModerationFrame('Banding Tercatat', [
+                  `▪ Banding untuk kasus berkode ${result.record.id.slice(0, 8)} sudah tercatat.`,
                 ])
-            : 'Appeal ditolak: case tidak ditemukan, bukan milikmu, atau status belum dapat di-appeal.')
+            : 'Banding ditolak: kasus tidak ditemukan, bukan milikmu, atau statusnya belum bisa dibanding.')
         },
       })
 
       context.commands.register({
         name: 'spstatus',
-        description: 'Cek status SP (Pasal 34) & jadwal re-entry member',
+        description: 'Cek status SP (Pasal 34) & jadwal masuk kembali member',
         category: 'moderation',
         hidden: true,
         menuOrder: 13,
@@ -526,7 +557,7 @@ export function createGroupSafetyPlugin(whatsapp: WhatsAppPort): Plugin {
         handler: async (commandContext) => {
           const group = requireGroup(commandContext.message)
           if (!group) {
-            await commandContext.reply('Command ini hanya dapat digunakan di dalam grup WhatsApp.')
+            await commandContext.reply('Perintah ini hanya dapat digunakan di dalam grup WhatsApp.')
             return
           }
           const safety = safetyService(commandContext)
@@ -538,8 +569,8 @@ export function createGroupSafetyPlugin(whatsapp: WhatsAppPort): Plugin {
             await commandContext.reply(renderModerationFrame('Status SP Pasal 34', [
               moderationField('Member', `@${target.split('@')[0]}`),
               moderationField('Level SP', `*SP ${state.spLevel}*`),
-              moderationField('Warn aktif', `*${warns}*`),
-              moderationField('Jadwal re-entry', active
+              moderationField('Peringatan aktif', `*${warns}*`),
+              moderationField('Jadwal masuk kembali', active
                 ? `*${new Date(active.reentryAt).toLocaleString('id-ID', { timeZone: 'Asia/Jakarta' })} WIB*`
                 : 'Tidak ada'),
             ], { footer: true }), { mentions: [target] })
@@ -547,15 +578,15 @@ export function createGroupSafetyPlugin(whatsapp: WhatsAppPort): Plugin {
           }
           const scheduled = safety.listSpSchedules(group, 'scheduled')
           if (scheduled.length === 0) {
-            await commandContext.reply(renderModerationFrame('Antrean Re-Entry SP Pasal 34', [
-              '▪ Belum ada jadwal re-entry SP 1/SP 2 aktif di grup ini.',
+            await commandContext.reply(renderModerationFrame('Antrean Masuk Kembali SP Pasal 34', [
+              '▪ Belum ada jadwal masuk kembali SP 1/SP 2 aktif di grup ini.',
             ], { footer: true }))
             return
           }
           const rows = scheduled.map(
             (s) => `▪ @${s.targetBareJid.split('@')[0]} (SP ${s.spLevel}) → ${new Date(s.reentryAt).toLocaleString('id-ID', { timeZone: 'Asia/Jakarta' })} WIB`,
           )
-          await commandContext.reply(renderModerationFrame('Antrean Re-Entry SP Pasal 34', rows, { footer: true }), {
+          await commandContext.reply(renderModerationFrame('Antrean Masuk Kembali SP Pasal 34', rows, { footer: true }), {
             mentions: scheduled.map((s) => s.targetJid),
           })
         },
@@ -564,7 +595,7 @@ export function createGroupSafetyPlugin(whatsapp: WhatsAppPort): Plugin {
       context.commands.register({
         name: 'cancelsp',
         aliases: ['batalsp'],
-        description: 'Batalkan jadwal auto re-entry SP atau reset level SP member',
+        description: 'Batalkan jadwal masuk kembali SP atau atur ulang level SP member',
         category: 'moderation',
         hidden: true,
         menuOrder: 14,
@@ -572,7 +603,7 @@ export function createGroupSafetyPlugin(whatsapp: WhatsAppPort): Plugin {
         handler: async (commandContext) => {
           const group = requireGroup(commandContext.message)
           if (!group) {
-            await commandContext.reply('Command ini hanya dapat digunakan di dalam grup WhatsApp.')
+            await commandContext.reply('Perintah ini hanya dapat digunakan di dalam grup WhatsApp.')
             return
           }
           const target = commandContext.message.mentionedJids?.[0] ?? commandContext.message.quotedSenderJid
@@ -623,11 +654,11 @@ async function inspectMessage(logger: { info(fields: Record<string, unknown>, me
 
   const detectionNow = message.receivedAt ?? message.timestamp
   if (linkDetected && await safety.shouldCreateDryRunCaseDistributed(group, sender, 'anti-link', detectionNow)) {
-    const result = safety.reportCase(group, sender, sender, 'anti-link', 'Link terdeteksi pada mode dry-run.', message.id, text, detectionNow)
+    const result = safety.reportCase(group, sender, sender, 'anti-link', 'Tautan terdeteksi pada mode uji tanpa tindakan.', message.id, text, detectionNow)
     if (result.created) logger.info({ caseId: result.record.id, ruleId: 'anti-link' }, 'group safety dry-run case created')
   }
   if (!spamAllowed && await safety.shouldCreateDryRunCaseDistributed(group, sender, 'anti-spam', detectionNow)) {
-    const result = safety.reportCase(group, sender, sender, 'anti-spam', 'Burst pesan terdeteksi pada mode dry-run.', message.id, text, detectionNow)
+    const result = safety.reportCase(group, sender, sender, 'anti-spam', 'Pesan beruntun terdeteksi pada mode uji tanpa tindakan.', message.id, text, detectionNow)
     if (result.created) logger.info({ caseId: result.record.id, ruleId: 'anti-spam' }, 'group safety dry-run case created')
   }
 }

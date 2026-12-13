@@ -456,7 +456,7 @@ export class CommandRegistry implements CommandRegistryLike {
       context.logger.error({ err: error }, 'command execution failed')
       if (!replyDelivered) {
         try {
-          await context.reply('Maaf, command tidak dapat diproses saat ini. Silakan coba lagi.')
+          await context.reply('Maaf, perintah tidak dapat diproses saat ini. Silakan coba lagi.')
         } catch (fallbackError) {
           context.logger.warn({ err: fallbackError }, 'command failure fallback reply failed')
         }
@@ -511,7 +511,7 @@ export class CommandRegistry implements CommandRegistryLike {
     if (suggestions.length === 0) return false
 
     const formattedList = suggestions.map((s) => `*${inputPrefix}${s.candidate}*`).join(', ')
-    const replyText = `Command *${inputPrefix}${token}* tidak ditemukan.\nMungkin maksud kamu: ${formattedList}?`
+    const replyText = `Perintah *${inputPrefix}${token}* tidak ditemukan.\nMungkin maksud kamu: ${formattedList}?`
 
     try {
       await this.sendFrameworkText(message, replyText, { prefix: inputPrefix })

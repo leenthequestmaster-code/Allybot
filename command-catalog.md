@@ -98,7 +98,7 @@ Nama-nama ini diklaim katalog lama (terakhir diubah 2026-10-10) tetapi tidak ter
 |---|---|---|---|---|
 | `!catur` (chess) | Member | BOT_PROFILE=general | Main catur FIDE P2P & PvE Stockfish dengan Chess Clock, Multi-ELO Base 400 & Game Review MP4 | Format: !catur @lawan [blitz\|rapid\|bullet\|casual] atau !catur bot [1-4] |
 | `!review` (analisiscatur, chessreview) | Member | BOT_PROFILE=general | Analisis pertandingan catur selesai menjadi video MP4 lengkap evaluasi Stockfish 16 & 80 ECO Book | Ketik !review di grup tempat pertandingan selesai atau kirim ID match. |
-| `!leaderboardchess` (lbchess, rankcatur, topchess) | Member | BOT_PROFILE=general | Tampilkan klasemen Top 10 pemain catur per kategori (Blitz / Rapid / Bullet) | Format: !leaderboardchess [blitz\|rapid\|bullet] |
+| `!leaderboardchess` (caturlb, chesslb, lbchess, rankcatur, topchess) | Member | BOT_PROFILE=general | Tampilkan klasemen Top 10 pemain catur per kategori (Blitz / Rapid / Bullet) | Format: !chesslb [blitz\|rapid\|bullet] (alias: !caturlb, !leaderboardchess) |
 | `!elochess` (chesselo, chessprofile, statscatur) | Member | BOT_PROFILE=general | Cek kartu visual Multi-ELO (Bullet, Blitz, Rapid, Puzzle), #Ranking, dan trofi Bot Slayer | Format: !elochess [@pemain] |
 | `!connect4` (c4, fourinrow) | Member | BOT_PROFILE=general | Mainkan Connect 4 (7x6) PvP atau lawan AI Bot | Format: !connect4 @lawan \| !connect4 bot [1-3] \| !connect4 <1-7> |
 | `!random` | Member | Selalu | Pilih angka acak dalam rentang tertentu | Format: !random <min> <max> |
@@ -118,9 +118,9 @@ Nama-nama ini diklaim katalog lama (terakhir diubah 2026-10-10) tetapi tidak ter
 | `!blackjack` (21, bj) | Member | BOT_PROFILE=general | Mainkan Blackjack 21 kasino vs Dealer AI (hit, stand, double) | Format: !blackjack start \| !bj join \| !bj deal \| !bj <hit\|stand\|double> |
 | `!uno` (kartuuno) | Member | BOT_PROFILE=general | Mainkan Uno 108 kartu resmi (Draw 2, Skip, Reverse, Wild) | Format: !uno start \| !uno join \| !uno mulai \| !uno play <id> [warna] |
 | `!cashguns` (cng) | Member | BOT_PROFILE=general | Cash & Guns: bidik rahasia via DM, gertak bertahan/menyerah, bagi jarahan | Format: !cashguns start \| !cng join \| !cng mulai \| !cng <stand\|duck> |
-| `!ludo` (ludoking) | Member | BOT_PROFILE=general | Ludo 4 warna (keluar base angka 6, makan pion lawan, jalur finish) | Format: !ludo start \| !ludo join \| !ludo mulai \| !ludo roll \| !ludo pion <1-4> |
+| `!ludo` (ludoking) | Member | BOT_PROFILE=general | Ludo 4 warna (keluar kandang dengan angka 6, makan pion lawan, menuju garis akhir) | Format: !ludo start \| !ludo join \| !ludo mulai \| !ludo roll \| !ludo pion <1-4> |
 | `!werewolf` (ww) | Member | BOT_PROFILE=general | Werewolf v2: 25 peran, 3 faksi, investigasi siang, voting rahasia DM & Upacara Penghargaan | Format: !ww start (buka/mulai) \| !ww join \| !ww reveal \| siap vote \| !ww status \| !ww stop |
-| `!arcade` (arcadelb, arcadestats) | Member | BOT_PROFILE=general | Lihat leaderboard skor dan statistik 7 Minigames Arcade | Cukup ketik !arcade. |
+| `!arcade` (arcadelb, arcadestats) | Member | BOT_PROFILE=general | Lihat leaderboard skor dan statistik 7 Minigames Arcade | Cukup ketik !arcadelb (atau !arcade). |
 
 ## group (14)
 
@@ -136,10 +136,10 @@ Nama-nama ini diklaim katalog lama (terakhir diubah 2026-10-10) tetapi tidak ter
 | `!permissions` | Member | Selalu | Show the basic permissions associated with your group role | — |
 | `!suggest` (saran) | Member | SUGGEST_ENABLED=true | Kirim kritik atau saran secara anonim ke pengurus bot. | — |
 | `!report` (lapor) | Member | SUGGEST_ENABLED=true | Laporkan pelanggaran ke pengurus secara aman dengan bukti. | — |
-| `!prefix` [hidden] | Member | Selalu | Show the active command prefix for the current group | — |
+| `!prefix` [hidden] | Member | Selalu | Lihat awalan perintah yang aktif di grup ini | — |
 | `!info` | Member | Selalu | Lihat info profil pengguna (nama, nomor, role) | — |
 | `!tagme` | Member | Selalu | Sebut diri sendiri di chat grup | — |
-| `!groupsetup` (setupgroup) | Admin grup | Selalu | Start or resume the persistent group setup mission | — |
+| `!groupsetup` (setupgroup) | Admin grup | Selalu | Mulai atau lanjutkan penyiapan grup | — |
 
 ## media (5)
 
@@ -148,7 +148,7 @@ Nama-nama ini diklaim katalog lama (terakhir diubah 2026-10-10) tetapi tidak ter
 | `!dl` (fb, ig, mf, pd, reddit, sfile, th, threads, tw, videy) | Member | BOT_PROFILE=general | Download media dari Instagram, TikTok, Douyin, Bilibili, RedNote, Bandcamp, Facebook, Twitter, Threads, Reddit, Pinterest, MediaFire, atau Sfile. | Format: !dl <tautan postingan media sosial> |
 | `!sc` | Member | BOT_PROFILE=general | SoundCloud: download track atau cari musik | Format: !sc <judul lagu atau tautan musik> |
 | `!yts` | Member | BOT_PROFILE=general | Cari video YouTube (tanpa download) | Format: !yts <judul video yang dicari> |
-| `!bypass` (openlink, unshort) | Member | BOT_PROFILE=general | Bypass shortlink atau unshorten URL (bit.ly, dub.sh, sfl.gl, sub2unlock, rekonise) | Format: !bypass <tautan pemendek> |
+| `!bypass` (openlink, unshort) | Member | BOT_PROFILE=general | Buka tujuan akhir tautan pendek atau terkunci (bit.ly, dub.sh, sfl.gl, sub2unlock, rekonise) | Format: !bypass <tautan pemendek> |
 | `!terabox` (tb) | Member | BOT_PROFILE=general | Ekstrak file atau stream video dari TeraBox | Format: !terabox <tautan berkas TeraBox> |
 
 ## moderation (58)
@@ -156,37 +156,37 @@ Nama-nama ini diklaim katalog lama (terakhir diubah 2026-10-10) tetapi tidak ter
 | Command | Akses | Kondisi | Fungsi | Contoh |
 |---|---|---|---|---|
 | `!kick` (tendang) | Admin grup | Selalu | Keluarkan member dari grup | Format: !kick @nama atau balas pesan anggota yang ingin dikeluarkan dengan mengetik !kick. |
-| `!safety` | Member | Selalu | Show group safety mode | — |
-| `!ban` | Admin grup | Selalu | Kick dan masukkan user ke daftar blacklist permanen grup | — |
-| `!setsafety` | Admin grup | Selalu | Enable or disable group safety dry-run | — |
-| `!unban` | Admin grup | Selalu | Hapus nomor dari daftar blacklist grup | — |
-| `!warn` | Admin grup | Selalu | Issue an auditable warning to a group member | Format: !warn @nama <alasan> atau balas pesan pelanggar dengan !warn <alasan>. |
-| `!mute` | Admin grup | Selalu | Mute member dalam durasi tertentu (pesan dihapus otomatis) | — |
-| `!warnings` (warns) | Admin grup | Selalu | List recent group warnings | Format: !warnings (untuk diri sendiri) atau balas pesan anggota dengan !warnings. |
-| `!clearwarn` | Admin grup | Selalu | Revoke warning by id prefix or clear all active warnings for a member | — |
-| `!unmute` | Admin grup | Selalu | Hapus status mute sebelum waktunya habis | — |
+| `!safety` | Member | Selalu | Lihat mode keamanan grup | — |
+| `!ban` | Admin grup | Selalu | Keluarkan dan masukkan pengguna ke daftar hitam permanen grup | — |
+| `!setsafety` | Admin grup | Selalu | Aktifkan atau matikan mode uji keamanan grup tanpa tindakan | — |
+| `!unban` | Admin grup | Selalu | Hapus nomor dari daftar hitam grup | — |
+| `!warn` | Admin grup | Selalu | Beri peringatan tercatat kepada member grup | Format: !warn @nama <alasan> atau balas pesan pelanggar dengan !warn <alasan>. |
+| `!mute` | Admin grup | Selalu | Bisukan member dalam durasi tertentu (pesan dihapus otomatis) | — |
+| `!warnings` (warns) | Admin grup | Selalu | Lihat daftar peringatan grup terbaru | Format: !warnings (untuk diri sendiri) atau balas pesan anggota dengan !warnings. |
+| `!clearwarn` | Admin grup | Selalu | Cabut peringatan berdasarkan kode atau bersihkan peringatan aktif member | — |
+| `!unmute` | Admin grup | Selalu | Hapus status dibisukan sebelum waktunya habis | — |
 | `!unwarn` | Admin grup | Selalu | Kurangi hitungan peringatan member | Format: !unwarn @nama atau balas pesan anggota dengan mengetik !unwarn. |
 | `!promote` | Admin grup | Selalu | Jadikan member sebagai admin grup | — |
-| `!cases` [hidden] | Admin grup | Selalu | List recent group safety cases | — |
+| `!cases` [hidden] | Admin grup | Selalu | Lihat daftar kasus keamanan grup terbaru | — |
 | `!demote` | Admin grup | Selalu | Cabut status admin dari member | — |
 | `!link` (invite) | Admin grup | Selalu | Show the group invite link for administrators | Cukup ketik !link di dalam grup. |
-| `!case` [hidden] | Admin grup | Selalu | Show one group safety case | — |
+| `!case` [hidden] | Admin grup | Selalu | Lihat satu kasus keamanan grup | — |
 | `!tagall` [hidden] | Admin grup | Selalu | Sebut semua member grup dalam satu pesan | — |
-| `!claimcase` (takecase) [hidden] | Admin grup | Selalu | Claim an open safety case | — |
+| `!claimcase` (takecase) [hidden] | Admin grup | Selalu | Ambil alih kasus keamanan grup yang terbuka | — |
 | `!hidetag` | Admin grup | Selalu | Kirim notifikasi mention ke semua member tanpa menampilkan daftar teks | Format: !hidetag <pesan pengumuman> |
 | `!del` (delete) | Admin grup | Selalu | Hapus pesan yang di-reply | Balas pesan bot yang ingin dibersihkan dengan mengetik !del. |
 | `!resolvecase` [hidden] | Admin grup | Selalu | diselesaikan a group safety case | — |
 | `!clear` | Admin grup | Selalu | Hapus N pesan terakhir dari riwayat lokal bot | — |
 | `!dismisscase` [hidden] | Admin grup | Selalu | ditutup a group safety case | — |
 | `!setrules` | Admin grup | Selalu | Set the rules for the current group | — |
-| `!appeal` | Member | Selalu | Appeal your own resolved or dismissed case | — |
+| `!appeal` | Member | Selalu | Ajukan banding untuk kasusmu yang sudah diselesaikan atau ditutup | — |
 | `!clearrules` | Admin grup | Selalu | Clear the rules for the current group | — |
 | `!lock` | Admin grup | Selalu | Kunci grup (hanya admin yang dapat mengirim pesan) | Cukup ketik !lock oleh admin grup. |
 | `!setwelcome` | Admin grup | Selalu | Set a custom welcome message for the current group | — |
-| `!spstatus` [hidden] | Admin grup | Selalu | Cek status SP (Pasal 34) & jadwal re-entry member | — |
+| `!spstatus` [hidden] | Admin grup | Selalu | Cek status SP (Pasal 34) & jadwal masuk kembali member | — |
 | `!unlock` | Admin grup | Selalu | Buka kunci grup (semua anggota dapat mengirim pesan) | Cukup ketik !unlock oleh admin grup. |
 | `!antilink` | Admin grup | Selalu | Filter link otomatis: on (admin bebas), strict (admin ikut kena), off, status | Format: !antilink <on\|strict\|off\|status>. |
-| `!cancelsp` (batalsp) [hidden] | Admin grup | Selalu | Batalkan jadwal auto re-entry SP atau reset level SP member | — |
+| `!cancelsp` (batalsp) [hidden] | Admin grup | Selalu | Batalkan jadwal masuk kembali SP atau atur ulang level SP member | — |
 | `!clearwelcome` | Admin grup | Selalu | Clear the custom welcome message for the current group | — |
 | `!antispam` | Admin grup | Selalu | Aktifkan atau nonaktifkan filter anti-spam otomatis | Format: !antispam <on\|off\|status>. |
 | `!setleave` | Admin grup | Selalu | Set a custom leave message for the current group | — |
@@ -197,13 +197,13 @@ Nama-nama ini diklaim katalog lama (terakhir diubah 2026-10-10) tetapi tidak ter
 | `!antiraid` | Admin grup | Selalu | Aktifkan sistem pertahanan anti-serbuan link dan karantina media 24 jam | — |
 | `!welcome` | Admin grup | Selalu | Aktif/nonaktifkan pesan sambutan member masuk | — |
 | `!left` (leavetoggle) | Admin grup | Selalu | Aktif/nonaktifkan pesan perpisahan member keluar | — |
-| `!setprefix` | Admin grup | Selalu | Set the command prefix for the current group | — |
+| `!setprefix` | Admin grup | Selalu | Atur awalan perintah untuk grup ini | — |
 | `!leave` | Member | Selalu | Petunjuk command leave grup | — |
 | `!modaction` (moderate) [hidden] | Admin grup | Selalu | Run a guarded participant moderation action | — |
 | `!botleave` | Owner | Selalu | Perintahkan bot untuk keluar dari grup (Owner only) | — |
 | `!groupmode` | Admin grup | Selalu | Update guarded group settings | — |
 | `!modstatus` [hidden] | Admin grup | Selalu | Show guarded moderation action status | — |
-| `!setmodmode` [hidden] | Admin grup | Selalu | Set guarded moderation mode for this group (off, dry-run, live) | — |
+| `!setmodmode` [hidden] | Admin grup | Selalu | Atur mode moderasi grup (off, dry-run, live) | — |
 | `!auditverify` | Admin grup | Selalu | Verifikasi keutuhan cryptographic hash chain log audit moderasi | — |
 | `!automod` (filter, filters) | Admin grup | Selalu | Lihat ringkasan filter otomatis grup (antilink/antispam/antitoxic/banstc/antiraid) | — |
 | `!reaksi` | Admin grup | Selalu | Aktifkan/nonaktifkan reaksi emoji spontan Chlona di grup ini | — |
@@ -227,7 +227,7 @@ Nama-nama ini diklaim katalog lama (terakhir diubah 2026-10-10) tetapi tidak ter
 |---|---|---|---|---|
 | `!ai` (ally, chlona, tanya) | Member | AI_ENABLED=true | Tanya atau ngobrol bareng Chlona secara serbaguna | Format: !ai <pertanyaan atau instruksi> |
 | `!google` (search) | Member | BOT_PROFILE=general | Cari informasi terkini di web dengan rangkuman AI | Format: !google <pertanyaan atau kata kunci> |
-| `!ping` | Member | Selalu | Check Allybot response latency and uptime | Cukup ketik !ping di ruang obrolan. |
+| `!ping` | Member | Selalu | Cek kecepatan respons dan lama Allybot aktif | Cukup ketik !ping di ruang obrolan. |
 | `!image` (gambar) | Member | BOT_PROFILE=general | Cari gambar dengan filter aman | Format: !image <nama gambar yang dicari> |
 | `!rekap` (rangkum, summary, tldr) | Member | AI_ENABLED=true | Rangkum obrolan grup dengan AI (bisa tanggal tertentu: !rekap 50 30-11) | — |
 | `!translate` (terjemah, trans) [hidden] | Member | AI_ENABLED=true | Terjemahkan teks yang kamu kirim secara langsung | — |
@@ -238,15 +238,15 @@ Nama-nama ini diklaim katalog lama (terakhir diubah 2026-10-10) tetapi tidak ter
 | `!wiki` (wikipedia) | Member | BOT_PROFILE=general | Ringkasan artikel dari Wikipedia | Format: !wiki <topik atau istilah> |
 | `!cuaca` (weather) | Member | BOT_PROFILE=general | Informasi prakiraan cuaca suatu kota | Format: !cuaca <nama kota> (atau cukup ketik !cuaca untuk kota default) |
 | `!donasi` (donate, donatur) | Member | Selalu | Dukung operasional Allybot & unlock fitur eksklusif seumur hidup | — |
-| `!health` [hidden] | Member | DIAGNOSTICS_ENABLED=true | Show a concise non-sensitive framework health snapshot | — |
+| `!health` [hidden] | Member | DIAGNOSTICS_ENABLED=true | Cek Allybot aktif, koneksi, dan kecepatan respons | — |
 | `!owner` [hidden] | Member | Selalu | Show the safe public Owner profile and control-plane status | — |
 | `!tts` (suara) | Member | AI_ENABLED=true | Ubah teks menjadi pesan suara alami Chlona | Format: !tts <kalimat yang ingin disuarakan> |
-| `!diag` | Member | DIAGNOSTICS_ENABLED=true | Show a detailed non-sensitive framework diagnostics snapshot | Cukup ketik !diag. |
+| `!diag` | Member | DIAGNOSTICS_ENABLED=true | Cek kondisi Allybot dan kecepatan responsnya | Cukup ketik !diag. |
 | `!img` (anime, animeart, bgchange, blendimage, buatgambar, charedit, cosplay, draw, editgambar, gantibg, i2i, jernihkan, logo, remix, restore, t2i, text2img, vectorlogo) | Member | AI_ENABLED=true | Membuat atau mengedit gambar dari teks maupun hingga 4 foto referensi | Format: !img <kalimat penggambaran objek> |
 | `!listdonatur` | Member | Selalu | Lihat Hall of Fame para donatur Allyssea | — |
-| `!pin` (pinterest) | Member | BOT_PROFILE=general | Cari gambar acak di Pinterest (hingga 10 gambar) | Format: !pin <query> [1-10] (gunakan tanda kutip jika query berakhir angka) |
+| `!pin` (pinterest) | Member | BOT_PROFILE=general | Cari gambar acak di Pinterest (hingga 10 gambar) | Format: !pin <kata kunci> [1-10] (gunakan tanda kutip jika kata kunci berakhir angka) |
 | `!img2text` (deskripsigambar) [hidden] | Member | AI_ENABLED=true | Deskripsikan isi gambar menggunakan AI | — |
-| `!pixiv` | Member | BOT_PROFILE=general | Cari ilustrasi acak di Pixiv (hingga 10 gambar) | Format: !pixiv <query> [1-10] (gunakan tanda kutip jika query berakhir angka) |
+| `!pixiv` | Member | BOT_PROFILE=general | Cari ilustrasi acak di Pixiv (hingga 10 gambar) | Format: !pixiv <kata kunci> [1-10] (gunakan tanda kutip jika kata kunci berakhir angka) |
 | `!usage` [hidden] | Member | DIAGNOSTICS_ENABLED=true | Show daily AI token usage (owner only) | — |
 | `!ocr` [hidden] | Member | AI_ENABLED=true | Ekstrak teks dari gambar secara presisi menggunakan AI Vision | — |
 | `!commands` (cmds) [hidden] | Member | Selalu | Lihat daftar command yang aktif | — |
@@ -257,7 +257,7 @@ Nama-nama ini diklaim katalog lama (terakhir diubah 2026-10-10) tetapi tidak ter
 | `!about` [hidden] | Member | Selalu | Lihat penjelasan singkat tentang Allybot | — |
 | `!toimg` (togambar) | Member | BOT_PROFILE=general | Ubah stiker diam menjadi gambar (stiker animasi diarahkan ke togif/tovideo) | Balas stiker diam dengan mengetik !toimg. |
 | `!togif` (gif) | Member | BOT_PROFILE=general | Ubah video pendek menjadi GIF | Balas stiker bergerak dengan mengetik !togif. |
-| `!version` [hidden] | Member | Selalu | Lihat informasi runtime non-sensitif | — |
+| `!version` [hidden] | Member | Selalu | Lihat versi Allybot | — |
 | `!toaudio` (audio, tomp3) | Member | BOT_PROFILE=general | Ambil audio dari video atau audio | Balas rekaman video di obrolan dengan mengetik !toaudio. |
 | `!smeme` | Member | BOT_PROFILE=general | Buat stiker meme berteks dari gambar, video/GIF, atau audio/VN | Balas gambar/video/GIF/audio lalu ketik: !smeme <teks atas> \| <teks bawah> [ukuran%] |
 | `!support` [hidden] | Member | Selalu | Lihat langkah bantuan saat command bermasalah | — |
@@ -282,7 +282,7 @@ Nama-nama ini diklaim katalog lama (terakhir diubah 2026-10-10) tetapi tidak ter
 | `!ss` (screenshot) | Member | BOT_PROFILE=general | Ambil tangkapan layar sebuah website | Format: !ss <alamat tautan web> |
 | `!time` [hidden] | Member | Selalu | Lihat waktu pada zona tertentu | — |
 | `!tz` (jam, timezone, zona) | Member | Selalu | Konversi jam antar zona waktu (contoh: !tz 20:00 WIB) | — |
-| `!vidstatus` (videostatus) | Member | BOT_PROFILE=general | Cek status antrean dan sisa kuota harian video | — |
+| `!vidstatus` (videostatus) | Member | BOT_PROFILE=general | Cek status antrean dan sisa jatah harian video | — |
 | `!clean` (bersihlink, cleanurl, untrack) | Member | Selalu | Bersihkan parameter pelacak (utm, fbclid, igsh, si) dari URL | — |
 | `!date` [hidden] | Member | Selalu | Lihat tanggal hari ini | — |
 | `!iqc` (fakechat, iosqc) | Member | BOT_PROFILE=general | Buat fake chat aesthetic bergaya WhatsApp iOS context menu | Balas pesan teks dengan !iqc, atau ketik !iqc <teks> |

@@ -376,12 +376,12 @@ export const utilityPlugin: Plugin = {
 
     context.commands.register({
       name: 'version',
-      description: 'Lihat informasi runtime non-sensitif',
+      description: 'Lihat versi Allybot',
       category: 'tools',
       hidden: true,
       menuOrder: 13,
       cooldownMs: UTILITY_COOLDOWN_MS,
-      handler: async (commandContext) => commandContext.reply(frameTools('Versi Allybot', `▹ Allybot berjalan pada Node.js ${process.versions.node}.\n· Gunakan ${commandContext.prefix}about untuk ringkasan fitur.`)),
+      handler: async (commandContext) => commandContext.reply(frameTools('Versi Allybot', `▹ Versi Allybot v1.0\n· Gunakan ${commandContext.prefix}about untuk ringkasan fitur.`)),
     })
 
 
@@ -545,7 +545,7 @@ export const utilityPlugin: Plugin = {
           ? commandContext.services.get<QuotaService>('quota')
           : undefined
         if (!quotaService) {
-          await commandContext.reply('Layanan quota tidak aktif.')
+          await commandContext.reply('Layanan batas pemakaian belum aktif.')
           return
         }
 
@@ -591,7 +591,7 @@ context.commands.register({
           ? commandContext.services.get<QuotaService>('quota')
           : undefined
         if (!quotaService) {
-          await commandContext.reply('Layanan quota tidak aktif.')
+          await commandContext.reply('Layanan batas pemakaian belum aktif.')
           return
         }
 

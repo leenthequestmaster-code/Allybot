@@ -98,7 +98,7 @@ export function createCooldownMiddleware(
       const previousNotice = lastNotice.get(key)?.noticeAt ?? 0
       if (current - previousNotice >= 2500) {
         lastNotice.set(key, { noticeAt: current, expiresAt: current + Math.max(cooldown, 10 * 60 * 1000) })
-        await context.reply(`⏳ Tunggu sebentar ya, command ini masih cooldown ${remainingSec} detik lagi~ 🙏`)
+        await context.reply(`⏳ Perintah ini baru bisa dipakai lagi ${remainingSec} detik lagi ya~ 🙏`)
       }
       throw new CommandDispatchDenied('cooldown')
     }

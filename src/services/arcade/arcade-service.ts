@@ -115,6 +115,19 @@ export interface ArcadeLeaderboardEntry {
   readonly updatedAt: number;
 }
 
+/** Cap poin Arcade dari satu pertandingan Cash & Guns. */
+export const CASH_GUNS_ARCADE_POINTS_CAP = 120;
+
+/**
+ * Konversi loot Cash & Guns (dolar mentah, mis. $85.000) ke poin Arcade
+ * yang wajar setara game lain: loot/1000 dibulatkan, cap 120, min 0.
+ * Loot mentah tidak pernah masuk total_score.
+ */
+export function cashGunsLootToArcadePoints(loot: number): number {
+  if (!Number.isFinite(loot) || loot <= 0) return 0;
+  return Math.min(CASH_GUNS_ARCADE_POINTS_CAP, Math.round(loot / 1000));
+}
+
 export function normalizeWhatsAppUserJid(rawJid: string): string {
   const trimmed = (rawJid || '').trim();
   if (!trimmed) return '';
@@ -1318,7 +1331,12 @@ export class ArcadeService implements Service {
       const uJid = normalizeWhatsAppUserJid(p.jid);
       if (!uJid) continue;
       const isWinner = winnersSet.has(uJid);
-      const deltaScore = Math.max(0, p.score ?? (isWinner ? 100 : 10));
+      // Cash & Guns: p.score adalah loot dolar mentah ($40rb–$120rb/ronde),
+      // JANGAN masuk total_score apa adanya (inflasi jutaan poin). Konversi
+      // ke poin wajar setara game lain: loot/1000 dibulatkan, cap 120.
+      const deltaScore = session.gameType === 'cash_and_guns'
+        ? cashGunsLootToArcadePoints(p.score ?? 0)
+        : Math.max(0, p.score ?? (isWinner ? 100 : 10));
 
       if (db) {
         const existing = db

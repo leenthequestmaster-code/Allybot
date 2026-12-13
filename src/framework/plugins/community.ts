@@ -70,7 +70,7 @@ export function createCommunityPlugin(whatsapp: WhatsAppPort): Plugin {
               const phone = normalizePhone(participant)
               await whatsapp.sendText(
                 update.groupJid,
-                frameDeveloper('Allyssea Community Blacklist', `🛡️ *Allyssea Community Blacklist*\n\n» Akun @${phone} terdaftar di blacklist resmi dan langsung dikeluarkan otomatis dari grup jaringan Allyssea.`),
+                frameDeveloper('Daftar Hitam Komunitas Allyssea', `🛡️ *Daftar Hitam Komunitas Allyssea*\n\n» Akun @${phone} terdaftar di daftar hitam resmi dan langsung dikeluarkan otomatis dari grup jaringan Allyssea.`),
                 { mentions: [participant] },
               )
             } catch (err) {

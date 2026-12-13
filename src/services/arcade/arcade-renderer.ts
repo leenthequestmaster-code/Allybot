@@ -1776,7 +1776,7 @@ export async function renderArcadeGameStatePng(
         title: 'ALLYBOT ARCADE',
         subtitle: gameType.toUpperCase(),
         rows: [{ left: 'Status', right: 'Aktif', highlight: true }],
-        footer: 'Allybot Modular Arcade Engine',
+        footer: 'Allybot Arcade',
       });
   }
 }

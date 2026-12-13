@@ -36,7 +36,7 @@ export function parseVideoArgs(args: readonly string[]): {
         return {
           prompt: '',
           durationSeconds: 8,
-          invalidDurationError: 'Status: Gagal\nDurasi video harus antara 4 sampai 10 detik (contoh: !vid --dur=6 pemandangan senja).',
+          invalidDurationError: '❌ Belum berhasil\nDurasi video harus antara 4 sampai 10 detik (contoh: !vid --dur=6 pemandangan senja).',
         }
       }
       durationSeconds = val
@@ -58,6 +58,22 @@ function sourceImage(context: CommandContext): { source: 'direct' | 'quoted'; ki
   if (context.message.media?.kind === 'image') return { source: 'direct', kind: 'image' }
   if (context.message.quotedMedia?.kind === 'image') return { source: 'quoted', kind: 'image' }
   return undefined
+}
+
+/**
+ * Pesan gagal video yang ramah: error.message mentah TIDAK diteruskan.
+ * Hanya alasan yang dikenal (jatah/antrean/tunggu dari VideoService dan
+ * pesan jatah ⚠️) yang dipertahankan; sisanya jadi fallback tetap.
+ */
+export function videoFailureUserMessage(error: unknown, fallback: string): string {
+  const message = error instanceof Error ? error.message : ''
+  if (message === DAILY_USAGE_LIMIT_MESSAGE) return message
+  if (message.startsWith('⚠️ Jatah ')) return message
+  const known = message.match(
+    /^(?:❌ Belum berhasil|⏳ Sedang diproses)\n((?:Jatah|Antrean|Tunggu \d+ detik)[^\n]*)$/,
+  )
+  if (known) return message
+  return fallback
 }
 
 export function createVideoPlugin(whatsapp?: WhatsAppPort, options: VideoPluginOptions = {}): Plugin {
@@ -113,7 +129,7 @@ export function createVideoPlugin(whatsapp?: WhatsAppPort, options: VideoPluginO
           if (imgTarget && mediaPort?.downloadMedia) {
             if (rawPrompt.length > 500) {
               await cmdContext.reply(
-                'Status: Gagal\nDeskripsi terlalu panjang. Maksimal 500 karakter.',
+                '❌ Belum berhasil\nDeskripsi terlalu panjang. Maksimal 500 karakter.',
               )
               return
             }
@@ -130,13 +146,13 @@ export function createVideoPlugin(whatsapp?: WhatsAppPort, options: VideoPluginO
 
             const quota = videoService.checkQuota(senderJid)
             if (!quota.allowed) {
-              await cmdContext.reply(quota.reason ?? 'Status: Gagal\nBatas kuota pembuatan video tercapai.')
+              await cmdContext.reply(quota.reason ?? '❌ Belum berhasil\nJatah pembuatan video hari ini sudah habis.')
               return
             }
 
             await cmdContext.react('⏳')
             await cmdContext.reply(
-              'Status: Diproses\nGambar sedang diunggah dan diproses menjadi video.',
+              '⏳ Sedang diproses\nGambar sedang diunggah dan diproses menjadi video.',
             )
 
             try {
@@ -163,14 +179,14 @@ export function createVideoPlugin(whatsapp?: WhatsAppPort, options: VideoPluginO
                   mimeType: result.mimeType,
                   fileName: result.fileName,
                   caption: mediaCaption('Video AI', [
-                    'Status: Berhasil',
+                    '✅ Berhasil',
                     'Video dari gambar berhasil dibuat.',
                     `Durasi: ${result.durationSeconds} detik`,
                   ]),
                 })
                 await cmdContext.react('✅')
               } else {
-                await cmdContext.reply('Status: Gagal\nLayanan pengiriman media sedang tidak tersedia.')
+                await cmdContext.reply('❌ Belum berhasil\nLayanan pengiriman media sedang tidak tersedia.')
               }
             } catch (error) {
               cmdContext.logger.error(
@@ -181,17 +197,11 @@ export function createVideoPlugin(whatsapp?: WhatsAppPort, options: VideoPluginO
               // Penolakan dari enqueue (kuota habis / antrean penuh /
               // limit harian AI) sudah membawa pesan yang jelas — teruskan
               // apa adanya, jangan ditelan jadi pesan generik.
-              if (error instanceof Error && error.message === DAILY_USAGE_LIMIT_MESSAGE) {
-                await cmdContext.reply(error.message)
-                return
-              }
-              if (error instanceof Error && (error.message.startsWith('Status:') || error.message.startsWith('⚠️'))) {
-                await cmdContext.reply(error.message)
-                return
-              }
               await cmdContext.reply(
-                'Status: Gagal\n' +
-                'Gagal memproses gambar menjadi video. Pastikan format gambar valid dan coba lagi.',
+                videoFailureUserMessage(
+                  error,
+                  '❌ Belum berhasil\nGambarnya belum bisa diubah jadi video. Pastikan format gambar valid dan coba lagi ya.',
+                ),
               )
             }
             return
@@ -199,7 +209,7 @@ export function createVideoPlugin(whatsapp?: WhatsAppPort, options: VideoPluginO
 
           if (!rawPrompt || rawPrompt.length < 5) {
             await cmdContext.reply(
-              'Status: Gagal\n' +
+              '❌ Belum berhasil\n' +
               'Format perintah:\n' +
               `${cmdContext.prefix}vid <deskripsi> (teks ke video)\n` +
               `• Kirim/balas gambar dengan ${cmdContext.prefix}vid [deskripsi gerakan] (gambar ke video)\n\n` +
@@ -211,7 +221,7 @@ export function createVideoPlugin(whatsapp?: WhatsAppPort, options: VideoPluginO
 
           if (rawPrompt.length > 500) {
             await cmdContext.reply(
-              'Status: Gagal\nDeskripsi terlalu panjang. Maksimal 500 karakter.',
+              '❌ Belum berhasil\nDeskripsi terlalu panjang. Maksimal 500 karakter.',
             )
             return
           }
@@ -226,13 +236,13 @@ export function createVideoPlugin(whatsapp?: WhatsAppPort, options: VideoPluginO
 
           const quota = videoService.checkQuota(senderJid)
           if (!quota.allowed) {
-            await cmdContext.reply(quota.reason ?? 'Status: Gagal\nBatas kuota pembuatan video tercapai.')
+            await cmdContext.reply(quota.reason ?? '❌ Belum berhasil\nJatah pembuatan video hari ini sudah habis.')
             return
           }
 
           await cmdContext.react('⏳')
           await cmdContext.reply(
-            'Status: Diproses\nVideo sedang dibuat. Estimasi selesai dalam 1 menit.',
+            '⏳ Sedang diproses\nVideo sedang dibuat. Estimasi selesai dalam 1 menit.',
           )
 
           try {
@@ -250,14 +260,14 @@ export function createVideoPlugin(whatsapp?: WhatsAppPort, options: VideoPluginO
                 mimeType: result.mimeType,
                 fileName: result.fileName,
                 caption: mediaCaption('Video AI', [
-                  'Status: Berhasil',
+                  '✅ Berhasil',
                   'Video selesai dibuat.',
                   `Durasi: ${result.durationSeconds} detik`,
                 ]),
               })
               await cmdContext.react('✅')
             } else {
-              await cmdContext.reply('Status: Gagal\nLayanan pengiriman media sedang tidak tersedia.')
+              await cmdContext.reply('❌ Belum berhasil\nLayanan pengiriman media sedang tidak tersedia.')
             }
           } catch (error) {
             cmdContext.logger.error(
@@ -268,17 +278,11 @@ export function createVideoPlugin(whatsapp?: WhatsAppPort, options: VideoPluginO
             // Penolakan dari enqueue (kuota habis / antrean penuh /
             // limit harian AI) sudah membawa pesan yang jelas — teruskan
             // apa adanya, jangan ditelan jadi pesan generik.
-            if (error instanceof Error && error.message === DAILY_USAGE_LIMIT_MESSAGE) {
-              await cmdContext.reply(error.message)
-              return
-            }
-            if (error instanceof Error && (error.message.startsWith('Status:') || error.message.startsWith('⚠️'))) {
-              await cmdContext.reply(error.message)
-              return
-            }
             await cmdContext.reply(
-              'Status: Gagal\n' +
-              'Pembuatan video tidak dapat diproses saat ini. Silakan coba beberapa saat lagi.',
+              videoFailureUserMessage(
+                error,
+                '❌ Belum berhasil\nVideo belum bisa dibuat saat ini. Coba lagi beberapa saat lagi ya.',
+              ),
             )
           }
         },
@@ -298,13 +302,13 @@ export function createVideoPlugin(whatsapp?: WhatsAppPort, options: VideoPluginO
           const mediaPort = whatsapp ?? cmdContext.whatsapp
           if (!videoTarget || !mediaPort?.downloadMedia || !mediaPort?.sendMedia) {
             await cmdContext.reply(
-              `Status: Gagal\nBalas video dengan ${cmdContext.prefix}vcompress untuk mengecilkan ukuran.`
+              `❌ Belum berhasil\nBalas video dengan ${cmdContext.prefix}vcompress untuk mengecilkan ukuran.`
             )
             return
           }
 
           await cmdContext.react('⏳')
-          await cmdContext.reply(`Status: Diproses\nVideo sedang dikompres.`)
+          await cmdContext.reply(`⏳ Sedang diproses\nVideo sedang dikompres.`)
 
           try {
             const downloaded = await mediaPort.downloadMedia(cmdContext.message, videoTarget.source, {
@@ -324,14 +328,14 @@ export function createVideoPlugin(whatsapp?: WhatsAppPort, options: VideoPluginO
               mimeType: 'video/mp4',
               fileName: 'compressed.mp4',
               caption: mediaCaption('Kompresi Video', [
-                'Status: Berhasil',
+                '✅ Berhasil',
                 `Ukuran video dikompres dari ${origMb} MB menjadi ${newMb} MB (-${pct}%).`,
               ]),
             })
             await cmdContext.react('✅')
           } catch (err) {
             await cmdContext.react('❌')
-            await cmdContext.reply(`Status: Gagal\nKompresi video tidak dapat diproses. Pastikan file video valid.`)
+            await cmdContext.reply(`❌ Belum berhasil\nKompresi video belum berhasil. Pastikan file videonya valid ya.`)
           }
         },
       })
@@ -353,7 +357,7 @@ export function createVideoPlugin(whatsapp?: WhatsAppPort, options: VideoPluginO
 
           if (!videoTarget || !start || !mediaPort?.downloadMedia || !mediaPort?.sendMedia) {
             await cmdContext.reply(
-              `Status: Gagal\n` +
+              `❌ Belum berhasil\n` +
               `Format perintah: ${cmdContext.prefix}vtrim <mulai> [selesai]\n` +
               `Contoh: ${cmdContext.prefix}vtrim 00:02 00:08`
             )
@@ -361,7 +365,7 @@ export function createVideoPlugin(whatsapp?: WhatsAppPort, options: VideoPluginO
           }
 
           await cmdContext.react('⏳')
-          await cmdContext.reply(`Status: Diproses\nVideo sedang dipotong.`)
+          await cmdContext.reply(`⏳ Sedang diproses\nVideo sedang dipotong.`)
 
           try {
             const downloaded = await mediaPort.downloadMedia(cmdContext.message, videoTarget.source, {
@@ -376,14 +380,14 @@ export function createVideoPlugin(whatsapp?: WhatsAppPort, options: VideoPluginO
               mimeType: 'video/mp4',
               fileName: 'trimmed.mp4',
               caption: mediaCaption('Potong Video', [
-                'Status: Berhasil',
+                '✅ Berhasil',
                 `Video dipotong ke rentang ${start} s/d ${end ?? 'akhir'}.`,
               ]),
             })
             await cmdContext.react('✅')
           } catch (err) {
             await cmdContext.react('❌')
-            await cmdContext.reply(`Status: Gagal\nPemotongan video tidak dapat diproses. Periksa format waktu yang dimasukkan.`)
+            await cmdContext.reply(`❌ Belum berhasil\nPemotongan video belum berhasil. Periksa format waktu yang dimasukkan ya.`)
           }
         },
       })
@@ -404,7 +408,7 @@ export function createVideoPlugin(whatsapp?: WhatsAppPort, options: VideoPluginO
 
           if (!videoTarget || isNaN(speedRaw) || speedRaw < 0.25 || speedRaw > 4.0 || !mediaPort?.downloadMedia || !mediaPort?.sendMedia) {
             await cmdContext.reply(
-              `Status: Gagal\n` +
+              `❌ Belum berhasil\n` +
               `Format perintah: ${cmdContext.prefix}vspeed <angka>x\n` +
               `Contoh: ${cmdContext.prefix}vspeed 1.5x (antara 0.25x hingga 4.0x)`
             )
@@ -412,7 +416,7 @@ export function createVideoPlugin(whatsapp?: WhatsAppPort, options: VideoPluginO
           }
 
           await cmdContext.react('⏳')
-          await cmdContext.reply(`Status: Diproses\nKecepatan video sedang diubah.`)
+          await cmdContext.reply(`⏳ Sedang diproses\nKecepatan video sedang diubah.`)
 
           try {
             const downloaded = await mediaPort.downloadMedia(cmdContext.message, videoTarget.source, {
@@ -427,14 +431,14 @@ export function createVideoPlugin(whatsapp?: WhatsAppPort, options: VideoPluginO
               mimeType: 'video/mp4',
               fileName: 'speed.mp4',
               caption: mediaCaption('Kecepatan Video', [
-                'Status: Berhasil',
+                '✅ Berhasil',
                 `Kecepatan video diubah menjadi ${speedRaw}x.`,
               ]),
             })
             await cmdContext.react('✅')
           } catch (err) {
             await cmdContext.react('❌')
-            await cmdContext.reply(`Status: Gagal\nPengubahan kecepatan video tidak dapat diproses.`)
+            await cmdContext.reply(`❌ Belum berhasil\nPengubahan kecepatan video belum berhasil. Coba lagi sebentar lagi ya.`)
           }
         },
       })
@@ -454,13 +458,13 @@ export function createVideoPlugin(whatsapp?: WhatsAppPort, options: VideoPluginO
 
           if (!videoTarget || !mediaPort?.downloadMedia || !mediaPort?.sendMedia) {
             await cmdContext.reply(
-              `Status: Gagal\nBalas video dengan ${cmdContext.prefix}vmute untuk menghilangkan audio.`
+              `❌ Belum berhasil\nBalas video dengan ${cmdContext.prefix}vmute untuk menghilangkan audio.`
             )
             return
           }
 
           await cmdContext.react('⏳')
-          await cmdContext.reply(`Status: Diproses\nAudio video sedang dihilangkan.`)
+          await cmdContext.reply(`⏳ Sedang diproses\nAudio video sedang dihilangkan.`)
 
           try {
             const downloaded = await mediaPort.downloadMedia(cmdContext.message, videoTarget.source, {
@@ -475,14 +479,14 @@ export function createVideoPlugin(whatsapp?: WhatsAppPort, options: VideoPluginO
               mimeType: 'video/mp4',
               fileName: 'muted.mp4',
               caption: mediaCaption('Video Senyap', [
-                'Status: Berhasil',
+                '✅ Berhasil',
                 'Audio video berhasil dihilangkan.',
               ]),
             })
             await cmdContext.react('✅')
           } catch (err) {
             await cmdContext.react('❌')
-            await cmdContext.reply(`Status: Gagal\nPenghilangan audio video tidak dapat diproses.`)
+            await cmdContext.reply(`❌ Belum berhasil\nPenghilangan audio video belum berhasil. Coba lagi sebentar lagi ya.`)
           }
         },
       })
@@ -502,13 +506,13 @@ export function createVideoPlugin(whatsapp?: WhatsAppPort, options: VideoPluginO
 
           if (!videoTarget || !mediaPort?.downloadMedia || !mediaPort?.sendMedia) {
             await cmdContext.reply(
-              `Status: Gagal\nBalas video dengan ${cmdContext.prefix}vvn untuk mengekstrak pesan suara.`
+              `❌ Belum berhasil\nBalas video dengan ${cmdContext.prefix}vvn untuk mengekstrak pesan suara.`
             )
             return
           }
 
           await cmdContext.react('⏳')
-          await cmdContext.reply(`Status: Diproses\nAudio video sedang diekstrak.`)
+          await cmdContext.reply(`⏳ Sedang diproses\nAudio video sedang diekstrak.`)
 
           try {
             const downloaded = await mediaPort.downloadMedia(cmdContext.message, videoTarget.source, {
@@ -526,7 +530,7 @@ export function createVideoPlugin(whatsapp?: WhatsAppPort, options: VideoPluginO
             await cmdContext.react('✅')
           } catch (err) {
             await cmdContext.react('❌')
-            await cmdContext.reply(`Status: Gagal\nEkstraksi audio video tidak dapat diproses.`)
+            await cmdContext.reply(`❌ Belum berhasil\nEkstraksi audio video belum berhasil. Coba lagi sebentar lagi ya.`)
           }
         },
       })
@@ -535,7 +539,7 @@ export function createVideoPlugin(whatsapp?: WhatsAppPort, options: VideoPluginO
       context.commands.register({
         name: 'vidstatus',
         aliases: ['videostatus'],
-        description: 'Cek status antrean dan sisa kuota harian video',
+        description: 'Cek status antrean dan sisa jatah harian video',
         category: 'tools',
         scope: 'both',
         menuOrder: 22,
@@ -546,9 +550,9 @@ export function createVideoPlugin(whatsapp?: WhatsAppPort, options: VideoPluginO
           const qSize = videoService.queueSize
 
           await cmdContext.reply(frameTools('Status Video',
-            `Status: Berhasil\n` +
+            `✅ Berhasil\n` +
             `▹ Antrean aktif: ${qSize} job\n` +
-            `· Sisa kuota harian: ${quota.remaining} video`,
+            `· Sisa jatah harian: ${quota.remaining} video`,
           ))
         },
       })
@@ -564,7 +568,7 @@ export function createVideoPlugin(whatsapp?: WhatsAppPort, options: VideoPluginO
         cooldownMs: 5_000,
         handler: async (cmdContext: CommandContext) => {
           await cmdContext.reply(frameTools('Perintah Video',
-            `Status: Berhasil\n` +
+            `✅ Berhasil\n` +
             `Daftar perintah video:\n` +
             `• ${cmdContext.prefix}vid <deskripsi> - Membuat video dari teks atau gambar\n` +
             `• ${cmdContext.prefix}vcompress - Mengecilkan ukuran video\n` +

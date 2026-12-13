@@ -436,7 +436,7 @@ export function createModerationSuitePlugin(whatsapp: WhatsAppPort): Plugin {
                 }
               }
               if (suite.shouldSendAutomodNotice(group, sender, finalViolation.filter)) {
-                const muteNote = finalViolation.spamTier === 2 ? ' Kamu di-mute 5 menit.' : ''
+                const muteNote = finalViolation.spamTier === 2 ? ' Kamu dibisukan 5 menit.' : ''
                 await whatsapp.sendText(
                   group,
                   `⚠️ @${phone} pesanmu dihapus: ${finalViolation.label}. Peringatan ${warn.count}/${warn.limit}.${muteNote}`,
@@ -522,7 +522,7 @@ export function createModerationSuitePlugin(whatsapp: WhatsAppPort): Plugin {
       // 2. /ban @user [alasan]
       context.commands.register({
         name: 'ban',
-        description: 'Kick dan masukkan user ke daftar blacklist permanen grup',
+        description: 'Keluarkan dan masukkan pengguna ke daftar hitam permanen grup',
         category: 'moderation',
         menuOrder: 2,
         permission: permissionNames.groupAdmin,
@@ -569,13 +569,13 @@ export function createModerationSuitePlugin(whatsapp: WhatsAppPort): Plugin {
               await commandContext.whatsapp.groupParticipantsUpdate!(group, [target], 'remove')
             }
             await commandContext.reply(renderModerationFrame('Member Di-ban', [
-              `▪ @${normalizePhone(target)} dikeluarkan dan masuk daftar blacklist grup.`,
+              `▪ @${normalizePhone(target)} dikeluarkan dan masuk daftar hitam grup.`,
               moderationNote(`Alasan: ${reason}`),
             ]), { mentions: [target] })
           } catch (error) {
             commandContext.logger.warn({ error }, 'ban participant kick failed')
             await commandContext.reply(renderModerationFrame('Member Di-ban', [
-              `▪ @${normalizePhone(target)} telah dicatat di blacklist grup.`,
+              `▪ @${normalizePhone(target)} telah dicatat di daftar hitam grup.`,
               moderationNote(`Alasan: ${reason}`),
             ]), { mentions: [target] })
           }
@@ -585,7 +585,7 @@ export function createModerationSuitePlugin(whatsapp: WhatsAppPort): Plugin {
       // 3. /unban [nomor]
       context.commands.register({
         name: 'unban',
-        description: 'Hapus nomor dari daftar blacklist grup',
+        description: 'Hapus nomor dari daftar hitam grup',
         category: 'moderation',
         menuOrder: 3,
         permission: permissionNames.groupAdmin,
@@ -602,11 +602,11 @@ export function createModerationSuitePlugin(whatsapp: WhatsAppPort): Plugin {
           const removed = suite.unban(group, input)
           const display = input.includes('@') ? `@${normalizePhone(input)}` : input
           if (removed) {
-            await commandContext.reply(renderModerationFrame('Blacklist Dicabut', [
-              `▪ Nomor ${display} berhasil dihapus dari blacklist grup.`,
+            await commandContext.reply(renderModerationFrame('Daftar Hitam Dicabut', [
+              `▪ Nomor ${display} berhasil dihapus dari daftar hitam grup.`,
             ]))
           } else {
-            await commandContext.reply(`Nomor ${display} nggak ada di daftar blacklist grup ini kok~ 👌`)
+            await commandContext.reply(`Nomor ${display} nggak ada di daftar hitam grup ini kok~ 👌`)
           }
         },
       })
@@ -614,7 +614,7 @@ export function createModerationSuitePlugin(whatsapp: WhatsAppPort): Plugin {
       // 4. /mute @user [durasi]
       context.commands.register({
         name: 'mute',
-        description: 'Mute member dalam durasi tertentu (pesan dihapus otomatis)',
+        description: 'Bisukan member dalam durasi tertentu (pesan dihapus otomatis)',
         category: 'moderation',
         menuOrder: 4,
         permission: permissionNames.groupAdmin,
@@ -650,8 +650,8 @@ export function createModerationSuitePlugin(whatsapp: WhatsAppPort): Plugin {
           suite.mute(group, target, actor, duration.ms)
           suite.recordAudit(group, actor, 'mute', target, duration.text)
 
-          await commandContext.reply(renderModerationFrame('Member Di-mute', [
-            `▪ @${normalizePhone(target)} berhasil di-mute selama ${duration.text}.`,
+          await commandContext.reply(renderModerationFrame('Member Dibisukan', [
+            `▪ @${normalizePhone(target)} berhasil dibisukan selama ${duration.text}.`,
             moderationNote('Setiap pesannya akan dihapus otomatis.'),
           ]), { mentions: [target] })
         },
@@ -660,7 +660,7 @@ export function createModerationSuitePlugin(whatsapp: WhatsAppPort): Plugin {
       // 5. /unmute @user
       context.commands.register({
         name: 'unmute',
-        description: 'Hapus status mute sebelum waktunya habis',
+        description: 'Hapus status dibisukan sebelum waktunya habis',
         category: 'moderation',
         menuOrder: 5,
         permission: permissionNames.groupAdmin,
@@ -677,11 +677,11 @@ export function createModerationSuitePlugin(whatsapp: WhatsAppPort): Plugin {
           const suite = getSuiteService(commandContext.services)
           const unmuted = suite.unmute(group, target)
           if (unmuted) {
-            await commandContext.reply(renderModerationFrame('Mute Dicabut', [
-              `▪ Status mute untuk @${normalizePhone(target)} telah dicabut.`,
+            await commandContext.reply(renderModerationFrame('Bisukan Dicabut', [
+              `▪ Status dibisukan untuk @${normalizePhone(target)} telah dicabut.`,
             ]), { mentions: [target] })
           } else {
-            await commandContext.reply(`@${normalizePhone(target)} lagi nggak di-mute kok~ 👌`, { mentions: [target] })
+            await commandContext.reply(`@${normalizePhone(target)} lagi nggak dibisukan kok~ 👌`, { mentions: [target] })
           }
         },
       })
@@ -1200,7 +1200,7 @@ export function createModerationSuitePlugin(whatsapp: WhatsAppPort): Plugin {
             ...(reactionLine ? [reactionLine] : []),
             ...(safetyMode ? [moderationField('Group safety', `*${safetyMode.toUpperCase()}*`)] : []),
             moderationField('Batas peringatan sebelum kick', `*${suite.getWarnLimit(group)}*`),
-            ...(dryRun ? [moderationNote('Mode safety dry-run aktif: pesan tetap dihapus + peringatan, kick ditahan.')] : []),
+            ...(dryRun ? [moderationNote('Mode uji keamanan grup tanpa tindakan aktif: pesan tetap dihapus + peringatan, pengeluaran ditahan.')] : []),
             moderationNote('Admin grup bebas kecuali mode strict; Owner/Moderator selalu bebas.'),
             moderationNote(`Detail per filter: ${commandContext.prefix}antilink status, ${commandContext.prefix}antispam status, ${commandContext.prefix}antitoxic status, ${commandContext.prefix}banstc status, ${commandContext.prefix}antiraid status.`),
           ], { footer: true }))
@@ -1402,7 +1402,7 @@ export function createModerationSuitePlugin(whatsapp: WhatsAppPort): Plugin {
               `▪ Batas warning sudah *${limit}* kali.`,
               moderationField('Status sekarang', `*${limit}*`),
               ...sinceLines(result.updatedAt),
-              moderationNote('Command tidak diterapkan ulang karena batasnya memang sudah seperti itu.'),
+              moderationNote('Perintah tidak diterapkan ulang karena batasnya memang sudah seperti itu.'),
             ], { footer: true }))
             return
           }
@@ -1699,7 +1699,7 @@ export function createModerationSuitePlugin(whatsapp: WhatsAppPort): Plugin {
               const phone = normalizePhone(jid)
               await whatsapp.sendText(
                 event.groupJid,
-                `🔨 [BLACKLIST] @${phone} terdaftar di blacklist permanen grup ini dan otomatis dikeluarkan.`,
+                `🔨 [DAFTAR HITAM] @${phone} terdaftar di daftar hitam permanen grup ini dan otomatis dikeluarkan.`,
                 { mentions: [jid] },
               )
             } catch (err) {

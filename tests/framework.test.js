@@ -82,7 +82,7 @@ test('CommandRegistry supports alias, validation, cooldown, and reply context', 
   assert.equal(invalid.reason, 'validation')
   assert.deepEqual(whatsapp.sent, [
     { remoteJid: 'chat@s.whatsapp.net', text: 'hello bob' },
-    { remoteJid: 'chat@s.whatsapp.net', text: '⏳ Tunggu sebentar ya, command ini masih cooldown 1 detik lagi~ 🙏' },
+    { remoteJid: 'chat@s.whatsapp.net', text: '⏳ Perintah ini baru bisa dipakai lagi 1 detik lagi ya~ 🙏' },
     { remoteJid: 'chat@s.whatsapp.net', text: 'missing argument' },
   ])
 })
@@ -124,7 +124,7 @@ test('CommandRegistry sends a safe fallback when a handler fails before replying
   assert.equal(partialResult.status, 'failed')
 
   assert.deepEqual(whatsapp.sent, [
-    { remoteJid: 'chat@s.whatsapp.net', text: 'Maaf, command tidak dapat diproses saat ini. Silakan coba lagi.' },
+    { remoteJid: 'chat@s.whatsapp.net', text: 'Maaf, perintah tidak dapat diproses saat ini. Silakan coba lagi.' },
     { remoteJid: 'chat@s.whatsapp.net', text: 'partial response' },
   ])
 })
@@ -148,7 +148,7 @@ test('CommandRegistry retries the safe fallback when the first reply delivery fa
 
   assert.equal(attempts, 2)
   assert.deepEqual(whatsapp.sent, [
-    { remoteJid: 'chat@s.whatsapp.net', text: 'Maaf, command tidak dapat diproses saat ini. Silakan coba lagi.' },
+    { remoteJid: 'chat@s.whatsapp.net', text: 'Maaf, perintah tidak dapat diproses saat ini. Silakan coba lagi.' },
   ])
 })
 

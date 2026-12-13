@@ -245,7 +245,7 @@ test('Federated community commands: !addgroup, !clist, !ckick, !cban, and auto-e
     assert.equal(port.groupActions[0].action, 'remove')
 
     const autoEjectNotice = port.sent.pop()
-    assert.match(autoEjectNotice.text, /Allyssea Community Blacklist/)
+    assert.match(autoEjectNotice.text, /Daftar Hitam Komunitas Allyssea/)
 
     // 6. !cunban
     await port.emitMessage({

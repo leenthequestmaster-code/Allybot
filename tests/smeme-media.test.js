@@ -182,5 +182,5 @@ test('handler smeme video rusak: error jujur, tidak ada stiker polos terkirim', 
     media: { kind: 'video', mimeType: 'video/mp4', sizeBytes: 11 },
   }))
   assert.equal(harness.sent.filter((e) => e.type === 'media').length, 0)
-  assert.ok(harness.sent.some((e) => e.type === 'text' && /tanpa teks/.test(e.text)))
+  assert.ok(harness.sent.some((e) => e.type === 'text' && /belum berhasil dibuat/.test(e.text)))
 })

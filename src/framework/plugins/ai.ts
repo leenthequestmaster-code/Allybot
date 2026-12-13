@@ -169,7 +169,7 @@ function usage(context: CommandContext): string {
     "*Chlona (Omni)*",
     `Format: ${context.prefix}ai <pertanyaan atau instruksi>`,
     `Atau tag *@Chlona <pesan>* / ketik *Chlona <pesan>* / reply langsung`,
-    "Semua fungsi AI & Smart Router sudah disatukan di sini:",
+    "Semua fitur AI sudah disatukan di sini:",
     "• Ngobrol Natural : `Chlona hari ini hari apa?`",
     "• Panggil Fitur   : `Chlona tolong ubah gambar ini jadi stiker`",
     "• Putar Musik     : `Chlona play Duka Last Child`",
@@ -217,11 +217,12 @@ export function safeFailureMessage(error: unknown): string {
       return 'Pesan atau konteksnya kepanjangan nih, coba dipersingkat ya~ ✍️'
     }
     if (error.code === 'missing_api_key') return 'Fitur AI belum siap dipakai nih, colek owner ya~ 🙏'
-    if (error.code === 'rate_limited' || error.code === 'timeout' || error.code === 'empty_response') return error.message
+    if (error.code === 'timeout') return 'Koneksi AI lagi lambat atau terputus nih, coba tanya lagi sebentar ya~ 🙏'
+    if (error.code === 'rate_limited' || error.code === 'empty_response') return error.message
   }
   const classified = classifyAiError(error)
-  if (classified.kind === 'rate_limit') return 'Kuota AI lagi habis, coba lagi ' + formatRateLimitWait(classified.resetMs ?? 60_000) + ' ya~ 🙏'
-  if (classified.kind === 'timeout') return 'Koneksi AI timeout nih, coba tanya lagi sebentar ya~ 🙏'
+  if (classified.kind === 'rate_limit') return 'Jatah AI lagi habis, coba lagi ' + formatRateLimitWait(classified.resetMs ?? 60_000) + ' ya~ 🙏'
+  if (classified.kind === 'timeout') return 'Koneksi AI lagi lambat atau terputus nih, coba tanya lagi sebentar ya~ 🙏'
   if (classified.kind === 'empty') return 'AI mengembalikan jawaban kosong, coba tanya lagi ya~ 🙏'
   if (classified.kind === 'provider_down') return 'AI lagi tidak bisa dijangkau sama sekali — semua jalur sudah dicoba dan gagal. Coba lagi beberapa menit ya~ 🙏'
   return 'Lagi pusing nih, coba tanya lagi beberapa saat ya~ 🤖🙏'
@@ -868,25 +869,25 @@ export function imgFailureUserMessage(error: unknown, mode: 'i2i' | 't2i'): stri
   const kind = (error as { imageErrorKind?: unknown } | null)?.imageErrorKind
   const message = error instanceof Error ? error.message : ''
   if (mode === 'i2i' && (message === 'NO_IMAGE' || kind === 'invalid-reference')) {
-    return 'Status: Gagal\nGambar yang kamu balas/lampirkan tidak bisa dibaca. Kirim ulang gambarnya, lalu balas gambar itu dengan instruksi editnya ya.'
+    return '❌ Belum berhasil\nGambar yang kamu balas/lampirkan tidak bisa dibaca. Kirim ulang gambarnya, lalu balas gambar itu dengan instruksi editnya ya.'
   }
   if (kind === 'refusal') {
     return mode === 'i2i'
-      ? 'Status: Gagal\nModel gambar menolak mengedit gambar itu dengan instruksi tersebut. Coba ubah instruksinya, atau kirim gambar lain ya.'
-      : 'Status: Gagal\nModel gambar menolak membuat gambar dari deskripsi itu. Coba ubah deskripsinya ya.'
+      ? '❌ Belum berhasil\nGambarnya belum bisa diedit dengan instruksi itu. Coba ubah instruksinya, atau kirim gambar lain ya.'
+      : '❌ Belum berhasil\nGambarnya belum bisa dibuat dari deskripsi itu. Coba ubah deskripsinya ya.'
   }
   if (kind === 'limit') {
-    return 'Status: Gagal\nKuota pembuatan gambar hari ini sudah habis. Coba lagi besok ya.'
+    return '❌ Belum berhasil\nJatah pembuatan gambar hari ini sudah habis. Coba lagi besok ya.'
   }
   if (kind === 'auth' || kind === 'no-cookies' || kind === 'disabled') {
-    return 'Status: Gagal\nLayanan gambar sedang tidak tersedia (sesi provider bermasalah). Coba lagi beberapa saat lagi ya.'
+    return '❌ Belum berhasil\nLayanan gambar sedang tidak tersedia. Coba lagi beberapa saat lagi ya.'
   }
   if (kind === 'timeout') {
-    return 'Status: Gagal\nPembuatan gambar kehabisan waktu. Coba ulangi sebentar lagi ya.'
+    return '❌ Belum berhasil\nPembuatan gambarnya terlalu lambat atau terputus. Coba ulangi sebentar lagi ya.'
   }
   return mode === 'i2i'
-    ? 'Status: Gagal\nGagal memproses gambar. Silakan coba beberapa saat lagi.'
-    : 'Status: Gagal\nPembuatan gambar tidak dapat diproses saat ini. Silakan coba beberapa saat lagi.'
+    ? '❌ Belum berhasil\nGagal memproses gambar. Silakan coba beberapa saat lagi.'
+    : '❌ Belum berhasil\nPembuatan gambar tidak dapat diproses saat ini. Silakan coba beberapa saat lagi.'
 }
 
 export function isAllowedPublicMenuCommand(command: CommandDefinition): boolean {
@@ -2353,14 +2354,14 @@ export function createAiPlugin(options: AiPluginOptions = {}): Plugin {
 
           if (hasImage && commandContext.whatsapp.downloadMedia) {
             if (raw.length > FLOW_STUDIO_PROMPT_MAX_CHARS) {
-              await commandContext.reply(`Status: Gagal\nDeskripsi terlalu panjang. Maksimal ${FLOW_STUDIO_PROMPT_MAX_CHARS} karakter.`)
+              await commandContext.reply(`❌ Belum berhasil\nDeskripsi terlalu panjang. Maksimal ${FLOW_STUDIO_PROMPT_MAX_CHARS} karakter.`)
               return
             }
 
             const needsText = invoked === 'bgchange' || invoked === 'gantibg' || invoked === 'cosplay' || invoked === 'charedit'
             if (needsText && !raw) {
               await commandContext.reply(
-                `Status: Gagal\nFormat perintah:\nKirim atau balas gambar dengan:\n${commandContext.prefix}img <instruksi perubahan>`,
+                `❌ Belum berhasil\nFormat perintah:\nKirim atau balas gambar dengan:\n${commandContext.prefix}img <instruksi perubahan>`,
               )
               return
             }
@@ -2383,7 +2384,7 @@ export function createAiPlugin(options: AiPluginOptions = {}): Plugin {
             }
 
             await commandContext.react('⏳')
-            await commandContext.reply('Status: Diproses\nGambar sedang diproses.')
+            await commandContext.reply('⏳ Sedang diproses\nGambar sedang diproses.')
 
             try {
               const imageBuffers = await collectImageBuffers(commandContext)
@@ -2434,7 +2435,7 @@ export function createAiPlugin(options: AiPluginOptions = {}): Plugin {
               commandContext.logger.info({ source: result.source, refs: imageBuffers.length }, '[img] generated')
 
               if (commandContext.whatsapp.sendMedia || commandContext.whatsapp.sendMediaAlbum) {
-                await deliverGeneratedImages(commandContext, result, mediaCaption('Gambar AI', ['Status: Berhasil', 'Gambar selesai diproses.']))
+                await deliverGeneratedImages(commandContext, result, mediaCaption('Gambar AI', ['✅ Berhasil', 'Gambar selesai diproses.']))
                 quotaService?.commitQuota(senderJid, 'ai_image')
                 await commandContext.react('✅')
               } else {
@@ -2459,7 +2460,7 @@ export function createAiPlugin(options: AiPluginOptions = {}): Plugin {
 
           if (!raw || raw.length < 3) {
             await commandContext.reply(
-              'Status: Gagal\nFormat perintah:\n' +
+              '❌ Belum berhasil\nFormat perintah:\n' +
               `• ${commandContext.prefix}img <deskripsi> (teks ke gambar)\n` +
               `• Kirim/balas 1-4 gambar dengan ${commandContext.prefix}img <instruksi> (edit/gabung gambar)\n\n` +
               `Contoh:\n${commandContext.prefix}img kucing kecil memakai topi jerami di pantai`,
@@ -2468,7 +2469,7 @@ export function createAiPlugin(options: AiPluginOptions = {}): Plugin {
           }
 
           if (raw.length > FLOW_STUDIO_PROMPT_MAX_CHARS) {
-            await commandContext.reply(`Status: Gagal\nDeskripsi terlalu panjang. Maksimal ${FLOW_STUDIO_PROMPT_MAX_CHARS} karakter.`)
+            await commandContext.reply(`❌ Belum berhasil\nDeskripsi terlalu panjang. Maksimal ${FLOW_STUDIO_PROMPT_MAX_CHARS} karakter.`)
             return
           }
 
@@ -2505,7 +2506,7 @@ export function createAiPlugin(options: AiPluginOptions = {}): Plugin {
           }
 
           await commandContext.react('⏳')
-          await commandContext.reply('Status: Diproses\nGambar sedang dibuat.')
+          await commandContext.reply('⏳ Sedang diproses\nGambar sedang dibuat.')
 
           try {
             const result = await generateImageWithAi(finalPrompt, {
@@ -2517,7 +2518,7 @@ export function createAiPlugin(options: AiPluginOptions = {}): Plugin {
             })
             commandContext.logger.info({ source: result.source }, '[img] generated')
             if (commandContext.whatsapp.sendMedia || commandContext.whatsapp.sendMediaAlbum) {
-              await deliverGeneratedImages(commandContext, result, mediaCaption('Gambar AI', ['Status: Berhasil', 'Gambar selesai dibuat.']))
+              await deliverGeneratedImages(commandContext, result, mediaCaption('Gambar AI', ['✅ Berhasil', 'Gambar selesai dibuat.']))
               quotaService?.commitQuota(senderJid, 'ai_image')
               await commandContext.react('✅')
             } else {

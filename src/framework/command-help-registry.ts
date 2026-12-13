@@ -40,14 +40,14 @@ export const COMMAND_HELP_MAP: Readonly<Record<string, CommandHelpEntry>> = {
   pin: {
     summary: 'Temukan ide foto dan inspirasi gaya dari Pinterest',
     description: 'Cari hingga 10 gambar estetik, desain rumah, dan inspirasi gaya sekaligus dari Pinterest (otomatis jadi album untuk 2-10 gambar).',
-    usage: 'Format: !pin <query> [1-10] (gunakan tanda kutip jika query berakhir angka)',
+    usage: 'Format: !pin <kata kunci> [1-10] (gunakan tanda kutip jika kata kunci berakhir angka)',
     examples: ['!pin dekorasi ruang tamu minimalis', '!pin cyberpunk 5', '!pin "persona 5" 4'],
     type: 'Q',
   },
   pixiv: {
     summary: 'Cari gambar ilustrasi dan karya seni dari Pixiv',
     description: 'Temukan hingga 10 karya ilustrasi anime, pemandangan, dan karya digital sekaligus dari Pixiv (otomatis jadi album untuk 2-10 gambar).',
-    usage: 'Format: !pixiv <query> [1-10] (gunakan tanda kutip jika query berakhir angka)',
+    usage: 'Format: !pixiv <kata kunci> [1-10] (gunakan tanda kutip jika kata kunci berakhir angka)',
     examples: ['!pixiv pemandangan senja', '!pixiv raiden shogun 4', '!pixiv "fate grand order" 5'],
     type: 'Q',
   },
@@ -147,7 +147,7 @@ export const COMMAND_HELP_MAP: Readonly<Record<string, CommandHelpEntry>> = {
   // --- STIKER & KREASI MEDIA ---
   sticker: {
     summary: 'Ubah foto/video/GIF menjadi stiker WhatsApp',
-    description: 'Ubah gambar, video, atau GIF menjadi stiker. Tambahkan teks untuk overlay atas|bawah; video/GIF dipotong maks 6 detik.',
+    description: 'Ubah gambar, video, atau GIF menjadi stiker. Tambahkan teks tempel atas|bawah; video/GIF dipotong maks 6 detik.',
     usage: 'Balas media dengan !s, atau !sticker <teks atas> | <teks bawah> untuk stiker berteks.',
     examples: ['!s', '!sticker halo | dunia'],
     note: 'Video/GIF di atas 6 detik dipotong dan diberi tahu.',
@@ -190,14 +190,14 @@ export const COMMAND_HELP_MAP: Readonly<Record<string, CommandHelpEntry>> = {
   },
   smeme: {
     summary: 'Buat stiker meme berteks dari gambar, video/GIF, atau audio/VN',
-    description: 'Tambahkan teks atas dan bawah ke gambar, video/GIF/stiker animasi (dipotong maks 6 detik), atau audio/VN yang jadi stiker bersuara berteks waveform (audio maks 10 detik). Teks wajib; tanpa teks untuk audio pakai !saudio.',
+    description: 'Tambahkan teks atas dan bawah ke gambar, video/GIF/stiker animasi (dipotong maks 6 detik), atau audio/VN yang jadi stiker bersuara dengan gelombang suara (audio maks 10 detik). Teks wajib; tanpa teks untuk audio pakai !saudio.',
     usage: 'Balas gambar/video/GIF/audio lalu ketik: !smeme <teks atas> | <teks bawah> [ukuran%]',
     examples: ['!smeme sabar ya | ini ujian hidup', '!smeme ketika VN | jadi stiker bersuara'],
     type: 'C',
   },
   saudio: {
     summary: 'Buat stiker bersuara, opsional berteks',
-    description: 'Video langsung jadi stiker bersuara, atau foto/stiker digabung VN/audio. Tambahkan teks overlay atas|bawah.',
+    description: 'Video langsung jadi stiker bersuara, atau foto/stiker digabung VN/audio. Tambahkan teks tempel atas|bawah.',
     usage: 'Balas video dengan !saudio <teks atas> | <teks bawah>, atau foto/stiker lalu VN.',
     examples: ['!saudio halo | dunia'],
     type: 'C',
@@ -293,8 +293,8 @@ export const COMMAND_HELP_MAP: Readonly<Record<string, CommandHelpEntry>> = {
 
   // --- SISTEM & INFORMASI ---
   ping: {
-    summary: 'Cek kecepatan jaringan dan waktu respons bot saat ini',
-    description: 'Ukur kecepatan komunikasi antara server bot dengan WhatsApp untuk memastikan koneksi berjalan lancar.',
+    summary: 'Cek kecepatan respons Allybot saat ini',
+    description: 'Periksa seberapa cepat Allybot merespons dan apakah koneksinya ke WhatsApp berjalan lancar.',
     usage: 'Cukup ketik !ping di ruang obrolan.',
     examples: ['!ping'],
     type: 'N',
@@ -307,8 +307,8 @@ export const COMMAND_HELP_MAP: Readonly<Record<string, CommandHelpEntry>> = {
     type: 'N',
   },
   diag: {
-    summary: 'Pantau kesehatan memori dan ketahanan sistem bot',
-    description: 'Periksa penggunaan memori sistem, durasi waktu aktif, dan stabilitas server secara langsung.',
+    summary: 'Periksa kondisi Allybot saat ini',
+    description: 'Lihat apakah Allybot aktif, koneksinya terhubung, sudah aktif sejak kapan, dan kecepatan responsnya.',
     usage: 'Cukup ketik !diag.',
     examples: ['!diag'],
     type: 'N',
@@ -461,8 +461,8 @@ export const COMMAND_HELP_MAP: Readonly<Record<string, CommandHelpEntry>> = {
   leaderboardchess: {
     summary: 'Lihat peringkat 10 pemain catur teratas per mode',
     description: 'Tampilkan papan klasemen ELO pemain catur Allybot untuk kategori Blitz, Rapid, atau Bullet.',
-    usage: 'Format: !leaderboardchess [blitz|rapid|bullet]',
-    examples: ['!leaderboardchess', '!leaderboardchess rapid'],
+    usage: 'Format: !chesslb [blitz|rapid|bullet] (alias: !caturlb, !leaderboardchess)',
+    examples: ['!chesslb', '!chesslb rapid', '!caturlb bullet'],
     type: 'C',
   },
   elochess: {
@@ -617,10 +617,18 @@ export const COMMAND_HELP_MAP: Readonly<Record<string, CommandHelpEntry>> = {
   arcade: {
     summary: 'Lihat papan peringkat skor permainan Arcade Allybot',
     description: 'Tampilkan 10 pemain teratas berdasarkan total skor dan kemenangan dari berbagai permainan Arcade.',
-    usage: 'Cukup ketik !arcade.',
-    examples: ['!arcade'],
+    usage: 'Cukup ketik !arcadelb (atau !arcade).',
+    examples: ['!arcadelb', '!arcade'],
     type: 'N',
   },
+}
+
+/** Ganti awalan `!` bawaan pada teks bantuan dengan awalan aktif grup.
+ * Hanya token perintah di awal teks / sesudah spasi, backtick, kurung,
+ * atau pemisah `|` yang diganti — tanda seru di tengah kalimat aman. */
+export function applyGroupPrefix(text: string, prefix: string): string {
+  if (!prefix || prefix === '!') return text
+  return text.replace(/(^|[\s`(\[|])!([a-z][a-z0-9]*)/g, `$1${prefix}$2`)
 }
 
 export function formatCommandHelp(
@@ -642,22 +650,22 @@ export function formatCommandHelp(
   }
 
   lines.push('')
-  lines.push(entry.description)
+  lines.push(applyGroupPrefix(entry.description, prefix))
   lines.push('')
   lines.push('*Cara Pakai:*')
-  lines.push(entry.usage)
+  lines.push(applyGroupPrefix(entry.usage, prefix))
 
   if (entry.examples && entry.examples.length > 0) {
     lines.push('')
     lines.push('*Contoh:*')
     for (const ex of entry.examples) {
-      lines.push(ex)
+      lines.push(applyGroupPrefix(ex, prefix))
     }
   }
 
   if (entry.note) {
     lines.push('')
-    lines.push(`_Catatan: ${entry.note}_`)
+    lines.push(`_Catatan: ${applyGroupPrefix(entry.note, prefix)}_`)
   }
 
   return lines.join('\n')

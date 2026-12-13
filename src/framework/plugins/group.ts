@@ -364,7 +364,7 @@ export const groupPlugin: Plugin = {
         if (!(await requireOocContext(commandContext))) return
         const text = commandContext.args.join(' ').trim()
         if (!text) {
-          await commandContext.reply(`Format: ${commandContext.prefix}setwelcome <pesan>\nPlaceholder: {{user}}, {{group}}, dan {{count}}.`)
+          await commandContext.reply(`Format: ${commandContext.prefix}setwelcome <pesan>\nPenanda yang bisa dipakai: {{user}}, {{group}}, dan {{count}}.`)
           return
         }
         if (text.length > MAX_GROUP_MESSAGE_LENGTH) {
@@ -411,7 +411,7 @@ export const groupPlugin: Plugin = {
         if (!(await requireOocContext(commandContext))) return
         const text = commandContext.args.join(' ').trim()
         if (!text) {
-          await commandContext.reply(`Format: ${commandContext.prefix}setleave <pesan>\nPlaceholder: {{user}}, {{group}}, dan {{count}}.`)
+          await commandContext.reply(`Format: ${commandContext.prefix}setleave <pesan>\nPenanda yang bisa dipakai: {{user}}, {{group}}, dan {{count}}.`)
           return
         }
         if (text.length > MAX_GROUP_MESSAGE_LENGTH) {
@@ -451,7 +451,7 @@ export const groupPlugin: Plugin = {
 
     context.commands.register({
       name: 'prefix',
-      description: 'Show the active command prefix for the current group',
+      description: 'Lihat awalan perintah yang aktif di grup ini',
       category: 'group',
       hidden: true,
       menuOrder: 18,
@@ -460,19 +460,19 @@ export const groupPlugin: Plugin = {
         const configuration = groupConfiguration(commandContext)
         const settings = configuration.getSettings(commandContext.message.remoteJid)
         const override = configuration.getPrefix(commandContext.message.remoteJid)
-        await commandContext.reply(renderGroupFrame('Group Prefix', [
-          groupField('Prefix Aktif', `\`${commandContext.prefix}\``),
-          groupField('Sumber', override ? 'Override grup' : 'Prefix global'),
-          groupField('Prefix Global', `\`${commandContext.config.commandPrefix}\``),
-          groupField('Bahasa', settings.language?.language ?? 'id'),
-          groupNote(`Reset ke global: \`${commandContext.prefix}setprefix default\``),
+        await commandContext.reply(renderGroupFrame('Awalan Perintah', [
+          groupField('Awalan aktif', `\`${commandContext.prefix}\``),
+          groupField('Sumber', override ? 'Diatur khusus grup ini' : 'Awalan bawaan'),
+          groupField('Awalan bawaan', `\`${commandContext.config.commandPrefix}\``),
+          groupField('Bahasa', settings.language?.language === 'en' ? 'Inggris' : 'Indonesia'),
+          groupNote(`Kembali ke bawaan: \`${commandContext.prefix}setprefix default\``),
         ], { footer: true }))
       },
     })
 
     context.commands.register({
       name: 'setprefix',
-      description: 'Set the command prefix for the current group',
+      description: 'Atur awalan perintah untuk grup ini',
       category: 'moderation',
       menuOrder: 19,
       permission: permissionNames.groupAdmin,
@@ -485,15 +485,15 @@ export const groupPlugin: Plugin = {
         }
         if (prefix.toLowerCase() === 'default') {
           const removed = groupConfiguration(commandContext).clearPrefix(commandContext.message.remoteJid)
-          await commandContext.reply(renderModerationFrame('Prefix Grup Direset', [
+          await commandContext.reply(renderModerationFrame('Awalan Perintah Direset', [
             removed
-              ? `▪ Prefix grup dikembalikan ke prefix global \`${commandContext.config.commandPrefix}\`.`
-              : '▪ Prefix grup sudah menggunakan prefix global.',
+              ? `▪ Awalan perintah grup dikembalikan ke awalan bawaan \`${commandContext.config.commandPrefix}\`.`
+              : '▪ Awalan perintah grup sudah memakai awalan bawaan.',
           ]))
           return
         }
         if (!/^[!#$%&*+./?@~_\-]{1,4}$/.test(prefix)) {
-          await commandContext.reply('Prefix harus terdiri dari 1 sampai 4 simbol yang didukung, tanpa huruf atau spasi.')
+          await commandContext.reply('Awalan perintah harus terdiri dari 1 sampai 4 simbol yang didukung, tanpa huruf atau spasi.')
           return
         }
         groupConfiguration(commandContext).setPrefix(
@@ -501,10 +501,10 @@ export const groupPlugin: Plugin = {
           prefix,
           updateActor(commandContext),
         )
-        await commandContext.reply(renderModerationFrame('Prefix Grup Diubah', [
-          `▪ Prefix grup berhasil diubah menjadi \`${prefix}\`.`,
+        await commandContext.reply(renderModerationFrame('Awalan Perintah Diubah', [
+          `▪ Awalan perintah grup berhasil diubah menjadi \`${prefix}\`.`,
           moderationNote(`Gunakan \`${prefix}prefix\` untuk memeriksa statusnya.`),
-          moderationNote(`Reset ke global dengan \`${prefix}setprefix default\`.`),
+          moderationNote(`Kembali ke bawaan dengan \`${prefix}setprefix default\`.`),
         ]))
       },
     })

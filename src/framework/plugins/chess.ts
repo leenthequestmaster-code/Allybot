@@ -231,6 +231,46 @@ export function formatMoveCaption(
   return lines.join('\n')
 }
 
+export interface ChessLeaderboardCaptionEntry {
+  readonly userJid: string
+  readonly displayName: string
+  readonly elo: number
+  readonly wins: number
+  readonly losses: number
+  readonly draws: number
+  readonly gamesPlayed: number
+}
+
+/**
+ * Caption klasemen catur (!leaderboardchess / !chesslb / !caturlb):
+ * kategori, ELO pemisah ribuan id-ID, M/K/S, [CAL] bila <5 game,
+ * hint kategori lain, footer ©. Kosong tetap rapi.
+ */
+export function formatChessLeaderboardCaption(
+  entries: readonly ChessLeaderboardCaptionEntry[],
+  category: EloCategory,
+  prefix = '!',
+): string {
+  const tc = TIME_CONTROLS[category]
+  const medals = ['🥇', '🥈', '🥉']
+  const lines: string[] = [`*Klasemen Top 10 ${tc.label} Catur*`, '']
+  if (entries.length === 0) {
+    lines.push('Belum ada pemain yang menyelesaikan pertandingan di kategori ini.')
+    lines.push(`Jadi yang pertama — tantang teman dengan *${prefix}catur @lawan ${category}*!`)
+  } else {
+    entries.forEach((p, i) => {
+      const elo = Math.round(p.elo).toLocaleString('id-ID')
+      const cal = p.gamesPlayed < 5 ? ' [CAL]' : ''
+      lines.push(
+        `${medals[i] ?? `${i + 1}.`} ${playerTag(p.userJid, p.displayName)} — *${elo} ELO* • ${p.wins}M/${p.losses}K/${p.draws}S${cal}`,
+      )
+    })
+  }
+  const others = (['blitz', 'rapid', 'bullet'] as const).filter((c) => c !== category)
+  lines.push('', `Kategori lain: ${others.map((c) => `*${prefix}chesslb ${c}*`).join(' • ')}`)
+  return frameFun('Klasemen Catur', lines.join('\n'), { footer: true })
+}
+
 export function formatReviewSummaryCaption(summary: GameReviewSummary): string {
   return frameFun('Game Review Catur', formatReviewSummaryBody(summary), { footer: true })
 }
@@ -940,11 +980,11 @@ export function createChessPlugin(whatsapp: WhatsAppPort, options?: { botDelayMs
                 active.halfMoveClock,
                 active.fullMoveNumber,
               )
-              await ctx.reply(`*FEN:*\n\`${currentFen}\``)
+              await ctx.reply(`*Kode posisi (FEN):*\n\`${currentFen}\``)
               return
             }
             if (!sameJid(senderJid, active.whiteJid) && !sameJid(senderJid, active.blackJid)) {
-              await ctx.reply(funError('Hanya pemain dalam pertandingan ini yang dapat memuat posisi FEN.', 'Catur'))
+              await ctx.reply(funError('Hanya pemain dalam pertandingan ini yang dapat memuat kode posisi (FEN).', 'Catur'))
               return
             }
             const reloaded = chess.createGame({
@@ -959,7 +999,7 @@ export function createChessPlugin(whatsapp: WhatsAppPort, options?: { botDelayMs
               botColor: active.botColor,
             })
             if ('error' in reloaded) {
-              await ctx.reply(funError(`FEN tidak valid: ${reloaded.error}`, 'Catur'))
+              await ctx.reply(funError('Kode posisi (FEN) itu tidak valid. Periksa lagi kodenya ya.', 'Catur'))
               return
             }
             await sendBoardImage(
@@ -1092,26 +1132,7 @@ export function createChessPlugin(whatsapp: WhatsAppPort, options?: { botDelayMs
 
         const topList = chess.getLeaderboard(10, category)
         const cardPng = await chess.renderLeaderboardCardPng(topList, category, whatsapp)
-        const tc = TIME_CONTROLS[category]
-
-        const medals = ['🥇', '🥈', '🥉']
-        const lines: string[] = [
-          `*Klasemen Top 10 ${tc.label} Catur*`,
-          '',
-        ]
-
-        if (topList.length === 0) {
-          lines.push('Belum ada pemain yang menyelesaikan pertandingan.')
-        } else {
-          for (let i = 0; i < topList.length; i++) {
-            const p = topList[i]
-            lines.push(
-              `${medals[i] ?? `#${i + 1}`} ${playerTag(p.userJid, p.displayName)} — *${p.elo} ELO* (${p.wins}M/${p.losses}K)`,
-            )
-          }
-        }
-
-        const caption = frameFun('Klasemen Catur', lines.join('\n'), { footer: true })
+        const caption = formatChessLeaderboardCaption(topList, category, ctx.prefix)
         const mentions = mentionOpts(topList.map((x) => x.userJid))
         if (ctx.whatsapp.sendMedia) {
           await ctx.whatsapp.sendMedia(ctx.message.remoteJid, {
@@ -1129,7 +1150,7 @@ export function createChessPlugin(whatsapp: WhatsAppPort, options?: { botDelayMs
       // 3. Standalone !leaderboardchess [blitz|rapid|bullet] command
       context.commands.register({
         name: 'leaderboardchess',
-        aliases: ['lbchess', 'topchess', 'rankcatur'],
+        aliases: ['chesslb', 'caturlb', 'lbchess', 'topchess', 'rankcatur'],
         description: 'Tampilkan klasemen Top 10 pemain catur per kategori (Blitz / Rapid / Bullet)',
         category: 'fun',
         menuOrder: 5,

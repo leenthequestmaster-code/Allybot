@@ -44,54 +44,59 @@ export function createGroupSetupMissionDefinition(gateway: GroupSetupGateway): M
       rules: {
         onInput: (_context, rawInput) => {
           const value = optionalValue(rawInput)
-          if (value === 'invalid') return stay('Aturan tidak boleh kosong. Kirim teks aturan atau ketik `skip`.')
-          return next('welcome', { ..._context.mission.data, ...(value === undefined ? {} : { rules: value }) }, 'Kirim teks welcome member baru, atau ketik `skip`.')
+          if (value === 'invalid') return stay('Aturan tidak boleh kosong. Kirim teks aturan atau ketik `lewati`.')
+          return next('welcome', { ..._context.mission.data, ...(value === undefined ? {} : { rules: value }) }, 'Kirim teks pesan sambutan member baru, atau ketik `lewati`.')
         },
       },
       welcome: {
         onInput: (_context, rawInput) => {
           const value = optionalValue(rawInput)
-          if (value === 'invalid') return stay('Pesan welcome tidak boleh kosong. Kirim teks atau ketik `skip`.')
-          return next('leave', { ..._context.mission.data, ...(value === undefined ? {} : { welcome: value }) }, 'Kirim teks pesan leave, atau ketik `skip`.')
+          if (value === 'invalid') return stay('Pesan sambutan tidak boleh kosong. Kirim teks atau ketik `lewati`.')
+          return next('leave', { ..._context.mission.data, ...(value === undefined ? {} : { welcome: value }) }, 'Kirim teks pesan perpisahan, atau ketik `lewati`.')
         },
       },
       leave: {
         onInput: (_context, rawInput) => {
           const value = optionalValue(rawInput)
-          if (value === 'invalid') return stay('Pesan leave tidak boleh kosong. Kirim teks atau ketik `skip`.')
-          return next('prefix', { ..._context.mission.data, ...(value === undefined ? {} : { leave: value }) }, 'Kirim prefix grup, misalnya `!`, atau ketik `skip`.')
+          if (value === 'invalid') return stay('Pesan perpisahan tidak boleh kosong. Kirim teks atau ketik `lewati`.')
+          return next('prefix', { ..._context.mission.data, ...(value === undefined ? {} : { leave: value }) }, 'Kirim awalan perintah grup, misalnya `!`, atau ketik `lewati`.')
         },
       },
       prefix: {
         onInput: (_context, rawInput) => {
           const normalized = rawInput.trim()
-          if (normalized.toLowerCase() === 'skip') return next('language', _context.mission.data, 'Kirim bahasa grup: `id` atau `en`, atau ketik `skip`.')
-          if (!/^[!#$%&*+./?@~_\-]{1,4}$/.test(normalized)) return stay('Prefix harus terdiri dari 1 sampai 4 simbol, misalnya `!`.')
-          return next('language', { ..._context.mission.data, prefix: normalized }, 'Kirim bahasa grup: `id` atau `en`, atau ketik `skip`.')
+          if (isSkip(normalized)) return next('language', _context.mission.data, LANGUAGE_PROMPT)
+          if (!/^[!#$%&*+./?@~_\-]{1,4}$/.test(normalized)) return stay('Awalan perintah harus terdiri dari 1 sampai 4 simbol, misalnya `!`.')
+          return next('language', { ..._context.mission.data, prefix: normalized }, LANGUAGE_PROMPT)
         },
       },
       language: {
         onInput: (_context, rawInput) => {
           const normalized = rawInput.trim().toLowerCase()
-          if (normalized === 'skip') return next('timezone', _context.mission.data, 'Kirim timezone IANA, misalnya `Asia/Jakarta`, atau ketik `skip`.')
-          if (normalized !== 'id' && normalized !== 'en') return stay('Bahasa hanya mendukung `id` atau `en`.')
-          return next('timezone', { ..._context.mission.data, language: normalized }, 'Kirim timezone IANA, misalnya `Asia/Jakarta`, atau ketik `skip`.')
+          if (isSkip(normalized)) return next('timezone', _context.mission.data, TIMEZONE_PROMPT)
+          const language = normalized === 'indonesia' || normalized === 'id'
+            ? 'id' as const
+            : normalized === 'inggris' || normalized === 'english' || normalized === 'en'
+              ? 'en' as const
+              : undefined
+          if (!language) return stay('Bahasa yang tersedia: `Indonesia` atau `Inggris`.')
+          return next('timezone', { ..._context.mission.data, language }, TIMEZONE_PROMPT)
         },
       },
       timezone: {
         onInput: (_context, rawInput) => {
           const normalized = rawInput.trim()
-          if (normalized.toLowerCase() === 'skip') return next('mode', _context.mission.data, 'Pilih mode grup: `normal` (umum), `ooc`, `guide` (pendaftaran karakter), atau `ic` (roleplay), atau ketik `skip`.')
-          if (!isValidTimezone(normalized)) return stay('Timezone tidak valid. Gunakan nama IANA, misalnya `Asia/Jakarta`.')
-          return next('mode', { ..._context.mission.data, timezone: normalized }, 'Pilih mode grup: `normal` (umum), `ooc`, `guide` (pendaftaran karakter), atau `ic` (roleplay), atau ketik `skip`.')
+          if (isSkip(normalized)) return next('mode', _context.mission.data, MODE_PROMPT)
+          if (!isValidTimezone(normalized)) return stay('Zona waktu tidak valid. Gunakan nama zona waktu, misalnya `Asia/Jakarta`.')
+          return next('mode', { ..._context.mission.data, timezone: normalized }, MODE_PROMPT)
         },
       },
       mode: {
         onInput: (_context, rawInput) => {
           const normalized = rawInput.trim().toLowerCase()
-          if (normalized === 'skip') return next('review', _context.mission.data, renderReview(_context.mission.data))
+          if (isSkip(normalized)) return next('review', _context.mission.data, renderReview(_context.mission.data))
           if (normalized === 'rp' || normalized === 'roleplay' || normalized === 'ic') {
-            return next('icsubtype', { ..._context.mission.data, mode: 'ic' }, 'Kirim konteks/tempat IC: bank, market, miningplace, fishingplace, divingplace, gatheringplace, dungeon, story_event, other (atau ketik `skip` untuk default other).')
+            return next('icsubtype', { ..._context.mission.data, mode: 'ic' }, IC_SUBTYPE_PROMPT)
           }
           if (normalized === 'normal' || normalized === 'umum' || normalized === 'default') {
             return next('review', { ..._context.mission.data, mode: 'normal' }, renderReview({ ..._context.mission.data, mode: 'normal' }))
@@ -102,14 +107,13 @@ export function createGroupSetupMissionDefinition(gateway: GroupSetupGateway): M
           if (normalized === 'guide' || normalized === 'panduan') {
             return next('review', { ..._context.mission.data, mode: 'guide' }, renderReview({ ..._context.mission.data, mode: 'guide' }))
           }
-          return stay('Mode grup tidak valid. Pilih: `normal`, `ooc`, `guide`, atau `ic` (roleplay), atau ketik `skip`.')
+          return stay('Jenis grup tidak valid. Pilih: `umum`, `ooc`, `panduan`, atau `roleplay`, atau ketik `lewati`.')
         },
       },
       icsubtype: {
         onInput: (_context, rawInput) => {
           const normalized = rawInput.trim().toLowerCase()
-          const subtypes = ['bank', 'market', 'miningplace', 'fishingplace', 'divingplace', 'gatheringplace', 'dungeon', 'story_event', 'other']
-          const chosen = normalized === 'skip' || !subtypes.includes(normalized) ? 'other' : normalized
+          const chosen = isSkip(normalized) ? 'other' : (IC_SUBTYPE_INPUTS[normalized] ?? 'other')
           const updated = { ..._context.mission.data, mode: 'ic' as const, icSubtype: chosen }
           return next('review', updated, renderReview(updated))
         },
@@ -117,13 +121,13 @@ export function createGroupSetupMissionDefinition(gateway: GroupSetupGateway): M
       review: {
         onInput: async (_context, rawInput) => {
           const normalized = rawInput.trim().toLowerCase()
-          if (normalized === 'cancel') return { type: 'cancel', response: textResponse(renderGroupFrame('Group Setup Mission Dibatalkan', ['▸ Group Setup Mission dibatalkan. Tidak ada perubahan yang diterapkan.'])) }
-          if (normalized !== 'confirm') return stay('Ketik `confirm` untuk menerapkan konfigurasi atau `cancel` untuk membatalkan.')
+          if (normalized === 'cancel' || normalized === 'batalkan') return { type: 'cancel', response: textResponse(renderGroupFrame('Penyiapan Grup Dibatalkan', ['▸ Penyiapan grup dibatalkan. Tidak ada perubahan yang diterapkan.'])) }
+          if (normalized !== 'confirm' && normalized !== 'terapkan') return stay('Ketik `terapkan` untuk menerapkan pengaturan atau `batalkan` untuk membatalkan.')
           try {
             await gateway.apply(_context.mission.data)
-            return { type: 'complete', response: textResponse(renderGroupFrame('Group Setup Mission Selesai', ['▸ Group Setup Mission selesai. Konfigurasi grup berhasil diterapkan.'], { footer: true })) }
+            return { type: 'complete', response: textResponse(renderGroupFrame('Penyiapan Grup Selesai', ['▸ Penyiapan grup selesai. Pengaturan grup berhasil diterapkan.'], { footer: true })) }
           } catch {
-            return { type: 'fail', errorCode: 'group_setup_apply_failed', response: textResponse(renderGroupFrame('Group Setup Mission Gagal', ['▸ Konfigurasi gagal diterapkan. Mission dihentikan agar tidak mengulang perubahan secara tidak aman.'])) }
+            return { type: 'fail', errorCode: 'group_setup_apply_failed', response: textResponse(renderGroupFrame('Penyiapan Grup Gagal', ['▸ Pengaturan gagal diterapkan. Penyiapan dihentikan agar tidak mengulang perubahan secara tidak aman.'])) }
           }
         },
       },
@@ -131,9 +135,53 @@ export function createGroupSetupMissionDefinition(gateway: GroupSetupGateway): M
   }
 }
 
+const LANGUAGE_PROMPT = 'Kirim bahasa grup: `Indonesia` atau `Inggris`, atau ketik `lewati`.'
+const TIMEZONE_PROMPT = 'Kirim zona waktu, misalnya `Asia/Jakarta`, atau ketik `lewati`.'
+const MODE_PROMPT = 'Pilih jenis grup: `umum`, `ooc`, `panduan` (pendaftaran karakter), atau `roleplay`, atau ketik `lewati`.'
+const IC_SUBTYPE_PROMPT =
+  'Kirim konteks/tempat roleplay: `bank`, `pasar`, `tambang`, `pemancingan`, `penyelaman`, `pengumpulan`, `ruang bawah tanah`, `cerita`, atau `lainnya` (atau ketik `lewati` untuk lainnya).'
+
+/** Pilihan tempat roleplay berbahasa Indonesia -> nilai internal tersimpan. */
+const IC_SUBTYPE_INPUTS: Readonly<Record<string, string>> = {
+  bank: 'bank',
+  pasar: 'market',
+  market: 'market',
+  tambang: 'miningplace',
+  miningplace: 'miningplace',
+  pemancingan: 'fishingplace',
+  fishingplace: 'fishingplace',
+  penyelaman: 'divingplace',
+  divingplace: 'divingplace',
+  pengumpulan: 'gatheringplace',
+  gatheringplace: 'gatheringplace',
+  'ruang bawah tanah': 'dungeon',
+  dungeon: 'dungeon',
+  cerita: 'story_event',
+  story_event: 'story_event',
+  lainnya: 'other',
+  other: 'other',
+}
+
+const IC_SUBTYPE_LABELS: Readonly<Record<string, string>> = {
+  bank: 'bank',
+  market: 'pasar',
+  miningplace: 'tambang',
+  fishingplace: 'pemancingan',
+  divingplace: 'penyelaman',
+  gatheringplace: 'pengumpulan',
+  dungeon: 'ruang bawah tanah',
+  story_event: 'cerita',
+  other: 'lainnya',
+}
+
+function isSkip(value: string): boolean {
+  const normalized = value.trim().toLowerCase()
+  return normalized === 'skip' || normalized === 'lewati'
+}
+
 function optionalValue(rawInput: string): string | undefined | 'invalid' {
   const normalized = rawInput.trim()
-  if (normalized.toLowerCase() === 'skip') return undefined
+  if (isSkip(normalized)) return undefined
   if (!normalized) return 'invalid'
   if (normalized.length > 2_000) return 'invalid'
   return normalized
@@ -148,15 +196,24 @@ function stay(text: string): MissionTransition<GroupSetupDraft> {
 }
 
 function renderReview(draft: GroupSetupDraft): MissionResponse {
-  return textResponse(renderGroupFrame('Review Group Setup', [
-    groupField('Rules', draft.rules ?? '(skip)'),
-    groupField('Welcome', draft.welcome ?? '(skip)'),
-    groupField('Leave', draft.leave ?? '(skip)'),
-    groupField('Prefix', draft.prefix ?? '(skip)'),
-    groupField('Language', draft.language ?? '(skip)'),
-    groupField('Timezone', draft.timezone ?? '(skip)'),
-    groupField('Mode Grup', draft.mode ? (draft.mode === 'ic' ? `ic (${draft.icSubtype ?? 'other'})` : draft.mode) : '(skip)'),
-    groupNote('Ketik `confirm` untuk menerapkan atau `cancel` untuk membatalkan.'),
+  const modeLabel = draft.mode === 'normal'
+    ? 'Umum'
+    : draft.mode === 'ooc'
+      ? 'OOC'
+      : draft.mode === 'guide'
+        ? 'Panduan'
+        : draft.mode === 'ic'
+          ? `Roleplay (${IC_SUBTYPE_LABELS[draft.icSubtype ?? 'other'] ?? 'lainnya'})`
+          : '(dilewati)'
+  return textResponse(renderGroupFrame('Tinjau Penyiapan Grup', [
+    groupField('Aturan', draft.rules ?? '(dilewati)'),
+    groupField('Pesan sambutan', draft.welcome ?? '(dilewati)'),
+    groupField('Pesan perpisahan', draft.leave ?? '(dilewati)'),
+    groupField('Awalan perintah', draft.prefix ?? '(dilewati)'),
+    groupField('Bahasa', draft.language === 'en' ? 'Inggris' : draft.language === 'id' ? 'Indonesia' : '(dilewati)'),
+    groupField('Zona waktu', draft.timezone ?? '(dilewati)'),
+    groupField('Jenis grup', modeLabel),
+    groupNote('Ketik `terapkan` untuk menerapkan atau `batalkan` untuk membatalkan.'),
   ], { footer: true }))
 }
 

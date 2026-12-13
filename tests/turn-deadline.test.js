@@ -191,7 +191,7 @@ test('A-H4 §8.1: error deadline diklasifikasi timeout (pesan pemanggil)', async
     }
     assert.ok(caught, 'turn harus gagal')
     assert.equal(classifyAiError(caught).kind, 'timeout')
-    assert.equal(safeFailureMessage(caught), 'Koneksi AI timeout nih, coba tanya lagi sebentar ya~ 🙏')
+    assert.equal(safeFailureMessage(caught), 'Koneksi AI lagi lambat atau terputus nih, coba tanya lagi sebentar ya~ 🙏')
   } finally {
     await stub.close()
   }

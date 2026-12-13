@@ -258,7 +258,7 @@ test('command createrole/tag/tagoptout: intersect grup, opt-out, mentionable, co
     env.roles.grant(MOD, MEMBER2, 'rahasia', {})
     env.roles.setMentionOptOut(MEMBER2, false)
     await env.emit(MEMBER, '!tag rahasia halo')
-    assert.ok(env.whatsapp.sentTexts.some((s) => /tidak mentionable/.test(s.text)))
+    assert.ok(env.whatsapp.sentTexts.some((s) => /tidak bisa di-tag member/.test(s.text)))
     // Staff boleh tag role tidak mentionable.
     const before2 = env.whatsapp.sentTexts.length
     await env.emit(EXTRA_OWNER, '!tag rahasia halo staff')
@@ -267,7 +267,7 @@ test('command createrole/tag/tagoptout: intersect grup, opt-out, mentionable, co
     await env.emit(MEMBER, '!tagoptout status')
     assert.ok(env.whatsapp.sentTexts.some((s) => /Status Tag Peran/.test(s.text)))
     await env.emit(ADMIN, '!role list')
-    assert.ok(env.whatsapp.sentTexts.some((s) => /Daftar Peran Terdaftar/.test(s.text) && /penjaga-gerbang/.test(s.text)))
+    assert.ok(env.whatsapp.sentTexts.some((s) => /Daftar Peran Terdaftar/.test(s.text) && /Penjaga Gerbang/.test(s.text)))
   } finally { await env.cleanup() }
 })
 

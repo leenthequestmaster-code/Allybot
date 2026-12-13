@@ -23,11 +23,11 @@ import { developerError, frameDeveloper } from '../../services/output-templates-
 const MSG = {
   PLATFORM_UNSUPPORTED: '❌ Platform nggak didukung. Support: IG, FB, X/Twitter (!tw), Threads, Reddit, Pinterest, MediaFire, Sfile, SC, Videy, Pixeldrain.',
   RESOLVE_FAILED: '❌ Gagal ambil media. Pastikan kontennya publik ya~',
-  TIMEOUT: '⏱ Timeout. Coba lagi nanti~',
+  TIMEOUT: '⏱ Layanan tujuan lagi lambat atau terputus. Coba lagi nanti ya~',
   CIRCUIT_OPEN: (platform: string) => `⏳ ${platform} lagi sibuk. Coba 30 menit lagi~`,
-  NO_URL: '❌ Kirim URL setelah command. Contoh: !dl https://instagram.com/p/xxx',
+  NO_URL: '❌ Kirim tautan setelah perintah. Contoh: !dl https://instagram.com/p/xxx',
   MULTI_URL: '❌ Satu URL aja ya~',
-  SHORT_URL: '❌ Short URL (bit.ly dll) bisa dibuka lewat command !bypass <url> ya~',
+  SHORT_URL: '❌ Tautan pendek (bit.ly dll) bisa dibuka lewat perintah !bypass <url> ya~',
   WRONG_PLATFORM: (expected: string) => `❌ URL itu bukan ${expected}. Pakai !dl aja biar otomatis~`,
   CAROUSEL_LIMIT: (total: number) => `ℹ️ Mengirim ${MAX_CAROUSEL_ITEMS} dari ${total} media. Sisanya nggak dikirim ya~`,
   NO_RESULTS: '😢 Nggak ketemu hasil pencarian.',
@@ -205,13 +205,13 @@ export const downloaderPlugin: Plugin = {
     context.commands.register({
       name: 'bypass',
       aliases: ['unshort', 'openlink'],
-      description: 'Bypass shortlink atau unshorten URL (bit.ly, dub.sh, sfl.gl, sub2unlock, rekonise)',
+      description: 'Buka tujuan akhir tautan pendek atau terkunci (bit.ly, dub.sh, sfl.gl, sub2unlock, rekonise)',
       category: 'media',
       menuOrder: 13,
       cooldownMs: 5_000,
 
       validate(ctx: CommandContext): string | undefined {
-        if (ctx.args.length === 0) return '❌ Masukkan link yang mau di-bypass. Contoh: !bypass https://bit.ly/xxxx'
+        if (ctx.args.length === 0) return '❌ Masukkan tautan yang mau dibuka. Contoh: !bypass https://bit.ly/xxxx'
         return undefined
       },
 
@@ -227,31 +227,31 @@ export const downloaderPlugin: Plugin = {
         try {
           const res = await resolveBypass(rawUrl)
           const lines: string[] = [
-            '🔓 *Hasil Bypass Link:*',
-            `🔗 *Original:* ${res.originalUrl}`,
+            '🔓 *Tautan Berhasil Dibuka:*',
+            `🔗 *Tautan awal:* ${res.originalUrl}`,
             `🎯 *Tujuan:* ${res.destinationUrl}`,
           ]
 
           if (res.hops.length > 2) {
-            lines.push(`🔀 *Redirect Hops:* ${res.hops.length - 1} kali`)
+            lines.push(`🔀 *Pengalihan:* ${res.hops.length - 1} kali`)
           }
 
           if (res.directFile) {
-            lines.push('\n📦 *Direct File Terdeteksi:*')
+            lines.push('\n📦 *Berkas Langsung Terdeteksi:*')
             lines.push(`• *Nama:* ${res.directFile.filename}`)
             lines.push(`• *Ukuran:* ${res.directFile.size}`)
-            lines.push(`• *Link Unduh:* ${res.directFile.url}`)
+            lines.push(`• *Tautan unduh:* ${res.directFile.url}`)
           }
 
-          await ctx.reply(frameMedia('Hasil Bypass Link', lines.join('\n')))
+          await ctx.reply(frameMedia('Tautan Dibuka', lines.join('\n')))
           await ctx.react('✅')
         } catch (err) {
           logger.warn({ err, rawUrl }, 'bypass: failed')
           const msg = err instanceof Error ? err.message : ''
           if (msg.includes('ANTI_BOT_CHALLENGE')) {
-            await ctx.reply('🛡️ Link dilindungi proteksi anti-bot Cloudflare/CAPTCHA sehingga tidak bisa di-bypass otomatis.')
+            await ctx.reply('🛡️ Tautan ini dilindungi perlindungan otomatis, jadi belum bisa dibuka otomatis.')
           } else {
-            await ctx.reply('❌ Gagal mem-bypass link. Link mungkin kedaluwarsa atau server menolak request.')
+            await ctx.reply('❌ Tautan belum bisa dibuka. Tautan mungkin kedaluwarsa atau layanan tujuan menolak.')
           }
           await ctx.react('❌')
         }
@@ -306,7 +306,7 @@ export const downloaderPlugin: Plugin = {
           await ctx.react('✅')
         } catch (err) {
           logger.warn({ err, rawUrl }, 'terabox: failed')
-          await ctx.reply('❌ Gagal mengekstrak TeraBox. Server TeraBox menolak atau link kadaluarsa.')
+          await ctx.reply('❌ Berkas TeraBox belum bisa diambil. Layanan tujuan menolak atau tautannya kedaluwarsa.')
           await ctx.react('❌')
         }
       },

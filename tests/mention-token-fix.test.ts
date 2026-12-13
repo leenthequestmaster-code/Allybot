@@ -43,15 +43,15 @@ test('formatArcadeLeaderboardLine: token + nama + skor', () => {
   };
   assert.equal(
     formatArcadeLeaderboardLine(entry, 0),
-    '🥇 @6281110001 (*HostAndi*) — Skor: 100 | Menang: 5/7',
+    '🥇 @6281110001 (*HostAndi*) — *100* poin • 5 menang/7 main',
   );
   assert.equal(
     formatArcadeLeaderboardLine({ ...entry, displayName: 'Budi' }, 3),
-    '4. @6281110001 (*Budi*) — Skor: 100 | Menang: 5/7',
+    '4. @6281110001 (*Budi*) — *100* poin • 5 menang/7 main',
   );
   assert.equal(
     formatArcadeLeaderboardLine({ ...entry, userJid: '268848477552831@lid', displayName: 'Cyrus' }, 1),
-    '🥈 @268848477552831 (*Cyrus*) — Skor: 100 | Menang: 5/7',
+    '🥈 @268848477552831 (*Cyrus*) — *100* poin • 5 menang/7 main',
   );
 });
 

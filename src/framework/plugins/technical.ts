@@ -22,15 +22,11 @@ function formatUptime(seconds: number): string {
   const minutes = Math.floor((totalSeconds % 3_600) / 60)
   const remainingSeconds = totalSeconds % 60
   const parts: string[] = []
-  if (days) parts.push(`${days}d`)
-  if (hours || days) parts.push(`${hours}h`)
-  if (minutes || hours || days) parts.push(`${minutes}m`)
-  parts.push(`${remainingSeconds}s`)
+  if (days) parts.push(`${days} hari`)
+  if (hours || days) parts.push(`${hours} jam`)
+  if (minutes || hours || days) parts.push(`${minutes} menit`)
+  parts.push(`${remainingSeconds} detik`)
   return parts.join(' ')
-}
-
-function connectionStatus(context: CommandContext): string {
-  return context.whatsapp.currentStatus ?? (context.whatsapp.isConnected ? 'connected' : 'idle')
 }
 
 function chatMode(context: CommandContext): 'private' | 'group' {
@@ -159,16 +155,16 @@ export const technicalPlugin: Plugin = {
   load(context) {
     context.commands.register({
       name: 'ping',
-      description: 'Check Allybot response latency and uptime',
+      description: 'Cek kecepatan respons dan lama Allybot aktif',
       category: 'tools',
       menuOrder: 1,
       cooldownMs: 3000,
       handler: async (commandContext) => {
-        await commandContext.reply(frameTools('System Ping', [
-          `▹ Status: Pong — Allybot aktif`,
-          `• Latency: ${formatLatency(commandContext)} ms`,
-          `• Koneksi: ${connectionStatus(commandContext)}`,
-          `· Uptime: ${formatUptime(process.uptime())}`,
+        await commandContext.reply(frameTools('Cek Respons', [
+          `▹ Allybot aktif dan merespons.`,
+          `• Kecepatan respons: ${formatLatency(commandContext).toLocaleString('id-ID')} milidetik`,
+          `• Koneksi: ${commandContext.whatsapp.isConnected ? 'Terhubung ke WhatsApp' : 'Belum terhubung ke WhatsApp'}`,
+          `· Aktif sejak: ${formatUptime(process.uptime())} lalu`,
         ].join('\n')))
       },
     })

@@ -95,7 +95,7 @@ test('A failed command is isolated and framework remains ready for later command
   assert.equal(app.state.phase, 'ready')
   assert.equal(frameworkErrors, 1)
   assert.deepEqual(core.sent, [
-    { remoteJid: '120363000000000001@g.us', text: 'Maaf, command tidak dapat diproses saat ini. Silakan coba lagi.' },
+    { remoteJid: '120363000000000001@g.us', text: 'Maaf, perintah tidak dapat diproses saat ini. Silakan coba lagi.' },
     { remoteJid: '120363000000000001@g.us', text: 'still alive' },
   ])
   await app.stop()
@@ -116,8 +116,8 @@ test('Technical commands provide routed ping, safe profile, and owner-only cache
   await app.start()
 
   await core.emitMessage({ id: 'ping', remoteJid: '120363000000000001@g.us', senderJid: '6281200000001@s.whatsapp.net', text: '!ping', timestamp: Date.now() - 20, receivedAt: Date.now() - 15, fromMe: false })
-  assert.match(core.sent[0].text, /Pong.*Allybot aktif/)
-  assert.match(core.sent[0].text, /Latency: \d+ ms/)
+  assert.match(core.sent[0].text, /Allybot aktif dan merespons/)
+  assert.match(core.sent[0].text, /Kecepatan respons: \d+ milidetik/)
 
   await core.emitMessage({ id: 'profile', remoteJid: '120363000000000001@g.us', senderJid: '6281200000001@s.whatsapp.net', text: '!bprofile', timestamp: Date.now(), fromMe: false })
   assert.match(core.sent[1].text, /Profil Chlona/)
@@ -226,7 +226,9 @@ test('Diagnostics plugin exposes only a minimal non-sensitive proof command', as
   await app.start()
   await core.emitMessage({ id: 'diag', remoteJid: '120363000000000001@g.us', text: '!health', timestamp: Date.now(), fromMe: false })
   assert.equal(core.sent.length, 1)
-  assert.match(core.sent[0].text, /^〔 ◈ \*Health\* ◈ 〕\n─{18}\n▹ Allybot framework ready \| connected=true \| .*services=/)
+  assert.match(core.sent[0].text, /Kondisi Allybot/)
+  assert.match(core.sent[0].text, /Allybot aktif dan siap dipakai/)
+  assert.doesNotMatch(core.sent[0].text, /rss|lag_p95|services=|connected=true/i)
   await app.stop()
 })
 
