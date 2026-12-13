@@ -85,7 +85,7 @@ const COMMAND_COPY: Readonly<Record<string, string>> = {
   brat: 'Buat gambar cover album brat teks hitam background putih dengan efek buram khas.',
   brats: 'Buat stiker teks aesthetic buram khas album brat.',
   bratvid: 'Buat stiker animasi bergerak teks khas album brat.',
-  smeme: 'Buat stiker meme dengan teks atas dan bawah.',
+  smeme: 'Buat stiker meme berteks atas-bawah dari gambar, video/GIF, atau audio/VN (bersuara).',
   emojimix: 'Gabungkan dua emoji berbeda jadi satu stiker lucu.',
   qc: 'Ubah pesan chat menjadi stiker kutipan dengan foto profil.',
   iqc: 'Buat fake chat aesthetic bergaya WhatsApp iOS context menu (gambar).',

@@ -189,10 +189,10 @@ export const COMMAND_HELP_MAP: Readonly<Record<string, CommandHelpEntry>> = {
     type: 'N',
   },
   smeme: {
-    summary: 'Buat stiker meme dengan tulisan di atas dan bawah',
-    description: 'Tambahkan teks tulisan lucu di bagian atas dan bawah gambar stiker untuk membuat meme obrolan.',
-    usage: 'Balas gambar atau stiker dengan mengetik: !smeme <teks atas> | <teks bawah>',
-    examples: ['!smeme sabar ya | ini ujian hidup'],
+    summary: 'Buat stiker meme berteks dari gambar, video/GIF, atau audio/VN',
+    description: 'Tambahkan teks atas dan bawah ke gambar, video/GIF/stiker animasi (dipotong maks 6 detik), atau audio/VN yang jadi stiker bersuara berteks waveform (audio maks 10 detik). Teks wajib; tanpa teks untuk audio pakai !saudio.',
+    usage: 'Balas gambar/video/GIF/audio lalu ketik: !smeme <teks atas> | <teks bawah> [ukuran%]',
+    examples: ['!smeme sabar ya | ini ujian hidup', '!smeme ketika VN | jadi stiker bersuara'],
     type: 'C',
   },
   stickerwm: {
