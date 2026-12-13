@@ -18,8 +18,11 @@ import {
   replyStructured,
   sendStructuredText,
 } from '../../services/output-formatter.js'
+import { renderGroupFrame } from '../../services/output-templates-group-moderation.js'
 
-const INITIAL_PROMPT = 'Group Setup Mission dimulai. Kirim aturan grup, atau ketik `skip` untuk melewati.'
+const INITIAL_PROMPT = renderGroupFrame('Group Setup Mission Dimulai', [
+  '▸ Group Setup Mission dimulai. Kirim aturan grup, atau ketik `skip` untuk melewati.',
+])
 
 export function createGroupSetupMissionPlugin(whatsapp: WhatsAppPort): Plugin {
   let database: Database.Database | undefined
@@ -97,29 +100,25 @@ export function createGroupSetupMissionPlugin(whatsapp: WhatsAppPort): Plugin {
           if (current) {
             if (requestedCancel) {
               const cancelled = engine?.cancel(current.id, actorJid, current.revision)
-              await replyStructured(
-                commandContext,
-                cancelled
-                  ? {
-                      kind: 'success',
-                      title: 'Group Setup Mission',
-                      lines: ['Mission dibatalkan.'],
-                    }
-                  : {
-                      kind: 'error',
-                      message: 'Mission berubah bersamaan dengan request.',
-                      nextStep: 'Coba lagi.',
-                    },
-                cancelled ? 'Group Setup Mission dibatalkan.' : 'Mission berubah bersamaan dengan request; coba lagi.',
-              )
+              if (cancelled) {
+                await commandContext.reply(renderGroupFrame('Group Setup Mission Dibatalkan', [
+                  '▸ Group Setup Mission dibatalkan.',
+                ]))
+              } else {
+                await replyStructured(
+                  commandContext,
+                  {
+                    kind: 'error',
+                    message: 'Mission berubah bersamaan dengan request.',
+                    nextStep: 'Coba lagi.',
+                  },
+                  'Mission berubah bersamaan dengan request; coba lagi.',
+                )
+              }
               return
             }
             const resumeText = current.lastResponse?.text ?? INITIAL_PROMPT
-            await replyStructured(
-              commandContext,
-              { kind: 'text', text: resumeText },
-              resumeText,
-            )
+            await commandContext.reply(resumeText)
             return
           }
           const mission = engine?.start(GROUP_SETUP_MISSION_ID, {
@@ -142,15 +141,7 @@ export function createGroupSetupMissionPlugin(whatsapp: WhatsAppPort): Plugin {
             )
             return
           }
-          await replyStructured(
-            commandContext,
-            {
-              kind: 'success',
-              title: 'Group Setup Mission',
-              lines: [INITIAL_PROMPT],
-            },
-            INITIAL_PROMPT,
-          )
+          await commandContext.reply(INITIAL_PROMPT)
         },
       })
 
@@ -209,12 +200,8 @@ export function createGroupSetupMissionPlugin(whatsapp: WhatsAppPort): Plugin {
       value,
     })
     if (!result || result.replayed || !result.response) return
-    await sendStructuredText(
-      whatsapp,
-      message.remoteJid,
-      { kind: 'text', text: result.response.text },
-      result.response.text,
-      { category: 'group', command: 'groupsetup', logger },
-    )
+    await whatsapp.sendText(message.remoteJid, result.response.text, {
+      outputFormatterHandled: true,
+    })
   }
 }

@@ -22,6 +22,13 @@ import {
   renderParticipantListTemplate,
   renderUserPermissionTemplate,
 } from '../../services/output-templates.js'
+import {
+  groupField,
+  groupNote,
+  moderationNote,
+  renderGroupFrame,
+  renderModerationFrame,
+} from '../../services/output-templates-group-moderation.js'
 
 const PAGE_SIZE = 25
 
@@ -270,7 +277,11 @@ export const groupPlugin: Plugin = {
         if (!(await requireGroup(commandContext))) return
         const link = await commandContext.whatsapp.getGroupInviteLink(commandContext.message.remoteJid)
         await commandContext.reply(link
-          ? `🔗 *Invite Link Grup*\n${link}`
+          ? renderModerationFrame('Invite Link Grup', [
+              '▪ *Tautan:*',
+              link,
+              moderationNote('Jangan bagikan tautan ini ke pihak yang tidak berkepentingan.'),
+            ], { footer: true })
           : 'Invite link grup tidak tersedia saat ini.')
       },
     })
@@ -314,11 +325,11 @@ export const groupPlugin: Plugin = {
           rules,
           updateActor(commandContext),
         )
-        await commandContext.reply([
-          '✅ *Aturan grup berhasil disimpan.*',
+        await commandContext.reply(renderModerationFrame('Aturan Grup Disimpan', [
+          '▪ Aturan grup berhasil disimpan.',
           '',
           record.rules,
-        ].join('\n'))
+        ]))
       },
     })
 
@@ -334,11 +345,11 @@ export const groupPlugin: Plugin = {
           commandContext.message.remoteJid,
           updateActor(commandContext),
         )
-        await commandContext.reply(
+        await commandContext.reply(renderModerationFrame('Aturan Grup Dihapus', [
           removed
-            ? '✅ Aturan grup berhasil dihapus.'
-            : 'Belum ada aturan grup yang tersimpan.',
-        )
+            ? '▪ Aturan grup berhasil dihapus.'
+            : '▪ Belum ada aturan grup yang tersimpan.',
+        ]))
       },
     })
 
@@ -365,7 +376,9 @@ export const groupPlugin: Plugin = {
           text,
           updateActor(commandContext),
         )
-        await commandContext.reply('✅ Pesan welcome custom berhasil disimpan.')
+        await commandContext.reply(renderModerationFrame('Pesan Welcome Disimpan', [
+          '▪ Pesan welcome custom berhasil disimpan.',
+        ]))
       },
     })
 
@@ -379,11 +392,11 @@ export const groupPlugin: Plugin = {
         if (!(await requireGroup(commandContext))) return
         if (!(await requireOocContext(commandContext))) return
         const removed = groupConfiguration(commandContext).clearWelcome(commandContext.message.remoteJid)
-        await commandContext.reply(
+        await commandContext.reply(renderModerationFrame('Pesan Welcome Dihapus', [
           removed
-            ? '✅ Pesan welcome custom berhasil dihapus. Allybot kembali memakai pesan default.'
-            : 'Belum ada pesan welcome custom yang tersimpan.',
-        )
+            ? '▪ Pesan welcome custom berhasil dihapus. Allybot kembali memakai pesan default.'
+            : '▪ Belum ada pesan welcome custom yang tersimpan.',
+        ]))
       },
     })
 
@@ -410,7 +423,9 @@ export const groupPlugin: Plugin = {
           text,
           updateActor(commandContext),
         )
-        await commandContext.reply('✅ Pesan leave custom berhasil disimpan.')
+        await commandContext.reply(renderModerationFrame('Pesan Leave Disimpan', [
+          '▪ Pesan leave custom berhasil disimpan.',
+        ]))
       },
     })
 
@@ -424,11 +439,11 @@ export const groupPlugin: Plugin = {
         if (!(await requireGroup(commandContext))) return
         if (!(await requireOocContext(commandContext))) return
         const removed = groupConfiguration(commandContext).clearLeave(commandContext.message.remoteJid)
-        await commandContext.reply(
+        await commandContext.reply(renderModerationFrame('Pesan Leave Dihapus', [
           removed
-            ? '✅ Pesan leave custom berhasil dihapus. Allybot kembali memakai pesan default.'
-            : 'Belum ada pesan leave custom yang tersimpan.',
-        )
+            ? '▪ Pesan leave custom berhasil dihapus. Allybot kembali memakai pesan default.'
+            : '▪ Belum ada pesan leave custom yang tersimpan.',
+        ]))
       },
     })
 
@@ -445,30 +460,13 @@ export const groupPlugin: Plugin = {
         const configuration = groupConfiguration(commandContext)
         const settings = configuration.getSettings(commandContext.message.remoteJid)
         const override = configuration.getPrefix(commandContext.message.remoteJid)
-        await replyStructured(
-          commandContext,
-          {
-            kind: 'info',
-            title: 'Group Prefix',
-            fields: [
-              { label: 'Prefix Aktif', value: `\`${commandContext.prefix}\`` },
-              { label: 'Sumber', value: override ? 'Override grup' : 'Prefix global' },
-              { label: 'Prefix global', value: `\`${commandContext.config.commandPrefix}\`` },
-              { label: 'Bahasa', value: settings.language?.language ?? 'id' },
-            ],
-            body: [`Reset ke global: \`${commandContext.prefix}setprefix default\``],
-          },
-          [
-            '*Group Prefix*',
-            `• *Prefix Aktif* : \`${commandContext.prefix}\``,
-            `• *Sumber*       : ${override ? 'Override grup' : 'Prefix global'}`,
-            `• *Prefix global* : \`${commandContext.config.commandPrefix}\``,
-            `• *Bahasa*       : ${settings.language?.language ?? 'id'}`,
-            `Reset ke global: \`${commandContext.prefix}setprefix default\``,
-            '*© Allyssea Roleplay Community*',
-          ].join('\n'),
-          override ? mentionOptions([override.updatedBy]) : undefined,
-        )
+        await commandContext.reply(renderGroupFrame('Group Prefix', [
+          groupField('Prefix Aktif', `\`${commandContext.prefix}\``),
+          groupField('Sumber', override ? 'Override grup' : 'Prefix global'),
+          groupField('Prefix Global', `\`${commandContext.config.commandPrefix}\``),
+          groupField('Bahasa', settings.language?.language ?? 'id'),
+          groupNote(`Reset ke global: \`${commandContext.prefix}setprefix default\``),
+        ], { footer: true }))
       },
     })
 
@@ -487,11 +485,11 @@ export const groupPlugin: Plugin = {
         }
         if (prefix.toLowerCase() === 'default') {
           const removed = groupConfiguration(commandContext).clearPrefix(commandContext.message.remoteJid)
-          await commandContext.reply(
+          await commandContext.reply(renderModerationFrame('Prefix Grup Direset', [
             removed
-              ? `✅ Prefix grup dikembalikan ke prefix global \`${commandContext.config.commandPrefix}\`.`
-              : 'Prefix grup sudah menggunakan prefix global.',
-          )
+              ? `▪ Prefix grup dikembalikan ke prefix global \`${commandContext.config.commandPrefix}\`.`
+              : '▪ Prefix grup sudah menggunakan prefix global.',
+          ]))
           return
         }
         if (!/^[!#$%&*+./?@~_\-]{1,4}$/.test(prefix)) {
@@ -503,11 +501,11 @@ export const groupPlugin: Plugin = {
           prefix,
           updateActor(commandContext),
         )
-        await commandContext.reply([
-          `✅ Prefix grup berhasil diubah menjadi \`${prefix}\`.`,
-          `Gunakan \`${prefix}prefix\` untuk memeriksa statusnya.`,
-          `Reset ke global dengan \`${prefix}setprefix default\`.`,
-        ].join('\n'))
+        await commandContext.reply(renderModerationFrame('Prefix Grup Diubah', [
+          `▪ Prefix grup berhasil diubah menjadi \`${prefix}\`.`,
+          moderationNote(`Gunakan \`${prefix}prefix\` untuk memeriksa statusnya.`),
+          moderationNote(`Reset ke global dengan \`${prefix}setprefix default\`.`),
+        ]))
       },
     })
 

@@ -14,6 +14,11 @@ import {
   type StructuredOutput,
 } from '../../services/output-formatter.js'
 import { renderSuggestSuccessTemplate } from '../../services/output-templates.js'
+import {
+  groupNote,
+  renderGroupFrame,
+  renderModerationFrame,
+} from '../../services/output-templates-group-moderation.js'
 
 export interface SuggestPluginOptions {
   readonly jitterMs?: number
@@ -649,23 +654,12 @@ export function createSuggestPlugin(
 
           // 9. Reply to sender
           if (sendSuccess) {
-            await replyStructured(
-              commandContext,
-              {
-                kind: 'success',
-                title: 'Laporan dibuat dan diteruskan ke pengurus secara rahasia.',
-                emoji: '✅',
-                lines: ['Laporanmu telah masuk ke kotak investigasi pengurus.'],
-                fields: [{ label: 'Nomor Tiket', value: `\`#${token}\`` }],
-                note: 'Kirim foto/video tambahan dalam 3 menit jika ingin melampirkan bukti pendukung.',
-              },
-              [
-                '✅ *Laporan dibuat dan diteruskan ke pengurus secara rahasia.*',
-                `Nomor Tiket: \`#${token}\``,
-                'Laporanmu telah masuk ke kotak investigasi pengurus.',
-                '_(Kirim foto/video tambahan dalam 3 menit jika ingin melampirkan bukti pendukung)_',
-              ].join('\n'),
-            )
+            await commandContext.reply(renderGroupFrame('Laporan Terkirim', [
+              `▸ Nomor Tiket: \`#${token}\``,
+              '▸ Laporan dibuat dan diteruskan ke pengurus secara rahasia.',
+              groupNote('Laporanmu telah masuk ke kotak investigasi pengurus.'),
+              groupNote('Kirim foto/video tambahan dalam 3 menit jika ingin melampirkan bukti pendukung.'),
+            ], { footer: true }))
           } else {
             await replyStructured(
               commandContext,
@@ -704,10 +698,9 @@ export function createSuggestPlugin(
           const botId = whatsapp.userJid ?? 'primary'
           service.setBoxGroup('suggest', botId, commandContext.message.remoteJid)
 
-          await commandContext.reply([
-            '*Kotak Saran Dikonfigurasi*',
-            'Grup ini berhasil ditetapkan sebagai wadah penampung seluruh saran dan aspirasi masuk.',
-          ].join('\n'))
+          await commandContext.reply(renderModerationFrame('Kotak Saran Dikonfigurasi', [
+            '▪ Grup ini berhasil ditetapkan sebagai wadah penampung seluruh saran dan aspirasi masuk.',
+          ]))
         },
       })
 
@@ -731,10 +724,9 @@ export function createSuggestPlugin(
           const botId = whatsapp.userJid ?? 'primary'
           service.setBoxGroup('report', botId, commandContext.message.remoteJid)
 
-          await commandContext.reply([
-            '*Kotak Laporan Dikonfigurasi*',
-            'Grup ini berhasil ditetapkan sebagai wadah penampung seluruh laporan pelanggaran member.',
-          ].join('\n'))
+          await commandContext.reply(renderModerationFrame('Kotak Laporan Dikonfigurasi', [
+            '▪ Grup ini berhasil ditetapkan sebagai wadah penampung seluruh laporan pelanggaran member.',
+          ]))
         },
       })
 
@@ -782,16 +774,20 @@ export function createSuggestPlugin(
           return
         }
 
-        const responseText = [
-          `*Tanggapan Pengurus atas ${type === 'report' ? 'Laporan' : 'Saran'}mu*`,
-          `📩 *Tiket*: \`#${token}\``,
-          replyText,
-          '*© Pengurus Allybot*',
-        ].join('\n')
+        const responseText = renderModerationFrame(
+          `Tanggapan Pengurus atas ${type === 'report' ? 'Laporan' : 'Saran'}mu`,
+          [
+            `▪ *Tiket:* \`#${token}\``,
+            replyText,
+          ],
+          { footer: true },
+        )
 
         try {
           await whatsapp.sendText(targetJid, responseText)
-          await commandContext.reply(`✅ Tanggapan berhasil dikirimkan ke pengirim tiket \`#${token}\` secara pribadi.`)
+          await commandContext.reply(renderModerationFrame('Tanggapan Terkirim', [
+            `▪ Tanggapan berhasil dikirimkan ke pengirim tiket \`#${token}\` secara pribadi.`,
+          ]))
         } catch (err) {
           commandContext.logger.error({ err }, 'failed to forward reply to ticket author')
           await commandContext.reply(`⚠️ Gagal mengirimkan tanggapan ke pengirim tiket \`#${token}\`.`)
@@ -855,7 +851,9 @@ export function createSuggestPlugin(
         }
 
         service.blacklistToken(token, reason)
-        await commandContext.reply(`⛔ Tiket \`#${token}\` berhasil diblokir dari sistem ${type === 'report' ? 'laporan' : 'kotak saran'}.`)
+        await commandContext.reply(renderModerationFrame('Tiket Diblokir', [
+          `▪ Tiket \`#${token}\` berhasil diblokir dari sistem ${type === 'report' ? 'laporan' : 'kotak saran'}.`,
+        ]))
       }
 
       context.commands.register({

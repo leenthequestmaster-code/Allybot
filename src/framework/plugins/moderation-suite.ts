@@ -16,6 +16,13 @@ import { GroupConfigurationService } from '../../services/group-configuration-se
 import type { ProactiveReactionService } from '../../services/proactive-reaction-service.js'
 
 import { replyStructured } from '../../services/output-formatter.js'
+import {
+  groupField,
+  moderationField,
+  moderationNote,
+  renderGroupFrame,
+  renderModerationFrame,
+} from '../../services/output-templates-group-moderation.js'
 import { evaluateMessageLinks, hasWhatsAppInviteLink } from '../../utils/link-matcher.js'
 import { isToxicText } from '../../utils/toxic-matcher.js'
 
@@ -499,7 +506,9 @@ export function createModerationSuitePlugin(whatsapp: WhatsAppPort): Plugin {
             await commandContext.whatsapp.groupParticipantsUpdate!(group, [target], 'remove')
             const suite = getSuiteService(commandContext.services)
             suite.recordAudit(group, actor ?? 'unknown', 'kick', target)
-            await commandContext.reply(`👋 @${normalizePhone(target)} telah dikeluarkan dari grup.`, { mentions: [target] })
+            await commandContext.reply(renderModerationFrame('Member Dikeluarkan', [
+              `▪ @${normalizePhone(target)} telah dikeluarkan dari grup.`,
+            ]), { mentions: [target] })
           } catch (error) {
             commandContext.logger.warn({ error }, 'failed to kick member')
             await commandContext.reply('Waduh, belum berhasil ngeluarin dia nih. Coba lagi ya~ 🙏')
@@ -556,10 +565,16 @@ export function createModerationSuitePlugin(whatsapp: WhatsAppPort): Plugin {
             if (p) {
               await commandContext.whatsapp.groupParticipantsUpdate!(group, [target], 'remove')
             }
-            await commandContext.reply(`🔨 [BAN] @${normalizePhone(target)} dikeluarkan dan masuk daftar blacklist grup.\nAlasan: ${reason}`, { mentions: [target] })
+            await commandContext.reply(renderModerationFrame('Member Di-ban', [
+              `▪ @${normalizePhone(target)} dikeluarkan dan masuk daftar blacklist grup.`,
+              moderationNote(`Alasan: ${reason}`),
+            ]), { mentions: [target] })
           } catch (error) {
             commandContext.logger.warn({ error }, 'ban participant kick failed')
-            await commandContext.reply(`🔨 [BAN] @${normalizePhone(target)} telah dicatat di blacklist grup.\nAlasan: ${reason}`, { mentions: [target] })
+            await commandContext.reply(renderModerationFrame('Member Di-ban', [
+              `▪ @${normalizePhone(target)} telah dicatat di blacklist grup.`,
+              moderationNote(`Alasan: ${reason}`),
+            ]), { mentions: [target] })
           }
         },
       })
@@ -582,10 +597,13 @@ export function createModerationSuitePlugin(whatsapp: WhatsAppPort): Plugin {
 
           const suite = getSuiteService(commandContext.services)
           const removed = suite.unban(group, input)
+          const display = input.includes('@') ? `@${normalizePhone(input)}` : input
           if (removed) {
-            await commandContext.reply(`✅ Nomor ${input} berhasil dihapus dari blacklist grup.`)
+            await commandContext.reply(renderModerationFrame('Blacklist Dicabut', [
+              `▪ Nomor ${display} berhasil dihapus dari blacklist grup.`,
+            ]))
           } else {
-            await commandContext.reply(`Nomor ${input} nggak ada di daftar blacklist grup ini kok~ 👌`)
+            await commandContext.reply(`Nomor ${display} nggak ada di daftar blacklist grup ini kok~ 👌`)
           }
         },
       })
@@ -629,7 +647,10 @@ export function createModerationSuitePlugin(whatsapp: WhatsAppPort): Plugin {
           suite.mute(group, target, actor, duration.ms)
           suite.recordAudit(group, actor, 'mute', target, duration.text)
 
-          await commandContext.reply(`🔇 @${normalizePhone(target)} berhasil di-mute selama ${duration.text}. Setiap pesannya akan dihapus otomatis.`, { mentions: [target] })
+          await commandContext.reply(renderModerationFrame('Member Di-mute', [
+            `▪ @${normalizePhone(target)} berhasil di-mute selama ${duration.text}.`,
+            moderationNote('Setiap pesannya akan dihapus otomatis.'),
+          ]), { mentions: [target] })
         },
       })
 
@@ -653,7 +674,9 @@ export function createModerationSuitePlugin(whatsapp: WhatsAppPort): Plugin {
           const suite = getSuiteService(commandContext.services)
           const unmuted = suite.unmute(group, target)
           if (unmuted) {
-            await commandContext.reply(`🔊 Status mute untuk @${normalizePhone(target)} telah dicabut.`, { mentions: [target] })
+            await commandContext.reply(renderModerationFrame('Mute Dicabut', [
+              `▪ Status mute untuk @${normalizePhone(target)} telah dicabut.`,
+            ]), { mentions: [target] })
           } else {
             await commandContext.reply(`@${normalizePhone(target)} lagi nggak di-mute kok~ 👌`, { mentions: [target] })
           }
@@ -698,7 +721,9 @@ export function createModerationSuitePlugin(whatsapp: WhatsAppPort): Plugin {
 
           try {
             await commandContext.whatsapp.groupParticipantsUpdate!(group, [target], 'promote')
-            await commandContext.reply(`⭐ @${normalizePhone(target)} berhasil dipromosikan menjadi admin grup.`, { mentions: [target] })
+            await commandContext.reply(renderModerationFrame('Admin Dipromosikan', [
+              `▪ @${normalizePhone(target)} berhasil dipromosikan menjadi admin grup.`,
+            ]), { mentions: [target] })
           } catch (error) {
             commandContext.logger.warn({ error }, 'failed to promote member')
             await commandContext.reply('Waduh, belum berhasil naikin jadi admin nih. Coba lagi ya~ 🙏')
@@ -753,7 +778,9 @@ export function createModerationSuitePlugin(whatsapp: WhatsAppPort): Plugin {
             await commandContext.whatsapp.groupParticipantsUpdate!(group, [target], 'demote')
             const suite = getSuiteService(commandContext.services)
             suite.recordAudit(group, actor, 'demote', target)
-            await commandContext.reply(`🔻 Status admin @${normalizePhone(target)} telah dicabut.`, { mentions: [target] })
+            await commandContext.reply(renderModerationFrame('Status Admin Dicabut', [
+              `▪ Status admin @${normalizePhone(target)} telah dicabut.`,
+            ]), { mentions: [target] })
           } catch (error) {
             commandContext.logger.warn({ error }, 'failed to demote member')
             await commandContext.reply('Waduh, belum berhasil nurunin admin nih. Coba lagi ya~ 🙏')
@@ -796,11 +823,10 @@ export function createModerationSuitePlugin(whatsapp: WhatsAppPort): Plugin {
           for (let i = 0; i < participants.length; i += chunkSize) {
             const chunk = participants.slice(i, i + chunkSize)
             const mentionLines = chunk.map((jid) => `@${normalizePhone(jid)}`).join(' ')
-            const body = [
-              '📢 *TAG ALL PANGGILAN ANGGOTA*',
-              custom ? `Pesan: ${custom}\n` : '',
+            const body = renderModerationFrame('TAG ALL PANGGILAN ANGGOTA', [
+              ...(custom ? [moderationNote(`Pesan: ${custom}`), ''] : []),
               mentionLines,
-            ].filter(Boolean).join('\n')
+            ])
 
             await commandContext.reply(body, { mentions: chunk })
           }
@@ -914,7 +940,9 @@ export function createModerationSuitePlugin(whatsapp: WhatsAppPort): Plugin {
                 await new Promise((resolve) => setTimeout(resolve, 300))
               } catch {}
             }
-            await commandContext.reply(`🧹 Berhasil menghapus ${deleted} pesan dari riwayat.`)
+            await commandContext.reply(renderModerationFrame('Pesan Dihapus', [
+              `▪ Berhasil menghapus ${deleted} pesan dari riwayat.`,
+            ]))
           } catch (error) {
             commandContext.logger.warn({ error }, 'clear history messages failed')
             await commandContext.reply('Gagal membaca riwayat pesan untuk pembersihan.')
@@ -940,7 +968,9 @@ export function createModerationSuitePlugin(whatsapp: WhatsAppPort): Plugin {
 
           try {
             await commandContext.whatsapp.groupSettingUpdate(group, 'announcement')
-            await commandContext.reply('🔒 Grup telah dikunci. Sekarang hanya admin yang dapat mengirim pesan.')
+            await commandContext.reply(renderModerationFrame('Grup Dikunci', [
+              '▪ Grup telah dikunci. Sekarang hanya admin yang dapat mengirim pesan.',
+            ]))
           } catch (error) {
             commandContext.logger.warn({ error }, 'failed to lock group')
             await commandContext.reply('Gagal mengunci grup. Pastikan bot adalah admin.')
@@ -965,7 +995,9 @@ export function createModerationSuitePlugin(whatsapp: WhatsAppPort): Plugin {
 
           try {
             await commandContext.whatsapp.groupSettingUpdate(group, 'not_announcement')
-            await commandContext.reply('🔓 Kunci grup telah dibuka. Semua anggota dapat mengirim pesan.')
+            await commandContext.reply(renderModerationFrame('Grup Dibuka', [
+              '▪ Kunci grup telah dibuka. Semua anggota dapat mengirim pesan.',
+            ]))
           } catch (error) {
             commandContext.logger.warn({ error }, 'failed to unlock group')
             await commandContext.reply('Gagal membuka kunci grup. Pastikan bot adalah admin.')
@@ -988,9 +1020,13 @@ export function createModerationSuitePlugin(whatsapp: WhatsAppPort): Plugin {
           const state = commandContext.args[0]?.toLowerCase()
           if (state === 'status' || !state) {
             const current = suite.getAutomod(group)
-            await commandContext.reply(
-              `🛡️ Antilink: *${current.antilinkMode.toUpperCase()}*\n• *on*: link member dihapus (admin bebas)\n• *strict*: link semua orang dihapus (admin ikut kena, Owner/Moderator bebas)\n• *off*: bebas\nFormat: ${commandContext.prefix}antilink <on|strict|off|status>`,
-            )
+            await commandContext.reply(renderModerationFrame('Status Antilink', [
+              moderationField('Antilink', `*${current.antilinkMode.toUpperCase()}*`),
+              moderationNote('*on*: link member dihapus (admin bebas)'),
+              moderationNote('*strict*: link semua orang dihapus (admin ikut kena, Owner/Moderator bebas)'),
+              moderationNote('*off*: bebas'),
+              moderationNote(`Format: ${commandContext.prefix}antilink <on|strict|off|status>`),
+            ], { footer: true }))
             return
           }
           if (state !== 'on' && state !== 'strict' && state !== 'off') {
@@ -998,7 +1034,9 @@ export function createModerationSuitePlugin(whatsapp: WhatsAppPort): Plugin {
             return
           }
           suite.setAntilinkMode(group, state)
-          await commandContext.reply(`🛡️ Filter antilink sekarang: *${state.toUpperCase()}*.`)
+          await commandContext.reply(renderModerationFrame('Filter Antilink Diubah', [
+            `▪ Filter antilink sekarang: *${state.toUpperCase()}*.`,
+          ]))
         },
       })
 
@@ -1017,7 +1055,10 @@ export function createModerationSuitePlugin(whatsapp: WhatsAppPort): Plugin {
           const state = commandContext.args[0]?.toLowerCase()
           if (state === 'status' || !state) {
             const current = suite.getAutomod(group)
-            await commandContext.reply(`🛡️ Filter antispam: *${current.antispam ? 'ON' : 'OFF'}*\nFormat: ${commandContext.prefix}antispam <on|off|status>`)
+            await commandContext.reply(renderModerationFrame('Status Antispam', [
+              moderationField('Filter antispam', `*${current.antispam ? 'ON' : 'OFF'}*`),
+              moderationNote(`Format: ${commandContext.prefix}antispam <on|off|status>`),
+            ], { footer: true }))
             return
           }
           if (state !== 'on' && state !== 'off') {
@@ -1025,7 +1066,9 @@ export function createModerationSuitePlugin(whatsapp: WhatsAppPort): Plugin {
             return
           }
           suite.setAutomod(group, 'antispam', state === 'on')
-          await commandContext.reply(`🛡️ Filter antispam sekarang: *${state.toUpperCase()}*.`)
+          await commandContext.reply(renderModerationFrame('Filter Antispam Diubah', [
+            `▪ Filter antispam sekarang: *${state.toUpperCase()}*.`,
+          ]))
         },
       })
 
@@ -1044,7 +1087,10 @@ export function createModerationSuitePlugin(whatsapp: WhatsAppPort): Plugin {
           const state = commandContext.args[0]?.toLowerCase()
           if (state === 'status' || !state) {
             const current = suite.getAutomod(group)
-            await commandContext.reply(`🛡️ Filter antitoxic: *${current.antitoxic ? 'ON' : 'OFF'}*\nFormat: ${commandContext.prefix}antitoxic <on|off|status>`)
+            await commandContext.reply(renderModerationFrame('Status Antitoxic', [
+              moderationField('Filter antitoxic', `*${current.antitoxic ? 'ON' : 'OFF'}*`),
+              moderationNote(`Format: ${commandContext.prefix}antitoxic <on|off|status>`),
+            ], { footer: true }))
             return
           }
           if (state !== 'on' && state !== 'off') {
@@ -1052,7 +1098,9 @@ export function createModerationSuitePlugin(whatsapp: WhatsAppPort): Plugin {
             return
           }
           suite.setAutomod(group, 'antitoxic', state === 'on')
-          await commandContext.reply(`🛡️ Filter antitoxic sekarang: *${state.toUpperCase()}*.`)
+          await commandContext.reply(renderModerationFrame('Filter Antitoxic Diubah', [
+            `▪ Filter antitoxic sekarang: *${state.toUpperCase()}*.`,
+          ]))
         },
       })
 
@@ -1071,19 +1119,16 @@ export function createModerationSuitePlugin(whatsapp: WhatsAppPort): Plugin {
           const automod = suite.getAutomod(group)
           const security = suite.getSecuritySettings(group)
           const dryRun = isSafetyDryRun(commandContext.services, group)
-          await commandContext.reply(
-            [
-              '🛡️ *Filter Otomatis Grup*',
-              `• Antilink: *${automod.antilinkMode.toUpperCase()}*`,
-              `• Antispam: *${automod.antispam ? 'ON' : 'OFF'}*`,
-              `• Antitoxic: *${automod.antitoxic ? 'ON' : 'OFF'}*`,
-              `• Banstc (stiker): *${security.banstc.toUpperCase()}*`,
-              `• Antiraid: *${security.antiraid ? 'ON' : 'OFF'}*`,
-              `• Batas peringatan sebelum kick: *${suite.getWarnLimit(group)}*`,
-              ...(dryRun ? ['• Mode safety dry-run aktif: pesan tetap dihapus + peringatan, kick ditahan.'] : []),
-              'Admin grup bebas kecuali mode strict; Owner/Moderator selalu bebas.',
-            ].join('\n'),
-          )
+          await commandContext.reply(renderModerationFrame('Filter Otomatis Grup', [
+            moderationField('Antilink', `*${automod.antilinkMode.toUpperCase()}*`),
+            moderationField('Antispam', `*${automod.antispam ? 'ON' : 'OFF'}*`),
+            moderationField('Antitoxic', `*${automod.antitoxic ? 'ON' : 'OFF'}*`),
+            moderationField('Banstc (stiker)', `*${security.banstc.toUpperCase()}*`),
+            moderationField('Antiraid', `*${security.antiraid ? 'ON' : 'OFF'}*`),
+            moderationField('Batas peringatan sebelum kick', `*${suite.getWarnLimit(group)}*`),
+            ...(dryRun ? [moderationNote('Mode safety dry-run aktif: pesan tetap dihapus + peringatan, kick ditahan.')] : []),
+            moderationNote('Admin grup bebas kecuali mode strict; Owner/Moderator selalu bebas.'),
+          ], { footer: true }))
         },
       })
 
@@ -1118,9 +1163,10 @@ export function createModerationSuitePlugin(whatsapp: WhatsAppPort): Plugin {
           const state = commandContext.args[0]?.toLowerCase()
           if (state !== 'on' && state !== 'off') {
             const current = reactions.isGroupOptedIn(group) ? 'ON' : 'OFF'
-            await commandContext.reply(
-              `Format: ${commandContext.prefix}reaksi <on|off>\nStatus reaksi spontan Chlona di grup ini: *${current}*.`,
-            )
+            await commandContext.reply(renderModerationFrame('Status Reaksi Spontan', [
+              `▪ Status reaksi spontan Chlona di grup ini: *${current}*.`,
+              moderationNote(`Format: ${commandContext.prefix}reaksi <on|off>`),
+            ]))
             return
           }
 
@@ -1129,11 +1175,10 @@ export function createModerationSuitePlugin(whatsapp: WhatsAppPort): Plugin {
             state === 'on',
             commandContext.message.senderJid,
           )
-          await commandContext.reply(
-            state === 'on'
-              ? '🌳 Oke, reaksi spontan Chlona di grup ini sekarang *ON*. Sesekali aja ya, biar tetap terasa spesial~'
-              : '🌳 Oke, reaksi spontan Chlona di grup ini sekarang *OFF*.',
-          )
+          await commandContext.reply(renderModerationFrame('Reaksi Spontan Diubah', [
+            `▪ Oke, reaksi spontan Chlona di grup ini sekarang *${state.toUpperCase()}*.`,
+            ...(state === 'on' ? [moderationNote('Sesekali aja ya, biar tetap terasa spesial~ 🌳')] : []),
+          ]))
         },
       })
 
@@ -1153,14 +1198,20 @@ export function createModerationSuitePlugin(whatsapp: WhatsAppPort): Plugin {
           const mode = commandContext.args[0]?.toLowerCase() as BanStcMode | undefined
           if (mode !== 'on' && mode !== 'strict' && mode !== 'off') {
             const current = suite.getSecuritySettings(group)
-            await commandContext.reply(
-              `Format: ${commandContext.prefix}banstc <on|strict|off>\n• *on*: Blokir stiker member biasa (admin bebas)\n• *strict*: Blokir stiker semua orang (termasuk admin)\n• *off*: Stiker diizinkan\n\nStatus saat ini: *${current.banstc.toUpperCase()}*`,
-            )
+            await commandContext.reply(renderModerationFrame('Kebijakan Stiker Grup', [
+              moderationField('Status saat ini', `*${current.banstc.toUpperCase()}*`),
+              moderationNote('*on*: Blokir stiker member biasa (admin bebas)'),
+              moderationNote('*strict*: Blokir stiker semua orang (termasuk admin)'),
+              moderationNote('*off*: Stiker diizinkan'),
+              moderationNote(`Format: ${commandContext.prefix}banstc <on|strict|off>`),
+            ], { footer: true }))
             return
           }
 
           suite.setBanstc(group, mode)
-          await commandContext.reply(`🛡️ [BANSTC] Kebijakan stiker grup berhasil diubah ke: *${mode.toUpperCase()}*.`)
+          await commandContext.reply(renderModerationFrame('Kebijakan Stiker Diubah', [
+            `▪ Kebijakan stiker grup berhasil diubah ke: *${mode.toUpperCase()}*.`,
+          ]))
         },
       })
 
@@ -1179,25 +1230,28 @@ export function createModerationSuitePlugin(whatsapp: WhatsAppPort): Plugin {
           const arg = commandContext.args[0]?.toLowerCase()
           if (arg !== 'on' && arg !== 'off' && arg !== 'status') {
             const current = suite.getSecuritySettings(group)
-            await commandContext.reply(
-              `Format: ${commandContext.prefix}antiraid <on|off|status>\nStatus antiraid saat ini: *${current.antiraid ? 'AKTIF (ON)' : 'NONAKTIF (OFF)'}*`,
-            )
+            await commandContext.reply(renderModerationFrame('Status Antiraid', [
+              `▪ Status antiraid saat ini: *${current.antiraid ? 'AKTIF (ON)' : 'NONAKTIF (OFF)'}*`,
+              moderationNote(`Format: ${commandContext.prefix}antiraid <on|off|status>`),
+            ], { footer: true }))
             return
           }
 
           if (arg === 'status') {
             const current = suite.getSecuritySettings(group)
-            await commandContext.reply(
-              `🛡️ [ANTIRAID STATUS] ${current.antiraid ? 'AKTIF (ON)' : 'NONAKTIF (OFF)'}\n` +
-              `• *Join Velocity Guard*: Kunci grup otomatis + reset link jika >= 3 join dalam 10 detik\n` +
-              `• *Newcomer Quarantine*: Akun baru dilarang kirim media & link selama 24 jam pertama\n` +
-              `• *Auto-Evict*: Penyerang raid langsung ditendang seketika`,
-            )
+            await commandContext.reply(renderModerationFrame('Status Antiraid', [
+              moderationField('Antiraid', `*${current.antiraid ? 'AKTIF (ON)' : 'NONAKTIF (OFF)'}*`),
+              moderationNote('*Join Velocity Guard*: Kunci grup otomatis + reset link jika >= 3 join dalam 10 detik'),
+              moderationNote('*Newcomer Quarantine*: Akun baru dilarang kirim media & link selama 24 jam pertama'),
+              moderationNote('*Auto-Evict*: Penyerang raid langsung ditendang seketika'),
+            ], { footer: true }))
             return
           }
 
           suite.setAntiraid(group, arg === 'on')
-          await commandContext.reply(`🛡️ [ANTIRAID] Fitur pertahanan grup sekarang: *${arg === 'on' ? 'AKTIF (ON)' : 'NONAKTIF (OFF)'}*.`)
+          await commandContext.reply(renderModerationFrame('Antiraid Diubah', [
+            `▪ Fitur pertahanan grup sekarang: *${arg === 'on' ? 'AKTIF (ON)' : 'NONAKTIF (OFF)'}*.`,
+          ]))
         },
       })
 
@@ -1220,7 +1274,9 @@ export function createModerationSuitePlugin(whatsapp: WhatsAppPort): Plugin {
 
           const suite = getSuiteService(commandContext.services)
           suite.setWarnLimit(group, limit)
-          await commandContext.reply(`⚙️ Batas warning sebelum auto-kick diatur menjadi *${limit}* kali.`)
+          await commandContext.reply(renderModerationFrame('Batas Warning Diubah', [
+            `▪ Batas warning sebelum auto-kick diatur menjadi *${limit}* kali.`,
+          ]))
         },
       })
 
@@ -1250,7 +1306,9 @@ export function createModerationSuitePlugin(whatsapp: WhatsAppPort): Plugin {
             config.setWelcome(group, custom, commandContext.message.senderJid ?? 'admin')
           }
 
-          await commandContext.reply(`🌸 Pesan welcome grup sekarang: *${state.toUpperCase()}*${custom ? ' (template kustom tersimpan)' : ''}.`)
+          await commandContext.reply(renderModerationFrame('Pesan Welcome Diubah', [
+            `▪ Pesan welcome grup sekarang: *${state.toUpperCase()}*${custom ? ' (template kustom tersimpan)' : ''}.`,
+          ]))
         },
       })
 
@@ -1281,7 +1339,9 @@ export function createModerationSuitePlugin(whatsapp: WhatsAppPort): Plugin {
             config.setLeave(group, custom, commandContext.message.senderJid ?? 'admin')
           }
 
-          await commandContext.reply(`🍂 Pesan leave grup sekarang: *${state.toUpperCase()}*${custom ? ' (template kustom tersimpan)' : ''}.`)
+          await commandContext.reply(renderModerationFrame('Pesan Leave Diubah', [
+            `▪ Pesan leave grup sekarang: *${state.toUpperCase()}*${custom ? ' (template kustom tersimpan)' : ''}.`,
+          ]))
         },
       })
 
@@ -1292,9 +1352,10 @@ export function createModerationSuitePlugin(whatsapp: WhatsAppPort): Plugin {
         category: 'moderation',
         menuOrder: 20,
         handler: async (commandContext) => {
-          await commandContext.reply(
-            `ℹ️ *Petunjuk Perintah Leave:*\n• Ketik *${commandContext.prefix}setleave <on|off>* untuk mengatur pesan perpisahan member.\n• Ketik *${commandContext.prefix}botleave* (khusus Bot Owner) jika ingin mengeluarkan bot dari grup ini.`,
-          )
+          await commandContext.reply(renderModerationFrame('Petunjuk Perintah Leave', [
+            `▪ Ketik *${commandContext.prefix}setleave <on|off>* untuk mengatur pesan perpisahan member.`,
+            `▪ Ketik *${commandContext.prefix}botleave* (khusus Bot Owner) jika ingin mengeluarkan bot dari grup ini.`,
+          ]))
         },
       })
 
@@ -1326,23 +1387,31 @@ export function createModerationSuitePlugin(whatsapp: WhatsAppPort): Plugin {
             try {
               await commandContext.whatsapp.sendText(
                 targetGroup,
-                '👋 Sampai jumpa semua! Bot berpamitan keluar dari grup atas instruksi Owner~ 🌸',
+                renderModerationFrame('Bot Meninggalkan Grup', [
+                  '▪ Sampai jumpa semua! Bot berpamitan keluar dari grup atas instruksi Owner~ 🌸',
+                ]),
               )
             } catch {}
           } else {
-            await commandContext.reply('👋 Sampai jumpa semua! Bot berpamitan keluar dari grup atas instruksi Owner~ 🌸')
+            await commandContext.reply(renderModerationFrame('Bot Meninggalkan Grup', [
+              '▪ Sampai jumpa semua! Bot berpamitan keluar dari grup atas instruksi Owner~ 🌸',
+            ]))
           }
 
           if (commandContext.whatsapp.groupLeave) {
             try {
               await commandContext.whatsapp.groupLeave(targetGroup)
               if (isRemote) {
-                await commandContext.reply(`✅ Berhasil keluar dari grup \`${targetGroup}\`.`)
+                await commandContext.reply(renderModerationFrame('Bot Keluar Grup', [
+                  '▪ Berhasil keluar dari grup target.',
+                ]))
               }
             } catch (err) {
               commandContext.logger.error({ err, targetGroup }, 'failed to leave group')
               if (isRemote) {
-                await commandContext.reply(`⚠️ Gagal keluar dari grup \`${targetGroup}\`: ${err instanceof Error ? err.message : 'Unknown error'}`)
+                await commandContext.reply(renderModerationFrame('Bot Gagal Keluar Grup', [
+                  `▪ Gagal keluar dari grup target: ${err instanceof Error ? err.message : 'Unknown error'}`,
+                ]))
               }
             }
           }
@@ -1362,9 +1431,15 @@ export function createModerationSuitePlugin(whatsapp: WhatsAppPort): Plugin {
           const suite = getSuiteService(commandContext.services)
           const result = suite.verifyAuditChain(group)
           if (result.valid) {
-            await commandContext.reply(`🔒 [AUDIT CHAIN OK]\nTotal event terverifikasi: ${result.totalEvents} entri.\nStatus: Hash chain utuh, tidak ada rekaman yang diubah atau dihapus.`)
+            await commandContext.reply(renderModerationFrame('Verifikasi Audit Moderasi', [
+              '▪ [AUDIT CHAIN OK] Hash chain utuh, tidak ada rekaman yang diubah atau dihapus.',
+              moderationField('Total event terverifikasi', `${result.totalEvents} entri`),
+            ], { footer: true }))
           } else {
-            await commandContext.reply(`⚠️ [AUDIT CHAIN CORRUPT]\nIntegritas audit terputus pada event ID: ${result.brokenAt}!\nSegera periksa log database!`)
+            await commandContext.reply(renderModerationFrame('Verifikasi Audit Moderasi', [
+              `▪ [AUDIT CHAIN CORRUPT] Integritas audit terputus pada event ID: ${result.brokenAt}!`,
+              moderationNote('Segera periksa log database!'),
+            ]))
           }
         },
       })
@@ -1398,26 +1473,10 @@ export function createModerationSuitePlugin(whatsapp: WhatsAppPort): Plugin {
             } catch {}
           }
 
-          await replyStructured(
-            commandContext,
-            {
-              kind: 'info',
-              title: 'Informasi Pengguna',
-              fields: [
-                { label: 'Nomor', value: `+${phone}` },
-                { label: 'Role', value: role },
-                // Field JID legacy sengaja tidak dibawa: bumbu dapur
-                // tidak boleh tampil ke member (spek v0.1 §1.4).
-              ],
-            },
-            [
-              '*Informasi Pengguna*',
-              `• *Nomor* : +${phone}`,
-              `• *Role*  : ${role}`,
-              `• *JID*   : ${target}`,
-              '*© Allyssea Roleplay Community*',
-            ].join('\n'),
-          )
+          await commandContext.reply(renderGroupFrame('Informasi Pengguna', [
+            groupField('Nomor', `+${phone}`),
+            groupField('Role', role),
+          ], { footer: true }))
         },
       })
 
@@ -1431,12 +1490,7 @@ export function createModerationSuitePlugin(whatsapp: WhatsAppPort): Plugin {
           const sender = commandContext.message.senderJid
           if (!sender) return
           const phone = normalizePhone(sender)
-          await replyStructured(
-            commandContext,
-            { kind: 'text', text: `Halo @${phone}!` },
-            `Halo @${phone}!`,
-            { mentions: [sender] },
-          )
+          await commandContext.reply(`▸ Halo @${phone}!`, { mentions: [sender] })
         },
       })
 

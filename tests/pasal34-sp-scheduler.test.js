@@ -207,7 +207,7 @@ test('Pasal 34 Scheduler enforces SP 1 (7d auto re-add), SP 2 (DM invite fallbac
       timestamp: now,
       fromMe: false,
     })
-    assert.match(core.sent.at(-1).text, /Level SP: \*SP 3\*/)
+    assert.match(core.sent.at(-1).text, /\*Level SP:\* \*SP 3\*/)
 
     await core.emitMessage({
       id: 'cmd-cancelsp',

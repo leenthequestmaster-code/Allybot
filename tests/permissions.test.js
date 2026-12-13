@@ -79,7 +79,14 @@ test('group admin permission allows admins and denies regular members with a den
   assert.equal(core.sent[2].text, 'Command ini khusus admin')
 
   await core.emitMessage(message('admin-link', core.metadata.jid, '628120000002@s.whatsapp.net', '!link'))
-  assert.equal(core.sent[3].text, '🔗 *Invite Link Grup*\nhttps://chat.whatsapp.com/test-invite-code')
+  assert.equal(core.sent[3].text, [
+    '【 ❖ *Invite Link Grup* ❖ 】',
+    '━━━━━━━━━━━━━━━━━━',
+    '▪ *Tautan:*',
+    'https://chat.whatsapp.com/test-invite-code',
+    '▫ Jangan bagikan tautan ini ke pihak yang tidak berkepentingan.',
+    '*© Allyssea Roleplay Community*',
+  ].join('\n'))
 
   await app.stop()
 })

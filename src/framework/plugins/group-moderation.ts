@@ -9,6 +9,11 @@ import type {
 } from '../contracts.js'
 import { GroupModerationService, type GroupModerationConfiguredMode } from '../../services/group-moderation-service.js'
 import { isGroupJid } from '../validation.js'
+import {
+  moderationField,
+  moderationNote,
+  renderModerationFrame,
+} from '../../services/output-templates-group-moderation.js'
 
 const ACTIONS: readonly GroupModerationAction[] = ['add', 'remove', 'promote', 'demote']
 const SETTINGS: readonly GroupSettingValue[] = ['announcement', 'not_announcement', 'locked', 'unlocked']
@@ -115,7 +120,11 @@ export function createGroupModerationPlugin(_whatsapp: WhatsAppPort): Plugin {
           }
           const statuses = result.participantResults ?? []
           const okCount = statuses.filter((item) => item.status === 'ok').length
-          await commandContext.reply(`[MOD] Aksi *${action}* selesai (${result.record.mode}).\nTarget diproses: ${okCount}/${planned.record.targetCount}\nID: ${result.record.operationId.slice(0, 8)}`)
+          await commandContext.reply(renderModerationFrame('Aksi Moderasi Selesai', [
+            `▪ Aksi *${action}* selesai (${result.record.mode}).`,
+            moderationNote(`Target diproses: ${okCount}/${planned.record.targetCount}`),
+            moderationNote(`ID: ${result.record.operationId.slice(0, 8)}`),
+          ], { footer: true }))
         },
       })
 
@@ -164,7 +173,10 @@ export function createGroupModerationPlugin(_whatsapp: WhatsAppPort): Plugin {
           const result = await service.executeAction(planned.record.operationId, commandContext.whatsapp)
           await commandContext.reply(result.kind === 'denied'
             ? `${renderDenied(result.code)}\nID: ${result.record?.operationId.slice(0, 8) ?? planned.record.operationId.slice(0, 8)}`
-            : `[MOD] Mode grup berhasil diubah menjadi *${setting}*.\nID: ${result.record.operationId.slice(0, 8)}`)
+            : renderModerationFrame('Mode Grup Diubah', [
+                `▪ Mode grup berhasil diubah menjadi *${setting}*.`,
+                moderationNote(`ID: ${result.record.operationId.slice(0, 8)}`),
+              ]))
         },
       })
 
@@ -189,9 +201,12 @@ export function createGroupModerationPlugin(_whatsapp: WhatsAppPort): Plugin {
             return
           }
           const updated = service.setMode(group, mode, actor)
-          await commandContext.reply(updated.mode === 'off'
-            ? `[MOD] Mode moderasi grup diubah menjadi *off*. !modaction dan !groupmode nonaktif.`
-            : `[MOD] Mode moderasi grup diubah menjadi *${updated.mode}*. !modaction dan !groupmode aktif.`)
+          await commandContext.reply(renderModerationFrame('Mode Moderasi Diubah', [
+            `▪ Mode moderasi grup diubah menjadi *${updated.mode}*.`,
+            moderationNote(updated.mode === 'off'
+              ? `${commandContext.prefix}modaction dan ${commandContext.prefix}groupmode nonaktif.`
+              : `${commandContext.prefix}modaction dan ${commandContext.prefix}groupmode aktif.`),
+          ]))
         },
       })
 
@@ -208,11 +223,10 @@ export function createGroupModerationPlugin(_whatsapp: WhatsAppPort): Plugin {
           const service = moderationService(commandContext)
           const mode = service.getMode(group).mode
           const recent = service.listOperations(group, undefined, 5)
-          await commandContext.reply([
-            `*Status Moderasi Grup*`,
-            `• Mode: *${mode}*`,
-            `• Riwayat operasi: ${recent.length}`,
-          ].join('\n'))
+          await commandContext.reply(renderModerationFrame('Status Moderasi Grup', [
+            moderationField('Mode', `*${mode}*`),
+            moderationField('Riwayat operasi', recent.length),
+          ], { footer: true }))
         },
       })
     },

@@ -3,6 +3,11 @@ import type {
   MissionResponse,
   MissionTransition,
 } from './mission.js'
+import {
+  groupField,
+  groupNote,
+  renderGroupFrame,
+} from '../services/output-templates-group-moderation.js'
 
 export const GROUP_SETUP_MISSION_ID = 'group-setup'
 
@@ -112,13 +117,13 @@ export function createGroupSetupMissionDefinition(gateway: GroupSetupGateway): M
       review: {
         onInput: async (_context, rawInput) => {
           const normalized = rawInput.trim().toLowerCase()
-          if (normalized === 'cancel') return { type: 'cancel', response: textResponse('Group Setup Mission dibatalkan. Tidak ada perubahan yang diterapkan.') }
+          if (normalized === 'cancel') return { type: 'cancel', response: textResponse(renderGroupFrame('Group Setup Mission Dibatalkan', ['▸ Group Setup Mission dibatalkan. Tidak ada perubahan yang diterapkan.'])) }
           if (normalized !== 'confirm') return stay('Ketik `confirm` untuk menerapkan konfigurasi atau `cancel` untuk membatalkan.')
           try {
             await gateway.apply(_context.mission.data)
-            return { type: 'complete', response: textResponse('Group Setup Mission selesai. Konfigurasi grup berhasil diterapkan.') }
+            return { type: 'complete', response: textResponse(renderGroupFrame('Group Setup Mission Selesai', ['▸ Group Setup Mission selesai. Konfigurasi grup berhasil diterapkan.'], { footer: true })) }
           } catch {
-            return { type: 'fail', errorCode: 'group_setup_apply_failed', response: textResponse('Konfigurasi gagal diterapkan. Mission dihentikan agar tidak mengulang perubahan secara tidak aman.') }
+            return { type: 'fail', errorCode: 'group_setup_apply_failed', response: textResponse(renderGroupFrame('Group Setup Mission Gagal', ['▸ Konfigurasi gagal diterapkan. Mission dihentikan agar tidak mengulang perubahan secara tidak aman.'])) }
           }
         },
       },
@@ -143,19 +148,16 @@ function stay(text: string): MissionTransition<GroupSetupDraft> {
 }
 
 function renderReview(draft: GroupSetupDraft): MissionResponse {
-  const rows = [
-    '*Review Group Setup*',
-    `Rules: ${draft.rules ?? '(skip)'}`,
-    `Welcome: ${draft.welcome ?? '(skip)'}`,
-    `Leave: ${draft.leave ?? '(skip)'}`,
-    `Prefix: ${draft.prefix ?? '(skip)'}`,
-    `Language: ${draft.language ?? '(skip)'}`,
-    `Timezone: ${draft.timezone ?? '(skip)'}`,
-    `Mode Grup: ${draft.mode ? (draft.mode === 'ic' ? `ic (${draft.icSubtype ?? 'other'})` : draft.mode) : '(skip)'}`,
-    '',
-    'Ketik `confirm` untuk menerapkan atau `cancel` untuk membatalkan.',
-  ]
-  return textResponse(rows.join('\n'))
+  return textResponse(renderGroupFrame('Review Group Setup', [
+    groupField('Rules', draft.rules ?? '(skip)'),
+    groupField('Welcome', draft.welcome ?? '(skip)'),
+    groupField('Leave', draft.leave ?? '(skip)'),
+    groupField('Prefix', draft.prefix ?? '(skip)'),
+    groupField('Language', draft.language ?? '(skip)'),
+    groupField('Timezone', draft.timezone ?? '(skip)'),
+    groupField('Mode Grup', draft.mode ? (draft.mode === 'ic' ? `ic (${draft.icSubtype ?? 'other'})` : draft.mode) : '(skip)'),
+    groupNote('Ketik `confirm` untuk menerapkan atau `cancel` untuk membatalkan.'),
+  ], { footer: true }))
 }
 
 function isValidTimezone(value: string): boolean {
