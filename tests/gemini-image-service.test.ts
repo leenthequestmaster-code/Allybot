@@ -18,11 +18,14 @@ import {
 } from '../src/services/gemini-image-service.js'
 import {
   generateImageWithAi,
+  isImagePrimaryRetryEnabled,
   peekGeminiImageDailyUsage,
   peekGeminiImageGlobalDailyUsage,
   resetGeminiImageDailyCapForTests,
   resolveGeminiImageDailyCap,
   resolveGeminiImageDailyCapGlobal,
+  sanitizePromptForPrimaryRetry,
+  sanitizeRefusalDetailForLog,
 } from '../src/services/image-generation-service.js'
 
 // Tes hermetik jalur gemini-image: child process, jaringan, dan cookies
@@ -63,6 +66,26 @@ function failureRunner(kind: string, captured?: GeminiImageSidecarPayload[]): Ge
     captured?.push(input.payload)
     return {
       stdout: JSON.stringify({ ok: false, errorKind: kind, message: `mock ${kind}` }) + '\n',
+      exitCode: 0,
+    }
+  }
+}
+
+type SequenceStep = { success: true } | { kind: string; message?: string }
+
+function sequenceRunner(steps: SequenceStep[], captured: GeminiImageSidecarPayload[]): GeminiImageRunner {
+  let index = 0
+  return async (input) => {
+    captured.push(input.payload)
+    const step = steps[Math.min(index, steps.length - 1)]
+    index += 1
+    if ('success' in step) {
+      fs.writeFileSync(input.payload.outputPath, PNG_BYTES)
+      return { stdout: JSON.stringify({ ok: true, model: 'hydrogen-test' }) + '\n', exitCode: 0 }
+    }
+    return {
+      stdout:
+        JSON.stringify({ ok: false, errorKind: step.kind, message: step.message ?? `mock ${step.kind}` }) + '\n',
       exitCode: 0,
     }
   }
@@ -610,4 +633,233 @@ test('sidecar: patch hanya StreamGenerate, validasi magic bytes referensi', () =
     stream: ['https://gemini.google.com/image', 14, [[62, 65]]],
     magic: [true, false],
   })
+})
+
+// --- Retry primary sebelum Flow (2026-12-13) --------------------------------
+
+test('refusal lalu sukses primary: Flow tidak dipanggil, referensi + maksud utuh', async () => {
+  const captured: GeminiImageSidecarPayload[] = []
+  const flowCalls = { count: 0 }
+  const lines: string[] = []
+  const origInfo = console.info
+  const origWarn = console.warn
+  console.info = (...args: unknown[]) => lines.push(args.join(' '))
+  console.warn = (...args: unknown[]) => lines.push(args.join(' '))
+  let result
+  try {
+    result = await generateImageWithAi('ubah warna teko menjadi biru', {
+      imageBuffers: [pngWithSize(800, 600)],
+      userKey: 'user-retry',
+      geminiCookiesPath: cookiesPath,
+      geminiRunner: sequenceRunner(
+        [
+          { kind: 'refusal', message: 'No image returned. Model said: I cannot edit that image.' },
+          { success: true },
+        ],
+        captured,
+      ),
+      flowImageFn: flowMock(flowCalls),
+      env: {},
+    })
+  } finally {
+    console.info = origInfo
+    console.warn = origWarn
+  }
+  assert.equal(result.source, 'gemini-image-nano-banana-3')
+  assert.equal(flowCalls.count, 0)
+  assert.equal(captured.length, 2)
+  // Referensi edit diteruskan di kedua attempt, bukan diam-diam jadi T2I.
+  assert.equal(captured[0].referencePaths.length, 1)
+  assert.equal(captured[1].referencePaths.length, 1)
+  // Attempt 2 parafrase ringan: framing aman + permintaan user kata per kata.
+  assert.match(captured[1].prompt, /Edit the attached image in a safe and appropriate way:/)
+  assert.match(captured[1].prompt, /ubah warna teko menjadi biru/)
+  assert.notEqual(captured[1].prompt, captured[0].prompt)
+  // Log per attempt + detail refusal.
+  assert.ok(
+    lines.some((l) => /outcome=failure .*refs=1 kind=refusal attempt=1 detail="I cannot edit that image\."/.test(l)),
+    lines.join('\n'),
+  )
+  assert.ok(lines.some((l) => /outcome=success .*refs=1 attempt=2/.test(l)), lines.join('\n'))
+})
+
+test('refusal dua kali lalu Flow', async () => {
+  const captured: GeminiImageSidecarPayload[] = []
+  const flowCalls = { count: 0 }
+  const result = await generateImageWithAi('kucing astronot', {
+    userKey: 'user-retry2',
+    geminiCookiesPath: cookiesPath,
+    geminiRunner: sequenceRunner([{ kind: 'refusal' }, { kind: 'refusal' }], captured),
+    flowImageFn: flowMock(flowCalls),
+    env: {},
+  })
+  assert.equal(result.source, 'flow-nano-banana')
+  assert.equal(captured.length, 2)
+  assert.equal(flowCalls.count, 1)
+  assert.match(captured[1].prompt, /Create a safe, family-friendly image of this scene:/)
+})
+
+test('timeout lalu sukses primary: prompt sama, timeout retry dibatasi 75 dtk', async () => {
+  const captured: GeminiImageSidecarPayload[] = []
+  const flowCalls = { count: 0 }
+  const result = await generateImageWithAi('kucing astronot', {
+    userKey: 'user-timeout',
+    geminiCookiesPath: cookiesPath,
+    geminiRunner: sequenceRunner([{ kind: 'timeout' }, { success: true }], captured),
+    flowImageFn: flowMock(flowCalls),
+    env: {},
+  })
+  assert.equal(result.source, 'gemini-image-nano-banana-3')
+  assert.equal(flowCalls.count, 0)
+  assert.equal(captured.length, 2)
+  // Timeout bukan soal isi: prompt retry identik, bukan parafrase.
+  assert.equal(captured[1].prompt, captured[0].prompt)
+  // timeoutSeconds sidecar = timeout TS - 5: 90 -> 85, retry 75 -> 70.
+  assert.equal(captured[0].timeoutSeconds, 85)
+  assert.equal(captured[1].timeoutSeconds, 70)
+})
+
+test('timeout dua kali lalu Flow; auth/limit tidak di-retry', async () => {
+  const captured: GeminiImageSidecarPayload[] = []
+  const flowCalls = { count: 0 }
+  const result = await generateImageWithAi('kucing astronot', {
+    userKey: 'user-timeout2',
+    geminiCookiesPath: cookiesPath,
+    geminiRunner: sequenceRunner([{ kind: 'timeout' }, { kind: 'timeout' }], captured),
+    flowImageFn: flowMock(flowCalls),
+    env: {},
+  })
+  assert.equal(result.source, 'flow-nano-banana')
+  assert.equal(captured.length, 2)
+  assert.equal(flowCalls.count, 1)
+
+  for (const kind of ['auth', 'limit', 'invalid-reference', 'unknown']) {
+    resetGeminiImageDailyCapForTests()
+    const cap2: GeminiImageSidecarPayload[] = []
+    const flow2 = { count: 0 }
+    const r = await generateImageWithAi('kucing astronot', {
+      userKey: 'user-noretry',
+      geminiCookiesPath: cookiesPath,
+      geminiRunner: sequenceRunner([{ kind }, { success: true }], cap2),
+      flowImageFn: flowMock(flow2),
+      env: {},
+    })
+    assert.equal(r.source, 'flow-nano-banana', kind)
+    assert.equal(cap2.length, 1, kind)
+  }
+})
+
+test('kill switch IMAGE_PRIMARY_RETRY=0: refusal langsung Flow', async () => {
+  const captured: GeminiImageSidecarPayload[] = []
+  const flowCalls = { count: 0 }
+  const result = await generateImageWithAi('kucing astronot', {
+    userKey: 'user-killswitch',
+    geminiCookiesPath: cookiesPath,
+    geminiRunner: sequenceRunner([{ kind: 'refusal' }, { success: true }], captured),
+    flowImageFn: flowMock(flowCalls),
+    env: { IMAGE_PRIMARY_RETRY: '0' },
+  })
+  assert.equal(result.source, 'flow-nano-banana')
+  assert.equal(captured.length, 1)
+  assert.equal(flowCalls.count, 1)
+  for (const off of ['0', 'false', 'off', 'no', ' OFF ']) {
+    assert.equal(isImagePrimaryRetryEnabled({ IMAGE_PRIMARY_RETRY: off }), false)
+  }
+  assert.equal(isImagePrimaryRetryEnabled({}), true)
+  assert.equal(isImagePrimaryRetryEnabled({ IMAGE_PRIMARY_RETRY: '1' }), true)
+})
+
+test('cap user tidak dobel untuk retry; cap global jujur per attempt', async () => {
+  const captured: GeminiImageSidecarPayload[] = []
+  const flowCalls = { count: 0 }
+  const result = await generateImageWithAi('kucing astronot', {
+    userKey: 'user-cap-retry',
+    geminiCookiesPath: cookiesPath,
+    geminiRunner: sequenceRunner([{ kind: 'refusal' }, { success: true }], captured),
+    flowImageFn: flowMock(flowCalls),
+    env: { GEMINI_IMAGE_DAILY_CAP_PER_USER: '1' },
+  })
+  assert.equal(result.source, 'gemini-image-nano-banana-3')
+  assert.equal(captured.length, 2)
+  // Jatah user terhitung sekali walau dua attempt terkirim...
+  assert.equal(peekGeminiImageDailyUsage('user-cap-retry'), 1)
+  // ...tetapi kredit provider (cap global) terhitung per attempt.
+  assert.equal(peekGeminiImageGlobalDailyUsage(), 2)
+})
+
+test('retry tidak menembus cap global kredit provider', async () => {
+  const captured: GeminiImageSidecarPayload[] = []
+  const flowCalls = { count: 0 }
+  const result = await generateImageWithAi('kucing astronot', {
+    userKey: 'user-cap-global-retry',
+    geminiCookiesPath: cookiesPath,
+    geminiRunner: sequenceRunner([{ kind: 'refusal' }, { success: true }], captured),
+    flowImageFn: flowMock(flowCalls),
+    env: { GEMINI_IMAGE_DAILY_CAP_GLOBAL: '1' },
+  })
+  assert.equal(result.source, 'flow-nano-banana')
+  assert.equal(captured.length, 1)
+  assert.equal(flowCalls.count, 1)
+  assert.equal(peekGeminiImageGlobalDailyUsage(), 1)
+})
+
+test('log detail refusal terpotong 160 char dan teredaksi dari secret', async () => {
+  const secret = 'supersecretvalue1234567890abcdef'
+  const longRefusal =
+    'No image returned. Model said: I cannot do that. __Secure-1PSID=' + secret +
+    ' see https://example.com/x?token=' + secret + ' call 6281234567890 ' + 'alasan '.repeat(60)
+  const captured: GeminiImageSidecarPayload[] = []
+  const flowCalls = { count: 0 }
+  const lines: string[] = []
+  const origInfo = console.info
+  const origWarn = console.warn
+  console.info = (...args: unknown[]) => lines.push(args.join(' '))
+  console.warn = (...args: unknown[]) => lines.push(args.join(' '))
+  try {
+    const result = await generateImageWithAi('kucing astronot', {
+      userKey: 'user-log',
+      geminiCookiesPath: cookiesPath,
+      geminiRunner: sequenceRunner(
+        [
+          { kind: 'refusal', message: longRefusal },
+          { kind: 'refusal', message: longRefusal },
+        ],
+        captured,
+      ),
+      flowImageFn: flowMock(flowCalls),
+      env: {},
+    })
+    assert.equal(result.source, 'flow-nano-banana')
+  } finally {
+    console.info = origInfo
+    console.warn = origWarn
+  }
+  const joined = lines.join('\n')
+  assert.doesNotMatch(joined, new RegExp(secret))
+  assert.doesNotMatch(joined, /example\.com/)
+  assert.doesNotMatch(joined, /6281234567890/)
+  const detailLines = lines.filter((l) => l.includes('detail='))
+  assert.equal(detailLines.length, 2)
+  for (const line of detailLines) {
+    const match = line.match(/detail=("(?:[^"\\]|\\.)*")/)
+    assert.ok(match, line)
+    const detail = JSON.parse(match[1]) as string
+    assert.ok(detail.length <= 160, `detail ${detail.length} char`)
+    assert.match(detail, /I cannot do that/)
+    assert.match(detail, /\[redacted\]/)
+  }
+  // Helper langsung: prefix sidecar dibuang, kosong -> undefined.
+  assert.equal(sanitizeRefusalDetailForLog('No image returned. Model said: tidak bisa'), 'tidak bisa')
+  assert.equal(sanitizeRefusalDetailForLog(''), undefined)
+  assert.equal(sanitizeRefusalDetailForLog(undefined), undefined)
+})
+
+test('sanitize prompt retry: URL dibuang, maksud dipertahankan', () => {
+  assert.equal(
+    sanitizePromptForPrimaryRetry('kucing di pantai https://example.com/ref.png saat senja!!!', 0),
+    'Create a safe, family-friendly image of this scene: kucing di pantai saat senja!',
+  )
+  const edit = sanitizePromptForPrimaryRetry('ubah latar jadi hutan', 1)
+  assert.match(edit, /^Edit the attached image in a safe and appropriate way: ubah latar jadi hutan /)
+  assert.match(edit, /Keep the same subject, style, and composition/)
 })

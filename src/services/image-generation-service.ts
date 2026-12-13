@@ -7,10 +7,21 @@
  * Observabilitas: satu baris log per attempt
  *   [image] attempt engine=gemini-image|flow|gateway outcome=success|failure|skipped
  *           reason=primary|fallback|disabled|no-cookies|cap latencyMs=... refs=<n>
+ *           [kind=...] [attempt=1|2] [detail="..."]
  * refs = jumlah gambar referensi yang benar-benar diteruskan ke engine;
  * tanpa ini edit yang diam-diam jadi T2I tidak terlihat dari log.
  * Prompt, JID, dan cookies tidak pernah masuk log; userKey hanya di-hash
- * untuk cap harian.
+ * untuk cap harian. Satu-satunya pengecualian detail: cuplikan teks
+ * penolakan model saat kind=refusal, terpotong 160 char dan teredaksi
+ * (URL/token/key=value/nomor panjang), supaya penyebab refusal bisa
+ * diaudit tanpa menebak dari kind saja.
+ *
+ * Retry primary (2026-12-13, persetujuan Vallen): refusal/timeout dicoba
+ * SEKALI lagi di primary sebelum jatuh ke Flow yang jauh lebih lambat.
+ * Refusal memakai parafrase ringan (framing aman, maksud + referensi
+ * utuh); timeout memakai prompt yang sama dengan sesi baru. Kind lain
+ * (auth/limit/invalid-reference/unknown) tidak di-retry: deterministik
+ * atau justru membakar kredit. Kill switch IMAGE_PRIMARY_RETRY=0.
  */
 import crypto from 'node:crypto'
 import fs from 'node:fs'
@@ -132,7 +143,7 @@ export function peekGeminiImageGlobalDailyUsage(now: Date = new Date()): number 
   return geminiImageGlobalDailyUsage.get(jakartaDateKey(now)) ?? 0
 }
 
-function recordGeminiImageAttempt(userKey: string | undefined, now: Date): void {
+function recordGeminiImageAttempt(userKey: string | undefined, now: Date, countUser = true): void {
   const key = geminiImageCapKey(userKey, now)
   const today = jakartaDateKey(now)
   // Prune bucket hari lama supaya map tidak tumbuh tanpa batas.
@@ -142,8 +153,81 @@ function recordGeminiImageAttempt(userKey: string | undefined, now: Date): void 
   for (const existing of geminiImageGlobalDailyUsage.keys()) {
     if (existing !== today) geminiImageGlobalDailyUsage.delete(existing)
   }
-  geminiImageDailyUsage.set(key, (geminiImageDailyUsage.get(key) ?? 0) + 1)
+  // Cap per user dihitung SEKALI per request user: retry internal bukan
+  // request baru, jadi tidak boleh menggerus jatah user dua kali.
+  if (countUser) geminiImageDailyUsage.set(key, (geminiImageDailyUsage.get(key) ?? 0) + 1)
+  // Cap global adalah proksi kredit provider: tiap attempt yang benar-benar
+  // dikirim ke sidecar bisa mengonsumsi kredit (termasuk yang berakhir
+  // refusal/timeout), jadi dihitung jujur per attempt.
   geminiImageGlobalDailyUsage.set(today, (geminiImageGlobalDailyUsage.get(today) ?? 0) + 1)
+}
+
+const RETRY_KILL_SWITCH_OFF_VALUES = new Set(['0', 'false', 'off', 'no'])
+
+/** Kill switch IMAGE_PRIMARY_RETRY=0/false/off/no mematikan retry primary. */
+export function isImagePrimaryRetryEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
+  const raw = env.IMAGE_PRIMARY_RETRY?.trim().toLowerCase()
+  if (!raw) return true
+  return !RETRY_KILL_SWITCH_OFF_VALUES.has(raw)
+}
+
+/**
+ * Batas timeout attempt retry. Timeout pertama tetap 90 dtk (tidak
+ * dinaikkan: tiga timeout beruntun 85-90 dtk 11 Des menunjukkan hang,
+ * menaikkan timeout hanya menunda fallback Flow). Retry sesi baru
+ * dibatasi 75 dtk — di atas latensi sukses primary teramati 11-13 Des
+ * (median 38 dtk, maks 65 dtk) — supaya hang kedua tidak menunda Flow
+ * selama attempt pertama.
+ */
+export const IMAGE_PRIMARY_RETRY_TIMEOUT_MS = 75_000
+
+/**
+ * Parafrase ringan untuk retry sesudah refusal: framing aman/appropriate
+ * di depan, isi permintaan user dipertahankan kata per kata (URL dan
+ * tanda baca berlebihan dibuang), referensi gambar diteruskan apa adanya
+ * oleh pemanggil. Bukan pengubahan maksud dan bukan penghapusan kata
+ * pemicu: permintaan yang memang tidak boleh dibuat akan ditolak lagi
+ * oleh model, lalu jatuh ke Flow seperti sebelumnya.
+ */
+export function sanitizePromptForPrimaryRetry(prompt: string, referenceCount = 0): string {
+  const cleaned = prompt
+    .replace(/https?:\/\/\S+/gi, ' ')
+    .replace(/[\u0000-\u001f\u007f]/g, ' ')
+    .replace(/([!?])\1{2,}/g, '$1')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .replace(/^["'\u201c\u201d]+|["'\u201c\u201d]+$/g, '')
+    .trim()
+  const base = cleaned || prompt.trim()
+  if (referenceCount > 0) {
+    return (
+      `Edit the attached image in a safe and appropriate way: ${base} ` +
+      'Keep the same subject, style, and composition except for the requested change.'
+    )
+  }
+  return `Create a safe, family-friendly image of this scene: ${base}`
+}
+
+/**
+ * Cuplikan teks penolakan model untuk log: maks 160 char, satu baris,
+ * URL/email/nomor panjang/key=value/token panjang teredaksi. Prompt user
+ * tidak pernah masuk sini — hanya pesan error dari sidecar, yang untuk
+ * refusal berisi teks model (maks 200 char dari sidecar).
+ */
+export function sanitizeRefusalDetailForLog(message: unknown): string | undefined {
+  if (typeof message !== 'string') return undefined
+  const detail = message
+    .replace(/^No image returned\.\s*Model said:\s*/i, '')
+    .replace(/https?:\/\/\S+/gi, '[url]')
+    .replace(/\bBearer\s+\S+/gi, 'Bearer [redacted]')
+    .replace(/\b[A-Za-z0-9_-]{2,}\s*=\s*[^\s,;]+/g, '[redacted]')
+    .replace(/[\w.+-]+@[\w-]+\.[\w.-]+/g, '[email]')
+    .replace(/\b\d{9,}\b/g, '[number]')
+    .replace(/[A-Za-z0-9][A-Za-z0-9._~+\-/]{31,}={0,2}/g, '[redacted]')
+    .replace(/\s+/g, ' ')
+    .trim()
+  if (!detail) return undefined
+  return detail.length > 160 ? `${detail.slice(0, 159)}\u2026` : detail
 }
 
 type ImageEngine = 'gemini-image' | 'flow' | 'gateway'
@@ -157,11 +241,15 @@ function logImageAttempt(
   startedAt: number,
   kind?: string,
   refs = 0,
+  attempt?: number,
+  detail?: string,
 ): void {
   const latencyMs = Math.max(0, Date.now() - startedAt)
   const line =
     `[image] attempt engine=${engine} outcome=${outcome} reason=${reason} latencyMs=${latencyMs} refs=${refs}` +
-    (kind ? ` kind=${kind}` : '')
+    (kind ? ` kind=${kind}` : '') +
+    (attempt ? ` attempt=${attempt}` : '') +
+    (detail ? ` detail=${JSON.stringify(detail)}` : '')
   if (outcome === 'failure') console.warn(line)
   else console.info(line)
 }
@@ -235,33 +323,58 @@ export async function generateImageWithAi(
     } else if (capGlobal > 0 && peekGeminiImageGlobalDailyUsage(now) >= capGlobal) {
       logImageAttempt('gemini-image', 'skipped', 'cap', startedAt, undefined, referenceCount)
     } else {
-      // Hitung hanya percobaan yang benar-benar dikirim ke sidecar.
-      recordGeminiImageAttempt(options.userKey, now)
-      try {
-        const geminiFn = options.geminiImageFn ?? generateGeminiImage
-        const geminiResult = await geminiFn({
-          prompt: cleanPrompt,
-          negativePrompt: options.negativePrompt,
-          aspectRatio: options.aspectRatio,
-          transparent: options.transparent,
-          imageBuffer: options.imageBuffer,
-          imageBuffers: options.imageBuffers,
-          cookiesPath: geminiCookiesPath,
-          timeoutMs: Math.min(timeoutMs, 90_000),
-          runner: options.geminiRunner,
-          env,
-        })
-        logImageAttempt('gemini-image', 'success', 'primary', startedAt, undefined, referenceCount)
-        return {
-          buffer: geminiResult.buffer,
-          mimeType: geminiResult.mimeType,
-          source: 'gemini-image-nano-banana-3',
-          images: [{ buffer: geminiResult.buffer, mimeType: geminiResult.mimeType }],
+      const geminiFn = options.geminiImageFn ?? generateGeminiImage
+      const primaryTimeoutMs = Math.min(timeoutMs, 90_000)
+      let attemptPrompt = cleanPrompt
+      for (let attempt = 1; attempt <= 2; attempt += 1) {
+        // Retry tidak boleh menembus cap global kredit provider: attempt
+        // pertama sudah dihitung, jadi bila cap tercapai sesudahnya,
+        // langsung ke Flow. Cap per user tidak dicek ulang (sudah dihitung
+        // sekali untuk request ini, retry bukan request baru).
+        if (attempt === 2 && capGlobal > 0 && peekGeminiImageGlobalDailyUsage(now) >= capGlobal) {
+          logImageAttempt('gemini-image', 'skipped', 'cap', Date.now(), undefined, referenceCount, attempt)
+          break
         }
-      } catch (geminiErr) {
-        const kind = geminiErr instanceof GeminiImageError ? geminiErr.kind : 'unknown'
-        lastFailureKind = kind
-        logImageAttempt('gemini-image', 'failure', 'primary', startedAt, kind, referenceCount)
+        // Hitung hanya percobaan yang benar-benar dikirim ke sidecar:
+        // user sekali per request, global per attempt (kredit provider).
+        recordGeminiImageAttempt(options.userKey, now, attempt === 1)
+        const attemptStartedAt = Date.now()
+        try {
+          const geminiResult = await geminiFn({
+            prompt: attemptPrompt,
+            negativePrompt: options.negativePrompt,
+            aspectRatio: options.aspectRatio,
+            transparent: options.transparent,
+            imageBuffer: options.imageBuffer,
+            imageBuffers: options.imageBuffers,
+            cookiesPath: geminiCookiesPath,
+            timeoutMs:
+              attempt === 1 ? primaryTimeoutMs : Math.min(primaryTimeoutMs, IMAGE_PRIMARY_RETRY_TIMEOUT_MS),
+            runner: options.geminiRunner,
+            env,
+          })
+          logImageAttempt('gemini-image', 'success', 'primary', attemptStartedAt, undefined, referenceCount, attempt)
+          return {
+            buffer: geminiResult.buffer,
+            mimeType: geminiResult.mimeType,
+            source: 'gemini-image-nano-banana-3',
+            images: [{ buffer: geminiResult.buffer, mimeType: geminiResult.mimeType }],
+          }
+        } catch (geminiErr) {
+          const kind = geminiErr instanceof GeminiImageError ? geminiErr.kind : 'unknown'
+          lastFailureKind = kind
+          const detail =
+            kind === 'refusal' && geminiErr instanceof Error
+              ? sanitizeRefusalDetailForLog(geminiErr.message)
+              : undefined
+          logImageAttempt('gemini-image', 'failure', 'primary', attemptStartedAt, kind, referenceCount, attempt, detail)
+          const retryable = kind === 'refusal' || kind === 'timeout'
+          if (attempt !== 1 || !retryable || !isImagePrimaryRetryEnabled(env)) break
+          // Refusal: parafrase ringan, maksud + referensi utuh. Timeout:
+          // prompt sama persis, yang diganti hanya sesinya.
+          attemptPrompt =
+            kind === 'refusal' ? sanitizePromptForPrimaryRetry(cleanPrompt, referenceCount) : cleanPrompt
+        }
       }
     }
   }
