@@ -4,6 +4,7 @@ import { setStickerExif } from '../../services/sticker-exif.js'
 import { downloadYoutubeJsToFile } from '../../services/youtubejs-fallback.js'
 import type { UserStickerSettingsService } from '../../services/user-sticker-settings-service.js'
 import { unlink } from 'node:fs/promises'
+import { mediaCaption } from '../../services/category-templates.js'
 
 const MEDIA_INPUT_MAX_BYTES = 3 * 1024 * 1024
 const MEDIA_VIDEO_INPUT_MAX_BYTES = 10 * 1024 * 1024
@@ -143,6 +144,8 @@ async function transformAndSend(
       data,
       mimeType: target === 'sticker' ? 'image/webp' : target === 'image' ? 'image/png' : target === 'gif' ? 'video/mp4' : 'audio/ogg; codecs=opus',
       ...(target === 'gif' ? { gifPlayback: true } : {}),
+      ...(target === 'image' ? { caption: mediaCaption('Gambar', ['Stiker diubah menjadi gambar.']) } : {}),
+      ...(target === 'gif' ? { caption: mediaCaption('GIF', ['Video diubah menjadi GIF.']) } : {}),
       ...(isAnimatedSticker ? { isAnimated: true } : {}),
     })
   } catch (error) {

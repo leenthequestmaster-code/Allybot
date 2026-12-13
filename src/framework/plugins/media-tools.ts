@@ -22,6 +22,7 @@ import {
 } from '../../services/spack-session.js'
 import { FfmpegMediaTransformer, type MediaTransformer } from '../../media.js'
 import { formatQuotaLimitMessage, type QuotaService } from '../../services/quota-service.js'
+import { frameTools, mediaCaption } from '../../services/category-templates.js'
 
 export function registerMediaToolCommands(
   context: PluginContext,
@@ -137,7 +138,7 @@ export function registerMediaToolCommands(
                 await commandContext.whatsapp.sendStickerPack(remoteJid, {
                   packName: result.packName,
                   publisher: author,
-                  caption: `📦 *${result.packName}* (${result.count} stiker) — ketuk untuk langsung simpan ke WhatsApp!`,
+                  caption: mediaCaption('Sticker Pack', [`📦 *${result.packName}* (${result.count} stiker)`, 'Ketuk untuk langsung simpan ke WhatsApp!']),
                   stickerBuffers: taggedStickers,
                   stickerAnimatedFlags: result.stickerAnimatedFlags,
                 })
@@ -154,7 +155,7 @@ export function registerMediaToolCommands(
                 data: new Uint8Array(result.wastickersBuffer),
                 mimeType: 'application/zip',
                 fileName: safeFileName,
-                caption: `📦 *${result.packName}* (${result.count} stiker)`,
+                caption: mediaCaption('Sticker Pack', [`📦 *${result.packName}* (${result.count} stiker)`]),
               })
             }
             return
@@ -336,7 +337,7 @@ export function registerMediaToolCommands(
               kind: 'image',
               data: outBuf,
               mimeType: 'image/png',
-              caption: '✨ Background berhasil dihapus!',
+              caption: mediaCaption('Hapus Background', ['✨ Background berhasil dihapus!']),
             })
           } catch (error) {
             commandContext.logger.warn({ errorName: error instanceof Error ? error.name : 'UnknownError' }, 'removebg command failed')
@@ -373,9 +374,10 @@ export function registerMediaToolCommands(
                 kind: 'image',
                 data: buffer,
                 mimeType: 'image/png',
+                caption: mediaCaption('Screenshot', [url]),
               })
             } else {
-              await commandContext.reply(`Tangkapan layar: ${ssUrl}`)
+              await commandContext.reply(frameTools('Screenshot', `▹ Tangkapan layar:\n${ssUrl}`))
             }
           } catch (error) {
             commandContext.logger.warn({ errorName: error instanceof Error ? error.name : 'UnknownError' }, 'screenshot command failed')
@@ -424,7 +426,7 @@ export function registerMediaToolCommands(
               res.isUrl ? `• Tautan   : ${res.text}` : null,
               `• Resolusi : ${res.width}x${res.height} px`,
             ].filter(Boolean)
-            await commandContext.reply(lines.join('\n'))
+            await commandContext.reply(frameTools('Hasil Pindai QR', lines.join('\n')))
           } catch (err) {
             commandContext.logger.warn({ err }, 'scanqr command failed')
             await commandContext.react('❌')
@@ -461,6 +463,7 @@ export function registerMediaToolCommands(
                 kind: "image",
                 data: buffer,
                 mimeType: "image/png",
+                caption: mediaCaption('Kode QR', ['Kode QR berhasil dibuat.']),
               })
             } else {
               await commandContext.reply("Kode QR berhasil dibuat.")
@@ -516,7 +519,7 @@ export function registerMediaToolCommands(
             if (res.ok) {
               const url = (await res.text()).trim()
               if (url.startsWith('http')) {
-                await commandContext.reply(`🔗 *Tautan Media Berhasil Dibuat:*\n${url}`)
+                await commandContext.reply(frameTools('Tautan Media', `▹ 🔗 *Tautan Media Berhasil Dibuat:*\n${url}`))
                 return
               }
             }
@@ -605,7 +608,7 @@ export function registerMediaToolCommands(
               data: new Uint8Array(upscaled.buffer),
               mimeType: 'image/png',
               fileName: `hd-${outSide}.png`,
-              caption: `HD • ${upscaled.model} • ${(upscaled.latencyMs / 1000).toFixed(1)}s${ramNote}`,
+              caption: mediaCaption('Gambar HD', [`HD • ${upscaled.model} • ${(upscaled.latencyMs / 1000).toFixed(1)}s${ramNote}`]),
             })
             quotaService?.commitQuota(senderJid, 'hd')
           } catch (error) {

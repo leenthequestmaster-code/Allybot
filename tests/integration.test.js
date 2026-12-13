@@ -224,7 +224,7 @@ test('Diagnostics plugin exposes only a minimal non-sensitive proof command', as
   await app.start()
   await core.emitMessage({ id: 'diag', remoteJid: '120363000000000001@g.us', text: '!health', timestamp: Date.now(), fromMe: false })
   assert.equal(core.sent.length, 1)
-  assert.match(core.sent[0].text, /^Allybot framework ready \| connected=true \| .*services=/)
+  assert.match(core.sent[0].text, /^〔 ◈ \*Health\* ◈ 〕\n─{18}\n▹ Allybot framework ready \| connected=true \| .*services=/)
   await app.stop()
 })
 

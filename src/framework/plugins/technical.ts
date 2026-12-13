@@ -3,6 +3,7 @@ import { join } from 'node:path'
 import type { CommandContext, Plugin } from '../contracts.js'
 import { permissionNames } from '../../permissions.js'
 import { isGroupJid } from '../validation.js'
+import { frameTools } from '../../services/category-templates.js'
 
 function formatUptime(seconds: number): string {
   const totalSeconds = Math.max(0, Math.floor(seconds))
@@ -89,7 +90,7 @@ function formatLatency(context: CommandContext): number {
 }
 
 function ownerProfileText(photoStatus: string): string {
-  return [
+  return frameTools('Profil Owner', [
     '*Allybot Owner Profile*',
     '',
     '• Nama: Vallen',
@@ -99,7 +100,7 @@ function ownerProfileText(photoStatus: string): string {
     `• Foto profil: ${photoStatus}`,
     '',
     '_Profile ini dipublikasikan sesuai otorisasi Owner. Credential, database, session, dan JID internal tetap tidak ditampilkan._',
-  ].join('\n')
+  ].join('\n'), { footer: true })
 }
 
 const BOTPROFILE_POSTER_ASSET = 'chlona/botprofile-poster.jpg'
@@ -131,7 +132,7 @@ function loadBotProfilePoster(): Buffer | undefined {
 }
 
 export function profileText(context: CommandContext): string {
-  return [
+  return frameTools('Profil Chlona', [
     '🌳 Halo, aku Chlona — teman cerita Allyssea.',
     '',
     'Hadir, mendengar, menemani. Aku bisa dipercaya, mengenalmu secara personal, dan tidak menghakimi apa pun yang kamu ceritakan.',
@@ -141,7 +142,7 @@ export function profileText(context: CommandContext): string {
     `• Runtime : Node.js ${process.versions.node}`,
     '• Versi   : v0.1.0',
     `• Prefix  : ${context.prefix}`,
-  ].join('\n')
+  ].join('\n'), { footer: true })
 }
 
 export const technicalPlugin: Plugin = {
@@ -155,14 +156,12 @@ export const technicalPlugin: Plugin = {
       menuOrder: 1,
       cooldownMs: 3000,
       handler: async (commandContext) => {
-        await commandContext.reply([
-          '*SYSTEM PING*',
-          '',
-          `• Status: Pong — Allybot aktif`,
+        await commandContext.reply(frameTools('System Ping', [
+          `▹ Status: Pong — Allybot aktif`,
           `• Latency: ${formatLatency(commandContext)} ms`,
           `• Koneksi: ${connectionStatus(commandContext)}`,
-          `• Uptime: ${formatUptime(process.uptime())}`,
-        ].join('\n'))
+          `· Uptime: ${formatUptime(process.uptime())}`,
+        ].join('\n')))
       },
     })
 

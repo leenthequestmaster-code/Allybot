@@ -6,6 +6,7 @@
 import type { Logger } from 'pino'
 import type { ResolveResult, MediaItem } from './types.js'
 import { assertPublicHttpUrl, safeFetch, boundedBuffer, MAX_MEDIA_BYTES } from './safe-fetch.js'
+import { mediaCaption } from '../category-templates.js'
 
 /** Minimal WhatsApp port interface for delivery */
 interface WhatsAppPort {
@@ -60,11 +61,10 @@ const semaphore = new Semaphore(CONCURRENCY_CAP)
 
 function buildCaption(result: ResolveResult): string {
   const platform = (result.meta['platform'] as string ?? '').toUpperCase()
-  const parts: string[] = []
-  if (platform) parts.push(`[${platform}]`)
-  if (result.title) parts.push(result.title)
-  if (result.author) parts.push(`@${result.author}`)
-  return parts.join(' ') || ''
+  const lines: string[] = []
+  if (result.title) lines.push(result.title)
+  if (result.author) lines.push(`@${result.author}`)
+  return mediaCaption(platform || 'Downloader', lines.length ? lines : ['Media berhasil diambil.'])
 }
 
 async function downloadBuffer(url: string, logger: Logger): Promise<Buffer | null> {

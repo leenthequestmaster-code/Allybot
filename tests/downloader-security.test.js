@@ -29,6 +29,13 @@ function fixture(rel, overrides = {}) {
   const module = { exports: {} }
   function mockRequire(id) {
     if (id.endsWith('safe-fetch.js')) return safe
+    if (id.endsWith('category-templates.js')) {
+      const ctFile = resolve(root, 'src/services/category-templates.ts')
+      const ctCompiled = ts.transpileModule(readFileSync(ctFile, 'utf8'), { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, esModuleInterop: true } }).outputText
+      const ctModule = { exports: {} }
+      vm.runInNewContext(ctCompiled, { module: ctModule, exports: ctModule.exports, require: mockRequire, console }, { filename: ctFile })
+      return ctModule.exports
+    }
     if (id.endsWith('youtubejs-fallback.js')) {
       const fbFile = resolve(root, 'src/services/youtubejs-fallback.ts')
       const fbSource = readFileSync(fbFile, 'utf8')

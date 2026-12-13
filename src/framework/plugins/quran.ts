@@ -1,5 +1,6 @@
 import type { Plugin, PluginContext, CommandContext } from '../contracts.js'
 import { getAyat } from '../../services/quran-api.js'
+import { frameUtility, utilityError } from '../../services/category-templates.js'
 
 export const quranPlugin: Plugin = {
   name: 'quran',
@@ -31,22 +32,20 @@ export const quranPlugin: Plugin = {
         try {
           const result = await getAyat(surah, ayat)
           
-          const message = [
-            '*Quran Ayat*',
+          const message = frameUtility('Quran Ayat', [
             `• *Surah* : ${result.surah_name}`,
-            `• *Ayat*  : ${result.nomor_ayat}`,
+            `◦ *Ayat*  : ${result.nomor_ayat}`,
             `${result.arab}`,
             '',
             `_${result.latin}_`,
             '',
             `> "${result.arti}"`,
-            '*© Allyssea Roleplay Community*',
-          ].join('\n')
+          ].join('\n'), { footer: true })
                           
           await ctx.reply(message)
         } catch (err: any) {
           // Send specific validation error to user or generic network error
-          await ctx.reply(err.message || 'Waduh, servernya lagi penuh nih. Coba tes bentar lagi ya.')
+          await ctx.reply(utilityError(err.message || 'Waduh, servernya lagi penuh nih. Coba tes bentar lagi ya.'))
         }
       },
     })

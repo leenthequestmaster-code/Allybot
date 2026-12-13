@@ -2,6 +2,7 @@ import type { Plugin, WhatsAppPort, CoreMessage, WhatsAppMediaPayload } from '..
 import { bareJid, normalizePhoneJid } from '../../permissions.js'
 import { MenfessService } from '../../services/menfess-service.js'
 import { isGroupJid } from '../validation.js'
+import { frameUtility } from '../../services/category-templates.js'
 
 export interface MenfessPluginOptions {
   readonly maxMediaBytes?: number
@@ -37,7 +38,7 @@ export function sanitizeMenfessText(raw: string): string {
 }
 
 export function formatRecipientNotice(threadId: string, text?: string): string {
-  return [
+  return frameUtility('Menfess', [
     '💌 *Pesan Rahasia Diterima (Menfess)*',
     `ID Percakapan: \`#${threadId}\``,
     ...(text ? ['', `"${text}"`] : []),
@@ -47,7 +48,7 @@ export function formatRecipientNotice(threadId: string, text?: string): string {
     '↳ Ketik `!stopmenfess` untuk mengakhiri sesi untuk kedua belah pihak.',
     '↳ Ketik `!blockmenfess` untuk memblokir pengirim ini jika mengganggu.',
     '↳ Ketik `!offmenfess` jika ingin menolak pesan menfess dari siapapun (DND).',
-  ].join('\n')
+  ].join('\n'))
 }
 
 export async function relayMedia(
@@ -271,7 +272,7 @@ export function createMenfessPlugin(
               '• Ketik `!onmenfess` untuk mengaktifkan kembali penerimaan pesan menfess.',
             ]
 
-            await commandContext.reply(lines.join('\n'))
+            await commandContext.reply(frameUtility('Menfess', lines.join('\n')))
             return
           }
 
@@ -396,7 +397,7 @@ export function createMenfessPlugin(
               '↳ Ketik `!stopmenfess` jika ingin mengakhiri sesi (satu pihak berhenti, sesi selesai sepenuhnya).',
             ]
 
-            await commandContext.reply(confirmationLines.join('\n'))
+            await commandContext.reply(frameUtility('Menfess', confirmationLines.join('\n')))
           } catch (err) {
             commandContext.logger.error({ err, threadId: thread.threadId }, 'Failed to send menfess message')
             await commandContext.reply('❌ Terjadi kendala saat meneruskan pesan ke nomor tujuan.')
@@ -430,7 +431,7 @@ export function createMenfessPlugin(
           }
 
           await commandContext.reply(
-            `🛑 Sesi Menfess \`#${res.threadId}\` telah resmi diakhiri. Sesi ditutup sepenuhnya untuk kedua belah pihak.`,
+            frameUtility('Menfess', `• 🛑 Sesi Menfess \`#${res.threadId}\` telah resmi diakhiri. Sesi ditutup sepenuhnya untuk kedua belah pihak.`),
           )
           if (res.peerJid) {
             try {
@@ -473,7 +474,7 @@ export function createMenfessPlugin(
           }
 
           await commandContext.reply(
-            `🚫 Pengirim Menfess \`#${res.threadId}\` telah berhasil diblokir permanen. Sesi ditutup sepenuhnya untuk kedua belah pihak.`,
+            frameUtility('Menfess', `• 🚫 Pengirim Menfess \`#${res.threadId}\` telah berhasil diblokir permanen. Sesi ditutup sepenuhnya untuk kedua belah pihak.`),
           )
           if (res.peerJid) {
             try {
@@ -512,7 +513,7 @@ export function createMenfessPlugin(
             '💡 Ketik `!onmenfess` kapan saja jika ingin mengaktifkannya kembali.',
           ]
 
-          await commandContext.reply(lines.join('\n'))
+          await commandContext.reply(frameUtility('Menfess', lines.join('\n')))
 
           if (res.peerJid && res.closedThreadId) {
             try {
@@ -553,7 +554,7 @@ export function createMenfessPlugin(
             '💡 Ketik `!offmenfess` jika suatu saat ingin menolak pesan anonim lagi.',
           ]
 
-          await commandContext.reply(lines.join('\n'))
+          await commandContext.reply(frameUtility('Menfess', lines.join('\n')))
         },
       })
 
@@ -577,7 +578,7 @@ export function createMenfessPlugin(
           const rawTarget = mention ?? targetArg
 
           if (!rawTarget) {
-            await commandContext.reply(
+            await commandContext.reply(frameUtility('Kuota Menfess',
               [
                 '⚙️ *Format Pengaturan Kuota Menfess (Owner Only)*',
                 `• *Atur kuota:* \`${commandContext.prefix}setmenfess <@user|nomor> <jumlah>\``,
@@ -588,7 +589,7 @@ export function createMenfessPlugin(
                 '',
                 `_Contoh: \`${commandContext.prefix}setmenfess 628123456789 25\`_`,
               ].join('\n'),
-            )
+            ))
             return
           }
 
@@ -617,7 +618,7 @@ export function createMenfessPlugin(
               `• *Terpakai (24 Jam):* ${quotaInfo.used} sesi`,
               `• *Sisa Kuota:* *${remainingStr}*`,
             ]
-            await commandContext.reply(lines.join('\n'), { mentions: [targetJid] })
+            await commandContext.reply(frameUtility('Kuota Menfess', lines.join('\n')), { mentions: [targetJid] })
             return
           }
 
@@ -628,7 +629,7 @@ export function createMenfessPlugin(
             await service.setUserQuota(targetJid, null)
             const info = await service.getUserQuota(targetJid)
             await commandContext.reply(
-              `✅ Kuota Menfess untuk @${cleanPhone} berhasil direset ke standar (*${info.limit} sesi/hari*).`,
+              frameUtility('Kuota Menfess', `• ✅ Kuota Menfess untuk @${cleanPhone} berhasil direset ke standar (*${info.limit} sesi/hari*).`),
               { mentions: [targetJid] },
             )
             return
@@ -638,7 +639,7 @@ export function createMenfessPlugin(
           if (lowerArg === 'unlimited' || lowerArg === 'unli' || lowerArg === 'inf' || lowerArg === 'infinity') {
             await service.setUserQuota(targetJid, -1)
             await commandContext.reply(
-              `✅ Kuota Menfess untuk @${cleanPhone} berhasil diatur menjadi *UNLIMITED* (tanpa batas).`,
+              frameUtility('Kuota Menfess', `• ✅ Kuota Menfess untuk @${cleanPhone} berhasil diatur menjadi *UNLIMITED* (tanpa batas).`),
               { mentions: [targetJid] },
             )
             return
@@ -661,7 +662,7 @@ export function createMenfessPlugin(
             const newLimit = currentLimit + addAmount
             await service.setUserQuota(targetJid, newLimit)
             await commandContext.reply(
-              `✅ Berhasil menambahkan *+${addAmount}* kuota. Kuota harian @${cleanPhone} sekarang menjadi *${newLimit} sesi/hari*.`,
+              frameUtility('Kuota Menfess', `• ✅ Berhasil menambahkan *+${addAmount}* kuota. Kuota harian @${cleanPhone} sekarang menjadi *${newLimit} sesi/hari*.`),
               { mentions: [targetJid] },
             )
             return
@@ -678,7 +679,7 @@ export function createMenfessPlugin(
 
           await service.setUserQuota(targetJid, newQuota)
           await commandContext.reply(
-            `✅ Kuota Menfess harian untuk @${cleanPhone} berhasil diatur menjadi *${newQuota} sesi/hari*.`,
+            frameUtility('Kuota Menfess', `• ✅ Kuota Menfess harian untuk @${cleanPhone} berhasil diatur menjadi *${newQuota} sesi/hari*.`),
             { mentions: [targetJid] },
           )
         },

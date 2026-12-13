@@ -3,6 +3,7 @@ import type { CommandContext, Plugin } from '../contracts.js'
 import { isGroupJid } from '../validation.js'
 import { isSameJid } from '../../permissions.js'
 import type { AllysseaAgentService } from '../../services/allyssea-agent-service.js'
+import { frameTools, toolsError } from '../../services/category-templates.js'
 
 const elHistogram = monitorEventLoopDelay({ resolution: 20 })
 elHistogram.enable()
@@ -74,7 +75,7 @@ export const diagnosticsPlugin: Plugin = {
       cooldownMs: 3000,
       hidden: true,
       handler: async (commandContext) => {
-        await commandContext.reply(commonHealth(commandContext))
+        await commandContext.reply(frameTools('Health', `▹ ${commonHealth(commandContext)}`))
       },
     })
 
@@ -85,7 +86,7 @@ export const diagnosticsPlugin: Plugin = {
       menuOrder: 6,
       cooldownMs: 3000,
       handler: async (commandContext) => {
-        await commandContext.reply(detailedDiagnostics(commandContext))
+        await commandContext.reply(frameTools('Diagnostics', `▹ ${detailedDiagnostics(commandContext)}`))
       },
     })
 
@@ -98,7 +99,7 @@ export const diagnosticsPlugin: Plugin = {
       hidden: true,
       handler: async (commandContext) => {
         if (!commandContext.config.botOwnerJid || !isSameJid(commandContext.message.senderJid, commandContext.config.botOwnerJid)) {
-          await commandContext.reply('Perintah ini hanya untuk Owner.')
+          await commandContext.reply(toolsError('Perintah ini hanya untuk Owner.'))
           return
         }
         if (!commandContext.services.has('allyssea-agent')) {
@@ -116,7 +117,7 @@ export const diagnosticsPlugin: Plugin = {
           '7 hari terakhir:',
           ...recent.map((d) => `${d.date}: ${fmt(d.totalTokens)} token (${d.turns} turn)`),
         ]
-        await commandContext.reply(lines.join('\n'))
+        await commandContext.reply(frameTools('Usage AI', lines.join('\n')))
       },
     })
   },
