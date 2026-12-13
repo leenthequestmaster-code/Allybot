@@ -62,10 +62,10 @@ describe('router: profil inti + fallback (§6)', () => {
     }
   })
 
-  test('fail-open: 29 tool penuh, tanpa enable_extra_tools', () => {
+  test('fail-open: 31 tool penuh, tanpa enable_extra_tools', () => {
     const full = buildFullToolSet()
-    assert.equal(full.length, 29)
-    assert.equal(new Set(full).size, 29)
+    assert.equal(full.length, 31)
+    assert.equal(new Set(full).size, 31)
     assert.ok(!full.includes(ENABLE_EXTRA_TOOLS_NAME))
     assert.deepEqual([...full].sort(), [...ALL_AGENT_TOOLS].sort())
     for (const name of CHAT_CORE_TOOLS) assert.ok(full.includes(name), name)
@@ -73,7 +73,7 @@ describe('router: profil inti + fallback (§6)', () => {
   })
 
   test('daftar inti = 9 tool §3.1, high-impact tidak ada di enum eskalasi', () => {
-    assert.equal(CHAT_CORE_TOOLS.length, 9)
+    assert.equal(CHAT_CORE_TOOLS.length, 11)
     assert.equal(EXTRA_TOOLS_ENUM.length, 17)
     for (const name of HIGH_IMPACT_TOOLS) assert.ok(!isEscalatableToolName(name), name)
     for (const name of EXTRA_TOOLS_ENUM) assert.ok(!CHAT_CORE_TOOLS.includes(name), name)
@@ -567,7 +567,7 @@ describe('integrasi: tool yang terkirim + arsip per turn', () => {
     assert.deepEqual(row.extraToolsEnabled, ['flow_studio'])
   })
 
-  test('kill-switch mati: 29 tool penuh terkirim, tanpa enable_extra_tools', async () => {
+  test('kill-switch mati: 31 tool penuh terkirim, tanpa enable_extra_tools', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'fase2-turn-'))
     requests = []
     script = [textStep('Halo!')]
