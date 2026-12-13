@@ -5,6 +5,10 @@ import { permissionNames } from '../../permissions.js'
 import { isGroupJid } from '../validation.js'
 import { frameTools } from '../../services/category-templates.js'
 import {
+  nextBotProfileDescription,
+  nextBotProfileImage,
+} from '../../services/chlona-botprofile-service.js'
+import {
   developerError,
   frameDeveloper,
   frameSystem,
@@ -137,17 +141,17 @@ function loadBotProfilePoster(): Buffer | undefined {
   return buf
 }
 
-export function profileText(context: CommandContext): string {
+export function profileText(
+  _context: CommandContext,
+  description: string = nextBotProfileDescription(),
+): string {
   return frameTools('Profil Chlona', [
-    '🌳 Halo, aku Chlona — teman cerita Allyssea.',
-    '',
-    'Hadir, mendengar, menemani. Aku bisa dipercaya, mengenalmu secara personal, dan tidak menghakimi apa pun yang kamu ceritakan.',
+    description,
     '',
     '• Nama    : Chlona (Allybot)',
     '• Creator : Cyrus',
-    `• Runtime : Node.js ${process.versions.node}`,
-    '• Versi   : v0.1.0',
-    `• Prefix  : ${context.prefix}`,
+    '• Versi   : v1.0',
+    '• Pilar   : Percaya • Personal • Tidak menghakimi',
   ].join('\n'), { footer: true })
 }
 
@@ -210,7 +214,7 @@ export const technicalPlugin: Plugin = {
       cooldownMs: 3000,
       handler: async (commandContext) => {
         const text = profileText(commandContext)
-        const poster = loadBotProfilePoster()
+        const poster = nextBotProfileImage() ?? loadBotProfilePoster()
         if (poster && commandContext.whatsapp.sendMedia) {
           try {
             await commandContext.whatsapp.sendMedia(commandContext.message.remoteJid, {
