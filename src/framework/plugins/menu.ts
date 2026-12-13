@@ -21,7 +21,7 @@ type CategoryPresentation = {
 }
 
 const BOT_NAME = 'Allybot'
-const BOT_VERSION = '0.1.0'
+const BOT_VERSION = '1.0'
 const MENU_THUMBNAIL_MIME_TYPE = 'image/jpeg'
 
 /**

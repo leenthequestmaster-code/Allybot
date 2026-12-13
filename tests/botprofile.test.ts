@@ -6,6 +6,14 @@ import {
   profileText,
   resolveBotProfilePosterPath,
 } from '../src/framework/plugins/technical.js';
+import {
+  BOTPROFILE_IMAGE_COUNT,
+  CHLONA_PROFILE_DESCRIPTIONS,
+  ShuffleBag,
+  listBotProfileImages,
+  nextBotProfileDescription,
+  nextBotProfileImage,
+} from '../src/services/chlona-botprofile-service.js';
 
 const JPEG_MAGIC = Buffer.from([0xff, 0xd8, 0xff]);
 
@@ -19,13 +27,14 @@ function fakeContext(): CommandContext {
 test('profile text introduces Chlona in her voice', () => {
   const text = profileText(fakeContext());
   assert.ok(text.includes('Chlona'));
-  assert.ok(text.toLowerCase().includes('teman cerita allyssea'));
-  assert.ok(text.includes('Hadir, mendengar, menemani'));
   assert.ok(text.toLowerCase().includes('percaya'));
   assert.ok(text.toLowerCase().includes('personal'));
-  assert.ok(text.includes('tidak menghakimi'));
+  assert.ok(text.toLowerCase().includes('tidak menghakimi'));
   assert.ok(text.includes('Creator : Cyrus'));
-  assert.ok(text.includes('Prefix  : !'));
+  assert.ok(text.includes('Versi   : v1.0'));
+  assert.ok(!text.includes('Prefix'), 'no kitchen bumbu in profile UI');
+  assert.ok(!text.includes('Node.js'), 'no runtime bumbu in profile UI');
+  assert.ok(!text.includes('Runtime'));
 });
 
 test('profile text stays public-safe', () => {
@@ -43,4 +52,28 @@ test('botprofile poster asset resolves to a real JPEG', () => {
   assert.ok(fs.existsSync(posterPath), 'poster file should exist');
   const header = fs.readFileSync(posterPath).subarray(0, 3);
   assert.ok(header.equals(JPEG_MAGIC), 'poster should be a JPEG');
+});
+
+test('botprofile rotating images: 32 square JPEGs, shuffle-bag no repeat', () => {
+  const images = listBotProfileImages();
+  assert.equal(images.length, BOTPROFILE_IMAGE_COUNT);
+  for (const imagePath of images) {
+    const header = fs.readFileSync(imagePath).subarray(0, 3);
+    assert.ok(header.equals(JPEG_MAGIC), imagePath);
+  }
+  const bag = new ShuffleBag(images, () => 0.42);
+  const drawn = Array.from({ length: images.length }, () => bag.next());
+  assert.equal(new Set(drawn).size, images.length);
+  const buf = nextBotProfileImage();
+  assert.ok(buf && buf.subarray(0, 3).equals(JPEG_MAGIC));
+});
+
+test('botprofile descriptions: many variations, public-safe, rotating', () => {
+  assert.ok(CHLONA_PROFILE_DESCRIPTIONS.length >= 40);
+  assert.equal(new Set(CHLONA_PROFILE_DESCRIPTIONS).size, CHLONA_PROFILE_DESCRIPTIONS.length);
+  for (const d of CHLONA_PROFILE_DESCRIPTIONS) {
+    assert.ok(!/prefix|node\.js|router|system prompt|@s\.whatsapp/i.test(d), d);
+  }
+  const seen = new Set(Array.from({ length: 10 }, () => nextBotProfileDescription()));
+  assert.equal(seen.size, 10);
 });
