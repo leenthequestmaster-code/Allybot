@@ -257,7 +257,8 @@ test('!menu <category> menampilkan deskripsi singkat per command, list ganti kat
   assert.match(im.body?.text, /command tersedia/)
   assert.match(im.body?.text, /!ping/)
   assert.match(im.body?.text, /_.*_/)
-  assert.match(im.body?.text, /© Allybot/)
+  assert.match(im.body?.text, /╔═◆ \*Menu TOOLS\* ◆═╗/)
+  assert.match(im.body?.text, /\*© Allyssea Roleplay Community\*/)
   assert.doesNotMatch(im.body?.text, /Versi :/)
 
   const buttons = im.nativeFlowMessage?.buttons ?? []

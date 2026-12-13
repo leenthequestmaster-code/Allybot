@@ -16,6 +16,7 @@ import { scrapeTeraBox } from '../../services/downloader/scrapr-core/terabox.js'
 import type { SearchResult } from '../../services/downloader/types.js'
 import { formatQuotaLimitMessage, type QuotaService } from '../../services/quota-service.js'
 import { frameMedia, mediaError } from '../../services/category-templates.js'
+import { developerError, frameDeveloper } from '../../services/output-templates-fun-developer-system.js'
 
 /* ── Error messages (Indonesian, casual) ── */
 
@@ -459,10 +460,10 @@ export const downloaderPlugin: Plugin = {
             lines.push('Cache tidak tersedia')
           }
 
-          await ctx.reply(lines.join('\n'))
+          await ctx.reply(frameDeveloper('Downloader Stats', lines.join('\n')))
         } catch (err) {
           logger.warn({ err }, 'dlstats: failed to gather stats')
-          await ctx.reply('❌ Gagal ambil statistik downloader.')
+          await ctx.reply(developerError('❌ Gagal ambil statistik downloader.', 'Downloader Stats'))
         }
       },
     })

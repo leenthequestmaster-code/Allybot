@@ -28,6 +28,7 @@ import {
   isSameUser,
   getGameDisplayName,
 } from '../../services/minigames/index.js';
+import { frameFun, funError } from '../../services/output-templates-fun-developer-system.js';
 
 export interface MinigamesPluginOptions {
   service?: MinigamesService;
@@ -70,6 +71,7 @@ export function createMinigamesPlugin(
     ctx: CommandContext,
     res: MinigameActionResponse,
     activeWhatsapp: WhatsAppPort,
+    gameLabel = 'Minigame',
   ): Promise<void> => {
     const chatJid = ctx.message.remoteJid;
     const mentions = filterHumanMentions(res.mentions);
@@ -85,7 +87,10 @@ export function createMinigamesPlugin(
       return;
     }
 
-    await ctx.reply(res.message, mentions.length > 0 ? { mentions } : undefined);
+    await ctx.reply(
+      res.ok ? frameFun(gameLabel, res.message) : funError(res.message, gameLabel),
+      mentions.length > 0 ? { mentions } : undefined,
+    );
   };
 
   const handleGameCommand = async (
@@ -138,7 +143,7 @@ export function createMinigamesPlugin(
             : `• Langkah: ketik asal & tujuan (\`c3 d4\` atau \`c3 e5 g7\`)\n• Aturan: Wajib Makan & Promosi Raja`;
 
       await ctx.reply(
-        [
+        frameFun(`Panduan ${gameLabel}`, [
           `*Panduan Game ${gameLabel} Allybot*`,
           '',
           `• Tantang teman: \`${ctx.prefix}${cmdAlias} @lawan\``,
@@ -150,7 +155,7 @@ export function createMinigamesPlugin(
           `• Menyerah / Remis: \`${ctx.prefix}${cmdAlias} menyerah\` | \`${ctx.prefix}${cmdAlias} remis\``,
           '',
           instructions,
-        ].join('\n'),
+        ].join('\n'), { footer: true }),
       );
       return;
     }
@@ -165,7 +170,7 @@ export function createMinigamesPlugin(
         opponentJid: null,
         prefix: ctx.prefix,
       });
-      await dispatchAction(ctx, res, activeWhatsapp);
+      await dispatchAction(ctx, res, activeWhatsapp, gameLabel);
       return;
     }
 
@@ -178,14 +183,14 @@ export function createMinigamesPlugin(
         whatsapp: activeWhatsapp,
       });
       if (res.ok) await ctx.react('🎮');
-      await dispatchAction(ctx, res, activeWhatsapp);
+      await dispatchAction(ctx, res, activeWhatsapp, gameLabel);
       return;
     }
 
     // 3b. Subcommand: decline / tolak
     if (sub === 'decline' || sub === 'tolak' || sub === 'reject') {
       const res = svc.declineChallenge(chatJid, senderJid);
-      await dispatchAction(ctx, res, activeWhatsapp);
+      await dispatchAction(ctx, res, activeWhatsapp, gameLabel);
       return;
     }
 
@@ -201,28 +206,28 @@ export function createMinigamesPlugin(
         whatsapp: activeWhatsapp,
       });
       if (res.ok) await ctx.react('🤖');
-      await dispatchAction(ctx, res, activeWhatsapp);
+      await dispatchAction(ctx, res, activeWhatsapp, gameLabel);
       return;
     }
 
     // 5. Subcommand: resign / menyerah / nyerah
     if (sub === 'resign' || sub === 'menyerah' || sub === 'nyerah') {
       const res = await svc.resignMatch(chatJid, senderJid, activeWhatsapp);
-      await dispatchAction(ctx, res, activeWhatsapp);
+      await dispatchAction(ctx, res, activeWhatsapp, gameLabel);
       return;
     }
 
     // 6. Subcommand: draw / remis / seri
     if (sub === 'draw' || sub === 'remis' || sub === 'seri') {
       const res = await svc.offerOrAcceptDraw(chatJid, senderJid, activeWhatsapp);
-      await dispatchAction(ctx, res, activeWhatsapp);
+      await dispatchAction(ctx, res, activeWhatsapp, gameLabel);
       return;
     }
 
     // 7. Subcommand: cancel / batal / abort
     if (sub === 'cancel' || sub === 'batal' || sub === 'abort') {
       const res = svc.cancelChallengeOrAbort(chatJid, senderJid);
-      await dispatchAction(ctx, res, activeWhatsapp);
+      await dispatchAction(ctx, res, activeWhatsapp, gameLabel);
       return;
     }
 
@@ -230,7 +235,7 @@ export function createMinigamesPlugin(
     if (sub === 'board' || sub === 'papan') {
       const active = svc.getActiveSession(chatJid);
       if (!active || active.gameType !== gameType) {
-        await ctx.reply(`⚠️ Tidak ada game ${gameLabel} yang sedang berlangsung di obrolan ini.`);
+        await ctx.reply(funError(`⚠️ Tidak ada game ${gameLabel} yang sedang berlangsung di obrolan ini.`, gameLabel));
         return;
       }
       const boardPng = await svc.renderSessionBoardPng(active, activeWhatsapp);
@@ -259,12 +264,12 @@ export function createMinigamesPlugin(
       (targetRaw && !['board', 'papan', 'bot', 'open', 'join', 'acc', 'decline', 'cancel', 'remis', 'draw', 'menyerah', 'resign'].includes(sub))
     ) {
       if (!targetRaw) {
-        await ctx.reply(`Tag lawan yang ingin kamu tantang. Contoh: \`${ctx.prefix}${cmdAlias} @lawan\``);
+        await ctx.reply(funError(`Tag lawan yang ingin kamu tantang. Contoh: \`${ctx.prefix}${cmdAlias} @lawan\``, gameLabel));
         return;
       }
       const opponentJid = normalizeUserJid(targetRaw);
       if (isSameUser(senderJid, opponentJid)) {
-        await ctx.reply('⚠️ Kamu tidak bisa menantang diri sendiri!');
+        await ctx.reply(funError('⚠️ Kamu tidak bisa menantang diri sendiri!', gameLabel));
         return;
       }
       const res = svc.createChallenge({
@@ -275,7 +280,7 @@ export function createMinigamesPlugin(
         opponentJid,
         prefix: ctx.prefix,
       });
-      await dispatchAction(ctx, res, activeWhatsapp);
+      await dispatchAction(ctx, res, activeWhatsapp, gameLabel);
       return;
     }
 
@@ -289,12 +294,12 @@ export function createMinigamesPlugin(
         rawMove,
         whatsapp: activeWhatsapp,
       });
-      await dispatchAction(ctx, res, activeWhatsapp);
+      await dispatchAction(ctx, res, activeWhatsapp, gameLabel);
       return;
     }
 
     await ctx.reply(
-      `⚠️ Perintah tidak dikenali. Ketik \`${ctx.prefix}${cmdAlias}\` tanpa argumen untuk panduan.`,
+      funError(`⚠️ Perintah tidak dikenali. Ketik \`${ctx.prefix}${cmdAlias}\` tanpa argumen untuk panduan.`, gameLabel),
     );
   };
 

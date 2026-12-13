@@ -159,7 +159,7 @@ test('roll reports per-die values with a consistent total and rejects malformed 
   try {
     for (let index = 0; index < 10; index += 1) {
       const [reply] = await harness.send(`roll-${index}`, nextSender(), '120363200000000113@g.us', '!roll 3d6')
-      const match = /🎲 3d6: ([1-6], [1-6], [1-6])\nTotal: \*(\d+)\*/.exec(reply.text)
+      const match = /★ 🎲 3d6: ([1-6], [1-6], [1-6])\n★ Total: \*(\d+)\*/.exec(reply.text)
       assert.equal(Boolean(match), true, `unexpected roll reply: ${reply.text}`)
       const dice = match[1].split(', ').map(Number)
       assert.equal(dice.length, 3)
@@ -215,7 +215,7 @@ test('8ball echoes the question and answers from the curated pool; empty input s
     const seen = new Set()
     for (let index = 0; index < 40; index += 1) {
       const [reply] = await harness.send(`ball-${index}`, nextSender(), '120363200000000120@g.us', '!8ball apakah hari ini cerah?')
-      const match = /🎱 \*apakah hari ini cerah\?\*\n(.+)$/.exec(reply.text)
+      const match = /★ 🎱 \*apakah hari ini cerah\?\*\n★ (.+)$/.exec(reply.text)
       assert.equal(Boolean(match), true, `unexpected 8ball reply: ${reply.text}`)
       seen.add(match[1])
     }
@@ -483,7 +483,7 @@ test('choose and 8ball sanitize markdown asterisks and newlines and support dyna
       '120363200000000140@g.us',
       '.choose *opsi\nA* | *opsi\nA*',
     )
-    assert.equal(chooseSanitized.text, '🎯 Pilihanku: *opsi A*')
+    assert.equal(chooseSanitized.text, '꧁⋆ *Pilihan Acak* ⋆꧂\n' + '★'.repeat(18) + '\n★ 🎯 Pilihanku: *opsi A*')
 
     const [ballSanitized] = await sendDot(
       'dot-8ball-clean',
@@ -491,7 +491,7 @@ test('choose and 8ball sanitize markdown asterisks and newlines and support dyna
       '120363200000000140@g.us',
       '.8ball apakah *aman*\nsekarang?',
     )
-    assert.match(ballSanitized.text, /^🎱 \*apakah aman sekarang\?\*\n/)
+    assert.match(ballSanitized.text, /★ 🎱 \*apakah aman sekarang\?\*\n★ /)
 
     const [rpsHelp] = await sendDot('dot-rps-help', nextSender(), '120363200000000140@g.us', '.rps')
     assert.match(rpsHelp.text, /\.rps challenge @pemain/)

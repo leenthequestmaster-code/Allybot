@@ -2,6 +2,7 @@ import { lstat, readFile } from 'node:fs/promises'
 import { resolve, sep } from 'node:path'
 import type { CommandContext, Plugin } from '../contracts.js'
 import { permissionNames } from '../../permissions.js'
+import { developerError, frameDeveloper } from '../../services/output-templates-fun-developer-system.js'
 
 const DEFAULT_EXPORT_PATH = './Codebase/allybot-codebase-latest.zip'
 const DEFAULT_MAX_BYTES = 3 * 1024 * 1024
@@ -28,12 +29,12 @@ function maxBytes(context: CommandContext): number {
 
 async function sendCodebaseExport(context: CommandContext): Promise<void> {
   if (!context.config.codebaseExportEnabled) {
-    await context.reply('Codebase export sedang dinonaktifkan. Aktifkan feature flag melalui konfigurasi production terlebih dahulu.')
+    await context.reply(developerError('Codebase export sedang dinonaktifkan. Aktifkan feature flag melalui konfigurasi production terlebih dahulu.', 'Codebase Export'))
     return
   }
   const sendMedia = context.whatsapp.sendMedia
   if (!sendMedia) {
-    await context.reply('Pengiriman file belum tersedia pada adapter WhatsApp ini.')
+    await context.reply(developerError('Pengiriman file belum tersedia pada adapter WhatsApp ini.', 'Codebase Export'))
     return
   }
 
@@ -50,7 +51,7 @@ async function sendCodebaseExport(context: CommandContext): Promise<void> {
     data,
     mimeType: 'application/zip',
     fileName: 'allybot-codebase-latest.zip',
-    caption: `Allybot Codebase Intelligence Export\nUkuran: ${data.length} bytes\nSumber: artifact CI tersanitasi`,
+    caption: frameDeveloper('Codebase Export', `» Allybot Codebase Intelligence Export\n» Ukuran: ${data.length} bytes\n» Sumber: artifact CI tersanitasi`),
   })
 }
 
@@ -70,7 +71,7 @@ export const codebasePlugin: Plugin = {
           await sendCodebaseExport(commandContext)
         } catch (error) {
           commandContext.logger.warn({ errorName: error instanceof Error ? error.name : 'UnknownError' }, 'codebase export delivery failed')
-          await commandContext.reply(safeError(error))
+          await commandContext.reply(developerError(safeError(error), 'Codebase Export'))
         }
       },
     })

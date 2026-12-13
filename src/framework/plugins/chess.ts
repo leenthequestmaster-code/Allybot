@@ -27,6 +27,7 @@ import {
 } from '../../services/chess-service.js'
 import { GroupConfigurationService } from '../../services/group-configuration-service.js'
 import { isGroupJid } from '../validation.js'
+import { frameFun, funError } from '../../services/output-templates-fun-developer-system.js'
 
 export { isChessNotationOrBoardReply }
 
@@ -231,6 +232,10 @@ export function formatMoveCaption(
 }
 
 export function formatReviewSummaryCaption(summary: GameReviewSummary): string {
+  return frameFun('Game Review Catur', formatReviewSummaryBody(summary), { footer: true })
+}
+
+function formatReviewSummaryBody(summary: GameReviewSummary): string {
   const lines: string[] = [
     `*Game Review Catur*`,
     `Hasil: *${summary.resultTitle}* (${summary.resultReason ?? '-'})`,
@@ -256,6 +261,16 @@ export function formatReviewSummaryCaption(summary: GameReviewSummary): string {
 }
 
 export function formatPlayerProfileCaption(
+  chess: ChessService,
+  userJid: string,
+  displayName: string,
+): string {
+  return frameFun('Profil Catur', formatPlayerProfileBody(chess, userJid, displayName), {
+    footer: true,
+  })
+}
+
+function formatPlayerProfileBody(
   chess: ChessService,
   userJid: string,
   displayName: string,
@@ -368,7 +383,7 @@ export function createChessPlugin(whatsapp: WhatsAppPort, options?: { botDelayMs
         if (abortedMove1) {
           await whatsapp.sendText(
             chatJid,
-            `Pertandingan catur dibatalkan (AFK).\n${state.resultReason ?? 'Pemain tidak melangkah pada langkah pertama.'}`,
+            frameFun('Catur Dibatalkan', `★ Pertandingan catur dibatalkan (AFK).\n${state.resultReason ?? 'Pemain tidak melangkah pada langkah pertama.'}`),
             mentionOpts([state.whiteJid, state.blackJid]),
           )
           return
@@ -393,19 +408,22 @@ export function createChessPlugin(whatsapp: WhatsAppPort, options?: { botDelayMs
 
         if (!targetState) {
           await ctx.reply(
-            `Belum ada riwayat pertandingan catur yang selesai di obrolan ini untuk di-review.\nMulai main dengan *${ctx.prefix}catur @lawan*, *${ctx.prefix}catur open*, atau *${ctx.prefix}catur bot*!`,
+            funError(
+              `Belum ada riwayat pertandingan catur yang selesai di obrolan ini untuk di-review.\nMulai main dengan *${ctx.prefix}catur @lawan*, *${ctx.prefix}catur open*, atau *${ctx.prefix}catur bot*!`,
+              'Review Catur',
+            ),
           )
           return
         }
 
         if (targetState.moveHistory.length === 0) {
-          await ctx.reply('Pertandingan belum memiliki langkah untuk dianalisis.')
+          await ctx.reply(funError('Pertandingan belum memiliki langkah untuk dianalisis.', 'Review Catur'))
           return
         }
 
         await ctx.react('🎬')
         await ctx.reply(
-          `⏳ Menganalisis *${targetState.moveHistory.length} langkah* dan merender video Game Review...`,
+          frameFun('Review Catur', `★ ⏳ Menganalisis *${targetState.moveHistory.length} langkah* dan merender video Game Review...`),
         )
 
         try {
@@ -479,7 +497,7 @@ export function createChessPlugin(whatsapp: WhatsAppPort, options?: { botDelayMs
             }
 
             await ctx.reply(
-              [
+              frameFun('Panduan Catur', [
                 '*Panduan Catur Allybot*',
                 '',
                 `• Tantang teman: \`${ctx.prefix}catur @lawan [blitz|rapid|bullet|casual]\``,
@@ -490,7 +508,7 @@ export function createChessPlugin(whatsapp: WhatsAppPort, options?: { botDelayMs
                 `• Langkah: ketik notasi di chat (\`e4\`, \`Nf3\`, \`O-O\`)`,
                 `• Kontrol: \`${ctx.prefix}catur menyerah\` | \`${ctx.prefix}catur remis\` | \`${ctx.prefix}catur board\``,
                 `• Statistik: \`${ctx.prefix}catur elo\` | \`${ctx.prefix}catur rank\` | \`${ctx.prefix}catur review\``,
-              ].join('\n'),
+              ].join('\n'), { footer: true }),
             )
             return
           }
@@ -533,12 +551,12 @@ export function createChessPlugin(whatsapp: WhatsAppPort, options?: { botDelayMs
             const answerArg = ctx.args.slice(1).join('').trim()
             if (!answerArg) {
               const session = chess.startPuzzle(chatJid, senderJid, senderName)
-              const caption = [
+              const caption = frameFun('Teka-Teki Catur', [
                 `*Teka-Teki Catur #${session.puzzle.id}*`,
                 `Tema: ${session.puzzle.theme} (${session.puzzle.rating} ELO)`,
                 `Petunjuk: ${session.puzzle.hint}`,
                 `Ketik *${ctx.prefix}catur puzzle <langkah>* (contoh: \`${ctx.prefix}catur puzzle Re8#\`)`,
-              ].join('\n')
+              ].join('\n'))
 
               if (ctx.whatsapp.sendMedia) {
                 const boardPng = await chess.renderPuzzleBoardPng(session.puzzle)
@@ -556,7 +574,7 @@ export function createChessPlugin(whatsapp: WhatsAppPort, options?: { botDelayMs
 
             const res = chess.solvePuzzle(chatJid, senderJid, senderName, answerArg, Date.now(), ctx.prefix)
             if ('error' in res) {
-              await ctx.reply(res.error)
+              await ctx.reply(funError(res.error, 'Teka-Teki Catur'))
               return
             }
             const sign = res.delta >= 0 ? '+' : ''
@@ -564,11 +582,11 @@ export function createChessPlugin(whatsapp: WhatsAppPort, options?: { botDelayMs
               ? 'Jawaban benar!'
               : `Jawaban kurang tepat. Solusi: *${res.puzzle.solutionSan}*`
             await ctx.reply(
-              [
+              frameFun('Teka-Teki Catur', [
                 statusHeader,
                 `Puzzle: *${res.puzzle.title}* (${res.puzzle.rating} ELO)`,
                 `Rating Puzzle: *${res.before} → ${res.after}* (${sign}${res.delta})`,
-              ].join('\n'),
+              ].join('\n')),
             )
             return
           }
@@ -578,38 +596,38 @@ export function createChessPlugin(whatsapp: WhatsAppPort, options?: { botDelayMs
             const chal = getOpenChallenge(chatJid)
             if (chal) {
               if (!sameJid(chal.hostJid, senderJid)) {
-                await ctx.reply('Hanya pembuat tantangan yang dapat membatalkan.')
+                await ctx.reply(funError('Hanya pembuat tantangan yang dapat membatalkan.', 'Catur'))
                 return
               }
               openChallenges.delete(chatJid)
-              await ctx.reply('Tantangan catur terbuka dibatalkan.')
+              await ctx.reply(frameFun('Catur', '★ Tantangan catur terbuka dibatalkan.'))
               return
             }
 
             const active = chess.getActiveGame(chatJid)
             if (!active) {
-              await ctx.reply('Tidak ada pertandingan catur aktif untuk dibatalkan.')
+              await ctx.reply(funError('Tidak ada pertandingan catur aktif untuk dibatalkan.', 'Catur'))
               return
             }
             if (!sameJid(senderJid, active.whiteJid) && !sameJid(senderJid, active.blackJid)) {
-              await ctx.reply('Hanya pemain dalam pertandingan yang dapat membatalkan.')
+              await ctx.reply(funError('Hanya pemain dalam pertandingan yang dapat membatalkan.', 'Catur'))
               return
             }
             if (active.moveHistory.length >= 4 && !active.isBotMatch) {
               await ctx.reply(
-                `Pertandingan sudah berjalan lebih dari 4 langkah. Gunakan *${ctx.prefix}catur menyerah* atau *${ctx.prefix}catur remis*.`,
+                funError(`Pertandingan sudah berjalan lebih dari 4 langkah. Gunakan *${ctx.prefix}catur menyerah* atau *${ctx.prefix}catur remis*.`, 'Catur'),
               )
               return
             }
             chess.abortGame(chatJid)
-            await ctx.reply('Pertandingan catur dibatalkan.')
+            await ctx.reply(frameFun('Catur', '★ Pertandingan catur dibatalkan.'))
             return
           }
 
           // Subcommand: open challenge
           if (sub === 'open' || sub === 'buat') {
             if (chess.getActiveGame(chatJid)) {
-              await ctx.reply('Pertandingan catur sedang berjalan di obrolan ini.')
+              await ctx.reply(funError('Pertandingan catur sedang berjalan di obrolan ini.', 'Catur'))
               return
             }
             const existingHostChal = [...openChallenges.values()].find(
@@ -617,14 +635,14 @@ export function createChessPlugin(whatsapp: WhatsAppPort, options?: { botDelayMs
             )
             if (existingHostChal) {
               await ctx.reply(
-                `Kamu masih memiliki tantangan aktif yang belum selesai. Batalkan dengan *${ctx.prefix}catur cancel* terlebih dahulu.`,
+                funError(`Kamu masih memiliki tantangan aktif yang belum selesai. Batalkan dengan *${ctx.prefix}catur cancel* terlebih dahulu.`, 'Catur'),
               )
               return
             }
             const currentRoomChal = getOpenChallenge(chatJid)
             if (currentRoomChal) {
               await ctx.reply(
-                `Masih ada tantangan catur yang menunggu di obrolan ini. Gunakan *${ctx.prefix}catur acc*, *${ctx.prefix}catur decline*, atau *${ctx.prefix}catur cancel*.`,
+                funError(`Masih ada tantangan catur yang menunggu di obrolan ini. Gunakan *${ctx.prefix}catur acc*, *${ctx.prefix}catur decline*, atau *${ctx.prefix}catur cancel*.`, 'Catur'),
               )
               return
             }
@@ -648,12 +666,12 @@ export function createChessPlugin(whatsapp: WhatsAppPort, options?: { botDelayMs
             const tier = getEloTier(eloProfile.elo)
 
             await ctx.reply(
-              [
+              frameFun('Tantangan Catur Terbuka', [
                 '*TANTANGAN CATUR TERBUKA*',
                 `Penantang: ${playerTag(senderJid, senderName)} (${eloProfile.elo} ELO • ${tier.title}).`,
                 `Mode: ${tc.label} | Warna host: ${hostColor === 'w' ? 'Putih' : 'Hitam'}.`,
                 `Ketik *${ctx.prefix}catur acc* untuk menerima tantangan.`,
-              ].join('\n'),
+              ].join('\n')),
               mentionOpts([senderJid]),
             )
             return
@@ -662,21 +680,21 @@ export function createChessPlugin(whatsapp: WhatsAppPort, options?: { botDelayMs
           // Subcommand: acc / accept / join challenge
           if (sub === 'acc' || sub === 'accept' || sub === 'terima' || sub === 'join' || sub === 'gabung') {
             if (chess.getActiveGame(chatJid)) {
-              await ctx.reply('Pertandingan catur sudah dimulai di obrolan ini.')
+              await ctx.reply(funError('Pertandingan catur sudah dimulai di obrolan ini.', 'Catur'))
               return
             }
             const chal = getOpenChallenge(chatJid)
             if (!chal) {
-              await ctx.reply('Tantangan kedaluwarsa atau tidak ada tantangan aktif.')
+              await ctx.reply(funError('Tantangan kedaluwarsa atau tidak ada tantangan aktif.', 'Catur'))
               return
             }
             if (sameJid(chal.hostJid, senderJid)) {
-              await ctx.reply('Kamu tidak bisa menerima tantanganmu sendiri!')
+              await ctx.reply(funError('Kamu tidak bisa menerima tantanganmu sendiri!', 'Catur'))
               return
             }
             if (chal.targetJid && !sameJid(chal.targetJid, senderJid)) {
               await ctx.reply(
-                `Hanya ${playerTag(chal.targetJid, chal.targetName ?? undefined)} yang dapat menerima tantangan ini.`,
+                funError(`Hanya ${playerTag(chal.targetJid, chal.targetName ?? undefined)} yang dapat menerima tantangan ini.`, 'Catur'),
                 mentionOpts([chal.targetJid]),
               )
               return
@@ -697,7 +715,7 @@ export function createChessPlugin(whatsapp: WhatsAppPort, options?: { botDelayMs
               timeControl: chal.mode,
             })
             if ('error' in created) {
-              await ctx.reply(created.error)
+              await ctx.reply(funError(created.error, 'Catur'))
               return
             }
             await ctx.react('♟️')
@@ -714,22 +732,22 @@ export function createChessPlugin(whatsapp: WhatsAppPort, options?: { botDelayMs
           if (sub === 'decline' || sub === 'tolak' || sub === 'reject') {
             const chal = getOpenChallenge(chatJid)
             if (!chal) {
-              await ctx.reply('Tantangan kedaluwarsa atau tidak ada tantangan aktif.')
+              await ctx.reply(funError('Tantangan kedaluwarsa atau tidak ada tantangan aktif.', 'Catur'))
               return
             }
             if (chal.targetJid && !sameJid(chal.targetJid, senderJid) && !sameJid(chal.hostJid, senderJid)) {
-              await ctx.reply('Hanya lawan yang ditantang yang dapat menolak tantangan ini.')
+              await ctx.reply(funError('Hanya lawan yang ditantang yang dapat menolak tantangan ini.', 'Catur'))
               return
             }
             openChallenges.delete(chatJid)
-            await ctx.reply('Tantangan ditolak.')
+            await ctx.reply(frameFun('Catur', '★ Tantangan ditolak.'))
             return
           }
 
           // Subcommand: PvE Stockfish Bot (!catur bot [1|2|3|4] [putih|hitam] [blitz|rapid|bullet|casual])
           if (sub === 'bot' || sub === 'ai' || sub === 'stockfish' || sub === 'pve') {
             if (chess.getActiveGame(chatJid)) {
-              await ctx.reply('Masih ada pertandingan aktif di obrolan ini.')
+              await ctx.reply(funError('Masih ada pertandingan aktif di obrolan ini.', 'Catur'))
               return
             }
             const restArgs = ctx.args.slice(1)
@@ -756,7 +774,7 @@ export function createChessPlugin(whatsapp: WhatsAppPort, options?: { botDelayMs
               orientation: humanColor,
             })
             if ('error' in created) {
-              await ctx.reply(created.error)
+              await ctx.reply(funError(created.error, 'Catur'))
               return
             }
             await ctx.react('🤖')
@@ -774,7 +792,7 @@ export function createChessPlugin(whatsapp: WhatsAppPort, options?: { botDelayMs
           // Subcommand: solo / practice mode
           if (sub === 'solo' || sub === 'latihan') {
             if (chess.getActiveGame(chatJid)) {
-              await ctx.reply('Masih ada pertandingan aktif di obrolan ini.')
+              await ctx.reply(funError('Masih ada pertandingan aktif di obrolan ini.', 'Catur'))
               return
             }
             const created = chess.createGame({
@@ -786,7 +804,7 @@ export function createChessPlugin(whatsapp: WhatsAppPort, options?: { botDelayMs
               timeControl: 'casual',
             })
             if ('error' in created) {
-              await ctx.reply(created.error)
+              await ctx.reply(funError(created.error, 'Catur'))
               return
             }
             await ctx.react('♟️')
@@ -812,12 +830,12 @@ export function createChessPlugin(whatsapp: WhatsAppPort, options?: { botDelayMs
               return
             }
             if (!mentionedJid) {
-              await ctx.reply(`Tag lawan yang ingin kamu tantang. Contoh: *${ctx.prefix}catur @lawan*`)
+              await ctx.reply(funError(`Tag lawan yang ingin kamu tantang. Contoh: *${ctx.prefix}catur @lawan*`, 'Catur'))
               return
             }
             const opponentJid = jidNormalizedUser(mentionedJid)
             if (sameJid(senderJid, opponentJid)) {
-              await ctx.reply('Kamu tidak bisa menantang diri sendiri.')
+              await ctx.reply(funError('Kamu tidak bisa menantang diri sendiri.', 'Catur'))
               return
             }
             const existingHostChal = [...openChallenges.values()].find(
@@ -825,14 +843,14 @@ export function createChessPlugin(whatsapp: WhatsAppPort, options?: { botDelayMs
             )
             if (existingHostChal) {
               await ctx.reply(
-                `Kamu masih memiliki tantangan aktif yang belum selesai. Batalkan dengan *${ctx.prefix}catur cancel* terlebih dahulu.`,
+                funError(`Kamu masih memiliki tantangan aktif yang belum selesai. Batalkan dengan *${ctx.prefix}catur cancel* terlebih dahulu.`, 'Catur'),
               )
               return
             }
             const currentRoomChal = getOpenChallenge(chatJid)
             if (currentRoomChal) {
               await ctx.reply(
-                `Masih ada tantangan catur yang menunggu di obrolan ini. Gunakan *${ctx.prefix}catur acc*, *${ctx.prefix}catur decline*, atau *${ctx.prefix}catur cancel*.`,
+                funError(`Masih ada tantangan catur yang menunggu di obrolan ini. Gunakan *${ctx.prefix}catur acc*, *${ctx.prefix}catur decline*, atau *${ctx.prefix}catur cancel*.`, 'Catur'),
               )
               return
             }
@@ -853,7 +871,7 @@ export function createChessPlugin(whatsapp: WhatsAppPort, options?: { botDelayMs
             })
 
             await ctx.reply(
-              `Tantangan catur dikirim ke ${playerTag(opponentJid, opponentName)}.\nMenunggu konfirmasi (*${ctx.prefix}catur acc* / *${ctx.prefix}catur decline*).`,
+              frameFun('Tantangan Catur', `★ Tantangan catur dikirim ke ${playerTag(opponentJid, opponentName)}.\nMenunggu konfirmasi (*${ctx.prefix}catur acc* / *${ctx.prefix}catur decline*).`),
               mentionOpts([senderJid, opponentJid]),
             )
             return
@@ -865,7 +883,7 @@ export function createChessPlugin(whatsapp: WhatsAppPort, options?: { botDelayMs
           if (sub === 'pgn') {
             const target = active ?? chess.getLastFinishedGame(chatJid)
             if (!target) {
-              await ctx.reply('Belum ada data PGN pertandingan di obrolan ini.')
+              await ctx.reply(funError('Belum ada data PGN pertandingan di obrolan ini.', 'Catur'))
               return
             }
             await ctx.reply(`*PGN PERTANDINGAN (${target.matchId})*\n\n\`\`\`${chess.toPgn(target)}\`\`\``)
@@ -874,7 +892,7 @@ export function createChessPlugin(whatsapp: WhatsAppPort, options?: { botDelayMs
 
           if (!active) {
             await ctx.reply(
-              `Belum ada pertandingan catur yang aktif. Mulai dengan *${ctx.prefix}catur @lawan*, *${ctx.prefix}catur open*, atau *${ctx.prefix}catur bot*!`,
+              funError(`Belum ada pertandingan catur yang aktif. Mulai dengan *${ctx.prefix}catur @lawan*, *${ctx.prefix}catur open*, atau *${ctx.prefix}catur bot*!`, 'Catur'),
             )
             return
           }
@@ -926,7 +944,7 @@ export function createChessPlugin(whatsapp: WhatsAppPort, options?: { botDelayMs
               return
             }
             if (!sameJid(senderJid, active.whiteJid) && !sameJid(senderJid, active.blackJid)) {
-              await ctx.reply('Hanya pemain dalam pertandingan ini yang dapat memuat posisi FEN.')
+              await ctx.reply(funError('Hanya pemain dalam pertandingan ini yang dapat memuat posisi FEN.', 'Catur'))
               return
             }
             const reloaded = chess.createGame({
@@ -941,7 +959,7 @@ export function createChessPlugin(whatsapp: WhatsAppPort, options?: { botDelayMs
               botColor: active.botColor,
             })
             if ('error' in reloaded) {
-              await ctx.reply(`FEN tidak valid: ${reloaded.error}`)
+              await ctx.reply(funError(`FEN tidak valid: ${reloaded.error}`, 'Catur'))
               return
             }
             await sendBoardImage(
@@ -955,7 +973,7 @@ export function createChessPlugin(whatsapp: WhatsAppPort, options?: { botDelayMs
 
           if (sub === 'menyerah' || sub === 'resign' || sub === 'nyerah') {
             if (!sameJid(senderJid, active.whiteJid) && !sameJid(senderJid, active.blackJid)) {
-              await ctx.reply('Hanya pemain dalam pertandingan ini yang bisa menyerah.')
+              await ctx.reply(funError('Hanya pemain dalam pertandingan ini yang bisa menyerah.', 'Catur'))
               return
             }
             const resignColor =
@@ -979,12 +997,12 @@ export function createChessPlugin(whatsapp: WhatsAppPort, options?: { botDelayMs
           if (sub === 'remis' || sub === 'draw' || sub === 'seri') {
             if (!sameJid(senderJid, active.whiteJid) && !sameJid(senderJid, active.blackJid)) {
               await ctx.reply(
-                'Hanya pemain dalam pertandingan ini yang dapat menawarkan atau menerima remis.',
+                funError('Hanya pemain dalam pertandingan ini yang dapat menawarkan atau menerima remis.', 'Catur'),
               )
               return
             }
             if (active.isBotMatch) {
-              await ctx.reply('Bot tidak menerima tawaran remis.')
+              await ctx.reply(funError('Bot tidak menerima tawaran remis.', 'Catur'))
               return
             }
             const callerColor =
@@ -1014,7 +1032,7 @@ export function createChessPlugin(whatsapp: WhatsAppPort, options?: { botDelayMs
             const otherJid = callerColor === 'w' ? active.blackJid : active.whiteJid
             const otherName = callerColor === 'w' ? active.blackName : active.whiteName
             await ctx.reply(
-              `${playerTag(senderJid, senderName)} menawarkan remis kepada ${playerTag(otherJid, otherName)}.\nKetik *${ctx.prefix}catur remis* untuk menerima seri.`,
+              frameFun('Tawaran Remis', `★ ${playerTag(senderJid, senderName)} menawarkan remis kepada ${playerTag(otherJid, otherName)}.\nKetik *${ctx.prefix}catur remis* untuk menerima seri.`),
               mentionOpts([senderJid, otherJid]),
             )
             return
@@ -1025,7 +1043,7 @@ export function createChessPlugin(whatsapp: WhatsAppPort, options?: { botDelayMs
           const expectedName = active.turn === 'w' ? active.whiteName : active.blackName
           if (!sameJid(senderJid, expectedJid)) {
             await ctx.reply(
-              `Giliran ${playerTag(expectedJid, expectedName)} (${active.turn === 'w' ? 'Putih' : 'Hitam'}).`,
+              funError(`Giliran ${playerTag(expectedJid, expectedName)} (${active.turn === 'w' ? 'Putih' : 'Hitam'}).`, 'Catur'),
               mentionOpts([expectedJid]),
             )
             return
@@ -1034,7 +1052,7 @@ export function createChessPlugin(whatsapp: WhatsAppPort, options?: { botDelayMs
           const moveStr = ctx.args.join(' ').trim()
           const result = chess.executeMove(chatJid, moveStr)
           if ('error' in result) {
-            await ctx.reply(result.error, mentionOpts([senderJid]))
+            await ctx.reply(funError(result.error, 'Catur'), mentionOpts([senderJid]))
             return
           }
 
@@ -1093,7 +1111,7 @@ export function createChessPlugin(whatsapp: WhatsAppPort, options?: { botDelayMs
           }
         }
 
-        const caption = lines.join('\n')
+        const caption = frameFun('Klasemen Catur', lines.join('\n'), { footer: true })
         const mentions = mentionOpts(topList.map((x) => x.userJid))
         if (ctx.whatsapp.sendMedia) {
           await ctx.whatsapp.sendMedia(ctx.message.remoteJid, {
@@ -1182,7 +1200,7 @@ export function createChessPlugin(whatsapp: WhatsAppPort, options?: { botDelayMs
         const result = chess.executeMove(message.remoteJid, rawText)
         if ('error' in result) {
           if (message.quotedMessageId || /^[a-h][1-8][\s\-]*[a-h][1-8]$/i.test(rawText)) {
-            await whatsapp.sendText(message.remoteJid, result.error, mentionOpts([senderJid]))
+            await whatsapp.sendText(message.remoteJid, funError(result.error, 'Catur'), mentionOpts([senderJid]))
           }
           return
         }

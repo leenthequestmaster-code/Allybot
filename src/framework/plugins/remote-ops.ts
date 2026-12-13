@@ -7,6 +7,7 @@ import { permissionNames } from '../../permissions.js'
 import type { RemoteOpsService } from '../../services/remote-ops-service.js'
 import type { GatekeeperService } from '../../services/gatekeeper-service.js'
 import { isGroupJid } from '../validation.js'
+import { developerError, frameDeveloper } from '../../services/output-templates-fun-developer-system.js'
 
 function formatUptime(seconds: number): string {
   const total = Math.max(0, Math.floor(seconds))
@@ -136,7 +137,7 @@ export const remoteOpsPlugin: Plugin = {
       permission: permissionNames.botOwner,
       handler: async (commandContext: CommandContext) => {
         if (!isOwner(commandContext)) {
-          await commandContext.reply('Maaf, command ini khusus untuk Bot Owner.')
+          await commandContext.reply(developerError('Maaf, command ini khusus untuk Bot Owner.', 'VPS Snapshot'))
           return
         }
         const totalMem = os.totalmem()
@@ -167,7 +168,7 @@ export const remoteOpsPlugin: Plugin = {
           `• Bot Uptime : ${formatUptime(process.uptime())}`,
         ]
 
-        await commandContext.reply(status.join('\n'))
+        await commandContext.reply(frameDeveloper('VPS Snapshot', status.join('\n')))
       },
     })
 
@@ -182,10 +183,10 @@ export const remoteOpsPlugin: Plugin = {
       permission: permissionNames.botOwner,
       handler: async (commandContext: CommandContext) => {
         if (!isOwner(commandContext)) {
-          await commandContext.reply('Maaf, command ini khusus untuk Bot Owner.')
+          await commandContext.reply(developerError('Maaf, command ini khusus untuk Bot Owner.', 'Restart Bot'))
           return
         }
-        await commandContext.reply('*DEV // REBOOT INITIATED*\n\nMe-restart proses Allybot secara graceful via systemd...')
+        await commandContext.reply(frameDeveloper('Restart Bot', '*DEV // REBOOT INITIATED*\n\nMe-restart proses Allybot secara graceful via systemd...'))
         setTimeout(() => {
           process.exit(0)
         }, 500)
@@ -203,7 +204,7 @@ export const remoteOpsPlugin: Plugin = {
       permission: permissionNames.botOwner,
       handler: async (commandContext: CommandContext) => {
         if (!isOwner(commandContext)) {
-          await commandContext.reply('Maaf, command ini khusus untuk Bot Owner.')
+          await commandContext.reply(developerError('Maaf, command ini khusus untuk Bot Owner.', 'Clear Media'))
           return
         }
         const targetDirs = ['./data/cache', './data/temp', './temp', './cache']
@@ -229,13 +230,13 @@ export const remoteOpsPlugin: Plugin = {
         }
 
         const freedMb = (freedBytes / (1024 * 1024)).toFixed(2)
-        await commandContext.reply([
+        await commandContext.reply(frameDeveloper('Clear Media', [
           '*DEV // MEDIA CACHE PURGED*',
           '',
           `• File terhapus   : ${removedFiles} file`,
           `• Disk dibebaskan : ${freedMb} MB`,
           `• Core Storage    : Aman tidak disentuh`,
-        ].join('\n'))
+        ].join('\n')))
       },
     })
 
@@ -249,12 +250,12 @@ export const remoteOpsPlugin: Plugin = {
       permission: permissionNames.botOwner,
       handler: async (commandContext: CommandContext) => {
         if (!isOwner(commandContext)) {
-          await commandContext.reply('Maaf, command ini khusus untuk Bot Owner.')
+          await commandContext.reply(developerError('Maaf, command ini khusus untuk Bot Owner.', 'Auth Grup Resmi'))
           return
         }
         const gatekeeper = context.services.get<GatekeeperService>('gatekeeper')
         if (!gatekeeper) {
-          await commandContext.reply('GatekeeperService tidak aktif.')
+          await commandContext.reply(developerError('GatekeeperService tidak aktif.', 'Auth Grup Resmi'))
           return
         }
 
@@ -264,7 +265,7 @@ export const remoteOpsPlugin: Plugin = {
           const groups = gatekeeper.listOfficialGroups()
           const mode = gatekeeper.getGateMode()
           if (groups.length === 0) {
-            await commandContext.reply(`*DEV // WALLED-GARDEN GROUPS* (Mode: ${mode})\n\nBelum ada grup resmi yang terdaftar.`)
+            await commandContext.reply(frameDeveloper('Auth Grup Resmi', `*DEV // WALLED-GARDEN GROUPS* (Mode: ${mode})\n\nBelum ada grup resmi yang terdaftar.`))
             return
           }
           const lines = [
@@ -278,30 +279,30 @@ export const remoteOpsPlugin: Plugin = {
             }),
             '_Gunakan `!auth add <jid> [name]` atau `!auth remove <jid>`._',
           ]
-          await commandContext.reply(lines.join('\n'))
+          await commandContext.reply(frameDeveloper('Auth Grup Resmi', lines.join('\n'), { footer: true }))
           return
         }
 
         if (subcommand === 'add') {
           const jid = targetJid || (commandContext.message.remoteJid.endsWith('@g.us') ? commandContext.message.remoteJid : '')
           if (!jid || !jid.endsWith('@g.us')) {
-            await commandContext.reply('Usage: `!auth add <group-jid@g.us> [nama grup]` (atau jalankan di dalam grup target)')
+            await commandContext.reply(developerError('Usage: `!auth add <group-jid@g.us> [nama grup]` (atau jalankan di dalam grup target)', 'Auth Grup Resmi'))
             return
           }
           const name = nameParts.join(' ') || 'Official Community Group'
           gatekeeper.registerGroup(jid, name, commandContext.message.senderJid ?? 'owner')
-          await commandContext.reply(`Grup *${name}* (\`${jid}\`) berhasil didaftarkan sebagai grup komunitas resmi Allyssea.`)
+          await commandContext.reply(frameDeveloper('Auth Grup Resmi', `» Grup *${name}* (\`${jid}\`) berhasil didaftarkan sebagai grup komunitas resmi Allyssea.`))
           return
         }
 
         if (subcommand === 'remove') {
           const jid = targetJid || (commandContext.message.remoteJid.endsWith('@g.us') ? commandContext.message.remoteJid : '')
           if (!jid) {
-            await commandContext.reply('Usage: `!auth remove <group-jid@g.us>`')
+            await commandContext.reply(developerError('Usage: `!auth remove <group-jid@g.us>`', 'Auth Grup Resmi'))
             return
           }
           const removed = gatekeeper.removeGroup(jid)
-          await commandContext.reply(removed ? `Grup \`${jid}\` berhasil dihapus dari daftar resmi.` : `Grup \`${jid}\` tidak ditemukan.`)
+          await commandContext.reply(removed ? frameDeveloper('Auth Grup Resmi', `» Grup \`${jid}\` berhasil dihapus dari daftar resmi.`) : developerError(`Grup \`${jid}\` tidak ditemukan.`, 'Auth Grup Resmi'))
           return
         }
 
@@ -310,33 +311,33 @@ export const remoteOpsPlugin: Plugin = {
           const kind = (nameParts[0] || '').toLowerCase()
           const validKinds = new Set(['announcement', 'ooc', 'bot_room', 'guide', 'database_update', 'rp', 'general'])
           if (!jid || !validKinds.has(kind)) {
-            await commandContext.reply('Usage: `!auth kind <group-jid@g.us> <announcement|ooc|bot_room|guide|database_update|rp|general>`')
+            await commandContext.reply(developerError('Usage: `!auth kind <group-jid@g.us> <announcement|ooc|bot_room|guide|database_update|rp|general>`', 'Auth Grup Resmi'))
             return
           }
           const updated = gatekeeper.setGroupKind(jid, kind as any)
-          await commandContext.reply(updated ? `Jenis grup \`${jid}\` diubah menjadi *${kind.toUpperCase()}*.` : `Grup \`${jid}\` tidak ditemukan.`)
+          await commandContext.reply(updated ? frameDeveloper('Auth Grup Resmi', `» Jenis grup \`${jid}\` diubah menjadi *${kind.toUpperCase()}*.`) : developerError(`Grup \`${jid}\` tidak ditemukan.`, 'Auth Grup Resmi'))
           return
         }
 
         if (subcommand === 'ooc') {
           const jid = targetJid || (commandContext.message.remoteJid.endsWith('@g.us') ? commandContext.message.remoteJid : '')
           if (!jid || !jid.endsWith('@g.us')) {
-            await commandContext.reply('Usage: `!auth ooc <group-jid@g.us>`')
+            await commandContext.reply(developerError('Usage: `!auth ooc <group-jid@g.us>`', 'Auth Grup Resmi'))
             return
           }
           gatekeeper.setOocGroup(jid)
-          await commandContext.reply(`Grup \`${jid}\` ditetapkan sebagai *Official OOC Hub* Allyssea. Link invite dinamis akan otomatis diselesaikan ke grup ini.`)
+          await commandContext.reply(frameDeveloper('Auth Grup Resmi', `» Grup \`${jid}\` ditetapkan sebagai *Official OOC Hub* Allyssea. Link invite dinamis akan otomatis diselesaikan ke grup ini.`))
           return
         }
 
         if (subcommand === 'mode') {
           const mode = targetJid
           if (mode !== 'strict' && mode !== 'strict_walled_garden' && mode !== 'permissive') {
-            await commandContext.reply('Usage: `!auth mode <strict|permissive>`')
+            await commandContext.reply(developerError('Usage: `!auth mode <strict|permissive>`', 'Auth Grup Resmi'))
             return
           }
           gatekeeper.setGateMode(mode as any)
-          await commandContext.reply(`Gatekeeper Mode diubah menjadi: \`${mode}\`.`)
+          await commandContext.reply(frameDeveloper('Auth Grup Resmi', `» Gatekeeper Mode diubah menjadi: \`${mode}\`.`))
           return
         }
 
@@ -347,15 +348,15 @@ export const remoteOpsPlugin: Plugin = {
           const raw = commandContext.args.slice(confirmed ? 2 : 1).join(' ')
           const matches = raw.match(/[0-9]{15,25}@g\.us/g)
           if (!matches || matches.length === 0) {
-            await commandContext.reply('Usage: `!auth bulk <jid1@g.us> <jid2@g.us> ...`\n\nKirim daftar JID grup yang dipisahkan spasi atau baris baru.')
+            await commandContext.reply(developerError('Usage: `!auth bulk <jid1@g.us> <jid2@g.us> ...`\n\nKirim daftar JID grup yang dipisahkan spasi atau baris baru.', 'Auth Grup Resmi'))
             return
           }
           const uniqueJids = Array.from(new Set(matches))
           if (!confirmed) {
             await commandContext.reply(
-              `*DEV // BULK REGISTER — PRATINJAU*\n\n• ${uniqueJids.length} grup akan didaftarkan:\n` +
+              frameDeveloper('Auth Bulk', `*DEV // BULK REGISTER — PRATINJAU*\n\n• ${uniqueJids.length} grup akan didaftarkan:\n` +
               uniqueJids.map((jid, idx) => `${idx + 1}. \`${jid}\``).join('\n') +
-              `\n\nJalankan \`!auth bulk confirm <jid yang sama>\` untuk mengeksekusi. Tanpa konfirmasi, tidak ada grup yang didaftarkan.`,
+              `\n\nJalankan \`!auth bulk confirm <jid yang sama>\` untuk mengeksekusi. Tanpa konfirmasi, tidak ada grup yang didaftarkan.`),
             )
             return
           }
@@ -364,14 +365,14 @@ export const remoteOpsPlugin: Plugin = {
             gatekeeper.registerGroup(jid, 'Official Community Group', commandContext.message.senderJid ?? 'owner')
             addedCount++
           }
-          await commandContext.reply(`*DEV // BULK REGISTER*\n\n• Berhasil mendaftarkan ${addedCount} grup ke whitelist resmi Allyssea.\n• Jalankan \`!syncmembers\` untuk memperbarui cache peserta.`)
+          await commandContext.reply(frameDeveloper('Auth Grup Resmi', `*DEV // BULK REGISTER*\n\n• Berhasil mendaftarkan ${addedCount} grup ke whitelist resmi Allyssea.\n• Jalankan \`!syncmembers\` untuk memperbarui cache peserta.`))
           return
         }
 
         if (subcommand === 'enrollall') {
           const listParticipatingGroups = commandContext.whatsapp.listParticipatingGroups
           if (!listParticipatingGroups) {
-            await commandContext.reply('Adapter WhatsApp belum mendukung listParticipatingGroups.')
+            await commandContext.reply(developerError('Adapter WhatsApp belum mendukung listParticipatingGroups.', 'Auth Grup Resmi'))
             return
           }
           // R-J2-06: enrolling every participating group at once needs explicit
@@ -408,7 +409,7 @@ export const remoteOpsPlugin: Plugin = {
                 '',
                 '_Jalankan `!auth enrollall confirm` untuk mengeksekusi. Tanpa konfirmasi, tidak ada grup yang didaftarkan._',
               ]
-              await commandContext.reply(lines.join('\n'))
+              await commandContext.reply(frameDeveloper('Auth Enroll All', lines.join('\n')))
               return
             }
 
@@ -427,14 +428,14 @@ export const remoteOpsPlugin: Plugin = {
               '',
               '_Jalankan `!syncmembers` untuk menyegarkan cache member._',
             ]
-            await commandContext.reply(lines.join('\n'))
+            await commandContext.reply(frameDeveloper('Auth Enroll All', lines.join('\n')))
           } catch (err: any) {
-            await commandContext.reply('Gagal mengambil daftar grup: ' + (err?.message || String(err)))
+            await commandContext.reply(developerError('Gagal mengambil daftar grup: ' + (err?.message || String(err)), 'Auth Grup Resmi'))
           }
           return
         }
 
-        await commandContext.reply('Subcommand `!auth` tidak dikenal. Pilihan: `list`, `add`, `bulk`, `enrollall`, `remove`, `ooc`, `mode`.')
+        await commandContext.reply(developerError('Subcommand `!auth` tidak dikenal. Pilihan: `list`, `add`, `bulk`, `enrollall`, `remove`, `ooc`, `mode`.', 'Auth Grup Resmi'))
       },
     })
 
@@ -448,12 +449,12 @@ export const remoteOpsPlugin: Plugin = {
       permission: permissionNames.botOwner,
       handler: async (commandContext: CommandContext) => {
         if (!isOwner(commandContext)) {
-          await commandContext.reply('Maaf, command ini khusus untuk Bot Owner.')
+          await commandContext.reply(developerError('Maaf, command ini khusus untuk Bot Owner.', 'Add JID Bulk'))
           return
         }
         const gatekeeper = context.services.get<GatekeeperService>('gatekeeper')
         if (!gatekeeper) {
-          await commandContext.reply('GatekeeperService tidak aktif.')
+          await commandContext.reply(developerError('GatekeeperService tidak aktif.', 'Add JID Bulk'))
           return
         }
         // R-J2-07: same confirmation rule as !auth bulk — preview without
@@ -462,22 +463,22 @@ export const remoteOpsPlugin: Plugin = {
         const raw = commandContext.args.slice(confirmed ? 1 : 0).join(' ')
         const matches = raw.match(/[0-9]{15,25}@g\.us/g)
         if (!matches || matches.length === 0) {
-          await commandContext.reply('Usage: `!addjidbulk <jid1@g.us> <jid2@g.us> ...`')
+          await commandContext.reply(developerError('Usage: `!addjidbulk <jid1@g.us> <jid2@g.us> ...`', 'Add JID Bulk'))
           return
         }
         const uniqueJids = Array.from(new Set(matches))
         if (!confirmed) {
           await commandContext.reply(
-            `*DEV // ADDJIDBULK — PRATINJAU*\n\n• ${uniqueJids.length} grup akan didaftarkan:\n` +
+            frameDeveloper('Add JID Bulk', `*DEV // ADDJIDBULK — PRATINJAU*\n\n• ${uniqueJids.length} grup akan didaftarkan:\n` +
             uniqueJids.map((jid, idx) => `${idx + 1}. \`${jid}\``).join('\n') +
-            `\n\nJalankan \`!addjidbulk confirm <jid yang sama>\` untuk mengeksekusi. Tanpa konfirmasi, tidak ada grup yang didaftarkan.`,
+            `\n\nJalankan \`!addjidbulk confirm <jid yang sama>\` untuk mengeksekusi. Tanpa konfirmasi, tidak ada grup yang didaftarkan.`),
           )
           return
         }
         for (const jid of uniqueJids) {
           gatekeeper.registerGroup(jid, 'Official Community Group', commandContext.message.senderJid ?? 'owner')
         }
-        await commandContext.reply(`Berhasil mendaftarkan ${uniqueJids.length} grup ke whitelist resmi Allyssea.`)
+        await commandContext.reply(frameDeveloper('Add JID Bulk', `» Berhasil mendaftarkan ${uniqueJids.length} grup ke whitelist resmi Allyssea.`))
       },
     })
 
@@ -491,23 +492,23 @@ export const remoteOpsPlugin: Plugin = {
       permission: permissionNames.botOwner,
       handler: async (commandContext: CommandContext) => {
         if (!isOwner(commandContext)) {
-          await commandContext.reply('Maaf, command ini khusus untuk Bot Owner.')
+          await commandContext.reply(developerError('Maaf, command ini khusus untuk Bot Owner.', 'Add JID'))
           return
         }
         const gatekeeper = context.services.get<GatekeeperService>('gatekeeper')
         if (!gatekeeper) {
-          await commandContext.reply('GatekeeperService tidak aktif.')
+          await commandContext.reply(developerError('GatekeeperService tidak aktif.', 'Add JID'))
           return
         }
         const [targetJid, ...nameParts] = commandContext.args.map((a) => a.trim()).filter(Boolean)
         const jid = targetJid || (commandContext.message.remoteJid.endsWith('@g.us') ? commandContext.message.remoteJid : '')
         if (!jid || !jid.endsWith('@g.us')) {
-          await commandContext.reply('Usage: `!addjid <group-jid@g.us> [nama grup]`')
+          await commandContext.reply(developerError('Usage: `!addjid <group-jid@g.us> [nama grup]`', 'Add JID'))
           return
         }
         const name = nameParts.join(' ') || 'Official Community Group'
         gatekeeper.registerGroup(jid, name, commandContext.message.senderJid ?? 'owner')
-        await commandContext.reply(`Grup *${name}* (\`${jid}\`) berhasil didaftarkan sebagai grup komunitas resmi Allyssea.`)
+        await commandContext.reply(frameDeveloper('Add JID', `» Grup *${name}* (\`${jid}\`) berhasil didaftarkan sebagai grup komunitas resmi Allyssea.`))
       },
     })
 
@@ -521,21 +522,21 @@ export const remoteOpsPlugin: Plugin = {
       permission: permissionNames.botOwner,
       handler: async (commandContext: CommandContext) => {
         if (!isOwner(commandContext)) {
-          await commandContext.reply('Maaf, command ini khusus untuk Bot Owner.')
+          await commandContext.reply(developerError('Maaf, command ini khusus untuk Bot Owner.', 'Del JID'))
           return
         }
         const gatekeeper = context.services.get<GatekeeperService>('gatekeeper')
         if (!gatekeeper) {
-          await commandContext.reply('GatekeeperService tidak aktif.')
+          await commandContext.reply(developerError('GatekeeperService tidak aktif.', 'Del JID'))
           return
         }
         const targetJid = commandContext.args[0]?.trim() || (commandContext.message.remoteJid.endsWith('@g.us') ? commandContext.message.remoteJid : '')
         if (!targetJid) {
-          await commandContext.reply('Usage: `!deljid <group-jid@g.us>`')
+          await commandContext.reply(developerError('Usage: `!deljid <group-jid@g.us>`', 'Del JID'))
           return
         }
         const removed = gatekeeper.removeGroup(targetJid)
-        await commandContext.reply(removed ? `Grup \`${targetJid}\` dihapus dari whitelist resmi.` : `Grup \`${targetJid}\` tidak ditemukan.`)
+        await commandContext.reply(removed ? frameDeveloper('Del JID', `» Grup \`${targetJid}\` dihapus dari whitelist resmi.`) : developerError(`Grup \`${targetJid}\` tidak ditemukan.`, 'Del JID'))
       },
     })
 
@@ -549,27 +550,27 @@ export const remoteOpsPlugin: Plugin = {
       permission: permissionNames.botOwner,
       handler: async (commandContext: CommandContext) => {
         if (!isOwner(commandContext)) {
-          await commandContext.reply('Maaf, command ini khusus untuk Bot Owner.')
+          await commandContext.reply(developerError('Maaf, command ini khusus untuk Bot Owner.', 'Add OOC'))
           return
         }
         const gatekeeper = context.services.get<GatekeeperService>('gatekeeper')
         if (!gatekeeper) {
-          await commandContext.reply('GatekeeperService tidak aktif.')
+          await commandContext.reply(developerError('GatekeeperService tidak aktif.', 'Add OOC'))
           return
         }
         const target = commandContext.args[0]?.trim() || (commandContext.message.remoteJid.endsWith('@g.us') ? commandContext.message.remoteJid : '')
         if (!target) {
-          await commandContext.reply('Usage: `!addooc <group-jid@g.us | link-invite-whatsapp>`')
+          await commandContext.reply(developerError('Usage: `!addooc <group-jid@g.us | link-invite-whatsapp>`', 'Add OOC'))
           return
         }
         if (target.startsWith('http')) {
           gatekeeper.setOocStaticLink(target)
-          await commandContext.reply(`Static invite link OOC ditetapkan ke: ${target}`)
+          await commandContext.reply(frameDeveloper('Add OOC', `» Static invite link OOC ditetapkan ke: ${target}`))
         } else if (target.endsWith('@g.us')) {
           gatekeeper.setOocGroup(target)
-          await commandContext.reply(`Grup \`${target}\` ditetapkan sebagai *Official OOC Hub*. Bot akan mengambil dynamic invite link dari grup ini.`)
+          await commandContext.reply(frameDeveloper('Add OOC', `» Grup \`${target}\` ditetapkan sebagai *Official OOC Hub*. Bot akan mengambil dynamic invite link dari grup ini.`))
         } else {
-          await commandContext.reply('Target harus berupa JID grup (`...@g.us`) atau URL invite WhatsApp.')
+          await commandContext.reply(developerError('Target harus berupa JID grup (`...@g.us`) atau URL invite WhatsApp.', 'Add OOC'))
         }
       },
     })
@@ -584,21 +585,21 @@ export const remoteOpsPlugin: Plugin = {
       permission: permissionNames.botOwner,
       handler: async (commandContext: CommandContext) => {
         if (!isOwner(commandContext)) {
-          await commandContext.reply('Maaf, command ini khusus untuk Bot Owner.')
+          await commandContext.reply(developerError('Maaf, command ini khusus untuk Bot Owner.', 'Gatekeeper'))
           return
         }
         const gatekeeper = context.services.get<GatekeeperService>('gatekeeper')
         if (!gatekeeper) {
-          await commandContext.reply('GatekeeperService tidak aktif.')
+          await commandContext.reply(developerError('GatekeeperService tidak aktif.', 'Gatekeeper'))
           return
         }
         const mode = commandContext.args[0]?.toLowerCase().trim()
         if (mode !== 'strict' && mode !== 'strict_walled_garden' && mode !== 'permissive') {
-          await commandContext.reply(`Status Gatekeeper saat ini: \`${gatekeeper.getGateMode()}\`\n\nUbah dengan: \`!gate <strict|permissive>\``)
+          await commandContext.reply(frameDeveloper('Gatekeeper', `» Status Gatekeeper saat ini: \`${gatekeeper.getGateMode()}\`\n\nUbah dengan: \`!gate <strict|permissive>\``))
           return
         }
         gatekeeper.setGateMode(mode as any)
-        await commandContext.reply(`Walled-Garden Gatekeeper Mode sekarang: \`${mode}\`.`)
+        await commandContext.reply(frameDeveloper('Gatekeeper', `» Walled-Garden Gatekeeper Mode sekarang: \`${mode}\`.`))
       },
     })
 
@@ -613,12 +614,12 @@ export const remoteOpsPlugin: Plugin = {
       permission: permissionNames.botOwner,
       handler: async (commandContext: CommandContext) => {
         if (!isOwner(commandContext)) {
-          await commandContext.reply('Maaf, command ini khusus untuk Bot Owner.')
+          await commandContext.reply(developerError('Maaf, command ini khusus untuk Bot Owner.', 'Shadowban'))
           return
         }
         const gatekeeper = context.services.get<GatekeeperService>('gatekeeper')
         if (!gatekeeper) {
-          await commandContext.reply('GatekeeperService tidak aktif.')
+          await commandContext.reply(developerError('GatekeeperService tidak aktif.', 'Shadowban'))
           return
         }
 
@@ -627,7 +628,7 @@ export const remoteOpsPlugin: Plugin = {
         if (subcommand === 'list') {
           const list = gatekeeper.listShadowbans()
           if (list.length === 0) {
-            await commandContext.reply('*DEV // SHADOWBANNED TARGETS*\n\nTidak ada user yang terkena shadowban saat ini.')
+            await commandContext.reply(frameDeveloper('Shadowban', '*DEV // SHADOWBANNED TARGETS*\n\nTidak ada user yang terkena shadowban saat ini.'))
             return
           }
           const lines = [
@@ -635,32 +636,32 @@ export const remoteOpsPlugin: Plugin = {
             ...list.map((s, idx) => `${idx + 1}. \`${s.targetJid}\`\n   • Alasan: ${s.reason}\n   • Sejak: ${new Date(s.bannedAt * 1000).toLocaleString('id-ID')}`),
             '_Pesan dari user di atas otomatis dibuang (silent ghost ignore)._',
           ]
-          await commandContext.reply(lines.join('\n'))
+          await commandContext.reply(frameDeveloper('Shadowban', lines.join('\n'), { footer: true }))
           return
         }
 
         if (subcommand === 'add') {
           if (!target) {
-            await commandContext.reply('Usage: `!shadowban add <phone-or-jid> [alasan]`')
+            await commandContext.reply(developerError('Usage: `!shadowban add <phone-or-jid> [alasan]`', 'Shadowban'))
             return
           }
           const reason = reasonParts.join(' ') || 'Malicious / Spam'
           gatekeeper.addShadowban(target, reason, commandContext.message.senderJid ?? 'owner')
-          await commandContext.reply(`Target \`${target}\` berhasil di-*shadowban*. Seluruh pesannya akan di-drop secara silent.`)
+          await commandContext.reply(frameDeveloper('Shadowban', `» Target \`${target}\` berhasil di-*shadowban*. Seluruh pesannya akan di-drop secara silent.`))
           return
         }
 
         if (subcommand === 'remove') {
           if (!target) {
-            await commandContext.reply('Usage: `!shadowban remove <phone-or-jid>`')
+            await commandContext.reply(developerError('Usage: `!shadowban remove <phone-or-jid>`', 'Shadowban'))
             return
           }
           const removed = gatekeeper.removeShadowban(target)
-          await commandContext.reply(removed ? `Target \`${target}\` dibebaskan dari shadowban.` : `Target \`${target}\` tidak ditemukan di list shadowban.`)
+          await commandContext.reply(removed ? frameDeveloper('Shadowban', `» Target \`${target}\` dibebaskan dari shadowban.`) : developerError(`Target \`${target}\` tidak ditemukan di list shadowban.`, 'Shadowban'))
           return
         }
 
-        await commandContext.reply('Usage: `!shadowban <list|add|remove> [target] [alasan]`')
+        await commandContext.reply(developerError('Usage: `!shadowban <list|add|remove> [target] [alasan]`', 'Shadowban'))
       },
     })
 
@@ -674,12 +675,12 @@ export const remoteOpsPlugin: Plugin = {
       permission: permissionNames.botOwner,
       handler: async (commandContext: CommandContext) => {
         if (!isOwner(commandContext)) {
-          await commandContext.reply('Maaf, command ini khusus untuk Bot Owner.')
+          await commandContext.reply(developerError('Maaf, command ini khusus untuk Bot Owner.', 'Silence Grup'))
           return
         }
         const gatekeeper = context.services.get<GatekeeperService>('gatekeeper')
         if (!gatekeeper) {
-          await commandContext.reply('GatekeeperService tidak aktif.')
+          await commandContext.reply(developerError('GatekeeperService tidak aktif.', 'Silence Grup'))
           return
         }
 
@@ -696,15 +697,15 @@ export const remoteOpsPlugin: Plugin = {
         }
 
         if (!targetJid || !targetJid.endsWith('@g.us')) {
-          await commandContext.reply('Usage: `!silence [group-jid@g.us] <on|off>`')
+          await commandContext.reply(developerError('Usage: `!silence [group-jid@g.us] <on|off>`', 'Silence Grup'))
           return
         }
 
         const enableSilence = mode === 'on'
         gatekeeper.silenceGroup(targetJid, enableSilence)
-        await commandContext.reply(enableSilence
-          ? `Bot sekarang *SILENCED* di grup \`${targetJid}\`. Pesan member diabaikan.`
-          : `Bot sekarang *UNSILENCED* di grup \`${targetJid}\`. Respons normal dipulihkan.`)
+        await commandContext.reply(frameDeveloper('Silence Grup', enableSilence
+          ? `» Bot sekarang *SILENCED* di grup \`${targetJid}\`. Pesan member diabaikan.`
+          : `» Bot sekarang *UNSILENCED* di grup \`${targetJid}\`. Respons normal dipulihkan.`))
       },
     })
 
@@ -718,12 +719,12 @@ export const remoteOpsPlugin: Plugin = {
       permission: permissionNames.botOwner,
       handler: async (commandContext: CommandContext) => {
         if (!isOwner(commandContext)) {
-          await commandContext.reply('Maaf, command ini khusus untuk Bot Owner.')
+          await commandContext.reply(developerError('Maaf, command ini khusus untuk Bot Owner.', 'Inspect Grup'))
           return
         }
         const remoteOps = context.services.get<RemoteOpsService>('remote-ops')
         if (!remoteOps) {
-          await commandContext.reply('RemoteOpsService tidak aktif.')
+          await commandContext.reply(developerError('RemoteOpsService tidak aktif.', 'Inspect Grup'))
           return
         }
 
@@ -732,7 +733,7 @@ export const remoteOpsPlugin: Plugin = {
         if (subcommand === 'list') {
           const sessions = remoteOps.listActiveInspectSessions()
           if (sessions.length === 0) {
-            await commandContext.reply('*DEV // ACTIVE WIRETAP SESSIONS*\n\nTidak ada sesi inspeksi aktif saat ini.')
+            await commandContext.reply(frameDeveloper('Inspect Grup', '*DEV // ACTIVE WIRETAP SESSIONS*\n\nTidak ada sesi inspeksi aktif saat ini.'))
             return
           }
           const lines = [
@@ -743,14 +744,14 @@ export const remoteOpsPlugin: Plugin = {
             }),
             '_Gunakan `!inspect stop <group-jid>` untuk menghentikan sesi._',
           ]
-          await commandContext.reply(lines.join('\n'))
+          await commandContext.reply(frameDeveloper('Inspect Grup', lines.join('\n')))
           return
         }
 
         if (subcommand === 'start') {
           const jid = targetJid || (commandContext.message.remoteJid.endsWith('@g.us') ? commandContext.message.remoteJid : '')
           if (!jid || !jid.endsWith('@g.us')) {
-            await commandContext.reply('Usage: `!inspect start <group-jid@g.us> [all|cmd|mention] [minutes]`')
+            await commandContext.reply(developerError('Usage: `!inspect start <group-jid@g.us> [all|cmd|mention] [minutes]`', 'Inspect Grup'))
             return
           }
           const filterMode = (filterArg === 'cmd' || filterArg === 'mention') ? filterArg : 'all'
@@ -764,22 +765,22 @@ export const remoteOpsPlugin: Plugin = {
           } catch {}
 
           remoteOps.startInspect(jid, groupName, filterMode, ownerJid, minutes * 60)
-          await commandContext.reply(`*DEV // WIRETAP INSPECT STARTED*\n\n• Target: *${groupName}* (\`${jid}\`)\n• Filter: \`${filterMode}\`\n• Durasi: ${minutes} menit\n• Forwarding ke DM: \`${ownerJid}\`\n\nSetiap aktivitas yang cocok akan diteruskan langsung ke DM Owner.`)
+          await commandContext.reply(frameDeveloper('Inspect Grup', `*DEV // WIRETAP INSPECT STARTED*\n\n• Target: *${groupName}* (\`${jid}\`)\n• Filter: \`${filterMode}\`\n• Durasi: ${minutes} menit\n• Forwarding ke DM: \`${ownerJid}\`\n\nSetiap aktivitas yang cocok akan diteruskan langsung ke DM Owner.`))
           return
         }
 
         if (subcommand === 'stop') {
           const jid = targetJid || (commandContext.message.remoteJid.endsWith('@g.us') ? commandContext.message.remoteJid : '')
           if (!jid) {
-            await commandContext.reply('Usage: `!inspect stop <group-jid@g.us>`')
+            await commandContext.reply(developerError('Usage: `!inspect stop <group-jid@g.us>`', 'Inspect Grup'))
             return
           }
           const stopped = remoteOps.stopInspect(jid)
-          await commandContext.reply(stopped ? `Wiretap inspect untuk \`${jid}\` telah dihentikan.` : `Tidak ada sesi inspect aktif untuk \`${jid}\`.`)
+          await commandContext.reply(stopped ? frameDeveloper('Inspect Grup', `» Wiretap inspect untuk \`${jid}\` telah dihentikan.`) : developerError(`Tidak ada sesi inspect aktif untuk \`${jid}\`.`, 'Inspect Grup'))
           return
         }
 
-        await commandContext.reply('Usage: `!inspect <start|stop|list> [groupJid] [filter] [minutes]`')
+        await commandContext.reply(developerError('Usage: `!inspect <start|stop|list> [groupJid] [filter] [minutes]`', 'Inspect Grup'))
       },
     })
 
@@ -793,25 +794,25 @@ export const remoteOpsPlugin: Plugin = {
       permission: permissionNames.botOwner,
       handler: async (commandContext: CommandContext) => {
         if (!isOwner(commandContext)) {
-          await commandContext.reply('Maaf, command ini khusus untuk Bot Owner.')
+          await commandContext.reply(developerError('Maaf, command ini khusus untuk Bot Owner.', 'Sniff Once'))
           return
         }
         const remoteOps = context.services.get<RemoteOpsService>('remote-ops')
         if (!remoteOps) {
-          await commandContext.reply('RemoteOpsService tidak aktif.')
+          await commandContext.reply(developerError('RemoteOpsService tidak aktif.', 'Sniff Once'))
           return
         }
 
         const targetJid = commandContext.args[0]?.trim() || (commandContext.message.remoteJid.endsWith('@g.us') ? commandContext.message.remoteJid : '')
         if (!targetJid || !targetJid.endsWith('@g.us')) {
-          await commandContext.reply('Usage: `!sniffonce <group-jid@g.us>`')
+          await commandContext.reply(developerError('Usage: `!sniffonce <group-jid@g.us>`', 'Sniff Once'))
           return
         }
 
         const active = remoteOps.toggleSniffOnce(targetJid)
-        await commandContext.reply(active
-          ? `*Sniff-Once Diaktifkan* untuk \`${targetJid}\`.\nPesan berikutnya dari grup ini akan di-capture ke DM Owner dan fitur ini akan otomatis mati.`
-          : `Sniff-Once dinonaktifkan untuk \`${targetJid}\`.`)
+        await commandContext.reply(frameDeveloper('Sniff Once', active
+          ? `» *Sniff-Once Diaktifkan* untuk \`${targetJid}\`.\nPesan berikutnya dari grup ini akan di-capture ke DM Owner dan fitur ini akan otomatis mati.`
+          : `» Sniff-Once dinonaktifkan untuk \`${targetJid}\`.`))
       },
     })
 
@@ -826,30 +827,30 @@ export const remoteOpsPlugin: Plugin = {
       permission: permissionNames.botOwner,
       handler: async (commandContext: CommandContext) => {
         if (!isOwner(commandContext)) {
-          await commandContext.reply('Maaf, command ini khusus untuk Bot Owner.')
+          await commandContext.reply(developerError('Maaf, command ini khusus untuk Bot Owner.', 'Broadcast'))
           return
         }
         const gatekeeper = context.services.get<GatekeeperService>('gatekeeper')
         const remoteOps = context.services.get<RemoteOpsService>('remote-ops')
         if (!gatekeeper || !remoteOps) {
-          await commandContext.reply('Service gatekeeper / remote-ops tidak aktif.')
+          await commandContext.reply(developerError('Service gatekeeper / remote-ops tidak aktif.', 'Broadcast'))
           return
         }
 
         const text = commandContext.args.join(' ').trim()
         if (!text) {
-          await commandContext.reply('Usage: `!broadcast <isi pesan pengumuman>`')
+          await commandContext.reply(developerError('Usage: `!broadcast <isi pesan pengumuman>`', 'Broadcast'))
           return
         }
 
         const groups = gatekeeper.listOfficialGroups()
         if (groups.length === 0) {
-          await commandContext.reply('Tidak ada grup resmi yang terdaftar untuk menerima broadcast.')
+          await commandContext.reply(developerError('Tidak ada grup resmi yang terdaftar untuk menerima broadcast.', 'Broadcast'))
           return
         }
 
         const targetJids = groups.map((g) => g.jid)
-        await commandContext.reply(`Memulai broadcast ke *${targetJids.length}* grup komunitas resmi (throttled 2.5s jitter)...`)
+        await commandContext.reply(frameDeveloper('Broadcast', `» Memulai broadcast ke *${targetJids.length}* grup komunitas resmi (throttled 2.5s jitter)...`))
 
         const broadcastPayload = [
           '*[PENGUMUMAN RESMI ALLYSSEA]*',
@@ -858,7 +859,7 @@ export const remoteOpsPlugin: Plugin = {
         ].join('\n')
 
         const result = await remoteOps.broadcastThrottled(commandContext.whatsapp, targetJids, broadcastPayload, 2500)
-        await commandContext.reply(`*DEV // BROADCAST COMPLETED*\n\n• Total Target: ${result.total}\n• Terkirim: ${result.sent}\n• Gagal: ${result.failed}`)
+        await commandContext.reply(frameDeveloper('Broadcast', `*DEV // BROADCAST COMPLETED*\n\n• Total Target: ${result.total}\n• Terkirim: ${result.sent}\n• Gagal: ${result.failed}`))
       },
     })
 
@@ -872,18 +873,18 @@ export const remoteOpsPlugin: Plugin = {
       permission: permissionNames.botOwner,
       handler: async (commandContext: CommandContext) => {
         if (!isOwner(commandContext)) {
-          await commandContext.reply('Maaf, command ini khusus untuk Bot Owner.')
+          await commandContext.reply(developerError('Maaf, command ini khusus untuk Bot Owner.', 'Sync Members'))
           return
         }
         const gatekeeper = context.services.get<GatekeeperService>('gatekeeper')
         if (!gatekeeper) {
-          await commandContext.reply('GatekeeperService tidak aktif.')
+          await commandContext.reply(developerError('GatekeeperService tidak aktif.', 'Sync Members'))
           return
         }
 
-        await commandContext.reply('Memulai sinkronisasi member dari seluruh grup komunitas resmi...')
+        await commandContext.reply(frameDeveloper('Sync Members', '» Memulai sinkronisasi member dari seluruh grup komunitas resmi...'))
         const count = await gatekeeper.syncGroupMembers(commandContext.whatsapp)
-        await commandContext.reply(`*DEV // MEMBER CACHE SYNCED*\n\n• Total ${count} ID/Phone resmi berhasil di-index ke memory cache O(1) & database.`)
+        await commandContext.reply(frameDeveloper('Sync Members', `*DEV // MEMBER CACHE SYNCED*\n\n• Total ${count} ID/Phone resmi berhasil di-index ke memory cache O(1) & database.`))
       },
     })
 
@@ -898,23 +899,23 @@ export const remoteOpsPlugin: Plugin = {
       permission: permissionNames.botOwner,
       handler: async (commandContext: CommandContext) => {
         if (!isOwner(commandContext)) {
-          await commandContext.reply('Maaf, command ini khusus untuk Bot Owner.')
+          await commandContext.reply(developerError('Maaf, command ini khusus untuk Bot Owner.', 'Remote Leave'))
           return
         }
         const targetJid = commandContext.args[0]?.trim() || (commandContext.message.remoteJid.endsWith('@g.us') ? commandContext.message.remoteJid : '')
         if (!targetJid || !targetJid.endsWith('@g.us')) {
-          await commandContext.reply('Usage: `!remoteleave <group-jid@g.us>`')
+          await commandContext.reply(developerError('Usage: `!remoteleave <group-jid@g.us>`', 'Remote Leave'))
           return
         }
         try {
           if (!commandContext.whatsapp.groupLeave) {
-            await commandContext.reply('Metode groupLeave belum didukung oleh WhatsApp adapter.')
+            await commandContext.reply(developerError('Metode groupLeave belum didukung oleh WhatsApp adapter.', 'Remote Leave'))
             return
           }
           await commandContext.whatsapp.groupLeave(targetJid)
-          await commandContext.reply(`Sukses keluar dari grup target: \`${targetJid}\`.`)
+          await commandContext.reply(frameDeveloper('Remote Leave', `» Sukses keluar dari grup target: \`${targetJid}\`.`))
         } catch (error) {
-          await commandContext.reply(`Gagal keluar dari grup \`${targetJid}\`: ${error instanceof Error ? error.message : String(error)}`)
+          await commandContext.reply(developerError(`Gagal keluar dari grup \`${targetJid}\`: ${error instanceof Error ? error.message : String(error)}`, 'Remote Leave'))
         }
       },
     })
@@ -929,23 +930,23 @@ export const remoteOpsPlugin: Plugin = {
       permission: permissionNames.botOwner,
       handler: async (commandContext: CommandContext) => {
         if (!isOwner(commandContext)) {
-          await commandContext.reply('Maaf, command ini khusus untuk Bot Owner.')
+          await commandContext.reply(developerError('Maaf, command ini khusus untuk Bot Owner.', 'Group Peek'))
           return
         }
         const remoteOps = context.services.get<RemoteOpsService>('remote-ops')
         if (!remoteOps) {
-          await commandContext.reply('RemoteOpsService tidak aktif.')
+          await commandContext.reply(developerError('RemoteOpsService tidak aktif.', 'Group Peek'))
           return
         }
         const targetJid = commandContext.args[0]?.trim() || (commandContext.message.remoteJid.endsWith('@g.us') ? commandContext.message.remoteJid : '')
         if (!targetJid || !targetJid.endsWith('@g.us')) {
-          await commandContext.reply('Usage: `!grouppeek <group-jid@g.us> [limit]`')
+          await commandContext.reply(developerError('Usage: `!grouppeek <group-jid@g.us> [limit]`', 'Group Peek'))
           return
         }
         const limit = Number(commandContext.args[1]) || 5
         const peeks = remoteOps.peekGroupMessages(targetJid, limit)
         if (peeks.length === 0) {
-          await commandContext.reply(`*Group Peek: \`${targetJid}\`*\n\nBelum ada histori pesan yang tersimpan di buffer SQLite.`)
+          await commandContext.reply(frameDeveloper('Group Peek', `*Group Peek: \`${targetJid}\`*\n\nBelum ada histori pesan yang tersimpan di buffer SQLite.`))
           return
         }
         const lines = [
@@ -956,7 +957,7 @@ export const remoteOpsPlugin: Plugin = {
             return `${idx + 1}. [${time}] *${p.pushName || 'Anon'}* (\`${p.senderJid.split(':')[0]}\`):\n   ${p.text}`
           }),
         ]
-        await commandContext.reply(lines.join('\n'))
+        await commandContext.reply(frameDeveloper('Group Peek', lines.join('\n'), { raw: true }))
       },
     })
 
@@ -970,12 +971,12 @@ export const remoteOpsPlugin: Plugin = {
       permission: permissionNames.botOwner,
       handler: async (commandContext: CommandContext) => {
         if (!isOwner(commandContext)) {
-          await commandContext.reply('Maaf, command ini khusus untuk Bot Owner.')
+          await commandContext.reply(developerError('Maaf, command ini khusus untuk Bot Owner.', 'Group Detail'))
           return
         }
         const targetJid = commandContext.args[0]?.trim() || (commandContext.message.remoteJid.endsWith('@g.us') ? commandContext.message.remoteJid : '')
         if (!targetJid || !targetJid.endsWith('@g.us')) {
-          await commandContext.reply('Usage: `!groupdetail <group-jid@g.us>`')
+          await commandContext.reply(developerError('Usage: `!groupdetail <group-jid@g.us>`', 'Group Detail'))
           return
         }
         try {
@@ -1000,9 +1001,9 @@ export const remoteOpsPlugin: Plugin = {
             `*Deskripsi Grup*:`,
             meta.description || '_Tidak ada deskripsi._',
           ]
-          await commandContext.reply(lines.join('\n'))
+          await commandContext.reply(frameDeveloper('Group Detail', lines.join('\n')))
         } catch (error) {
-          await commandContext.reply(`Gagal mengambil metadata grup \`${targetJid}\`: ${error instanceof Error ? error.message : String(error)}`)
+          await commandContext.reply(developerError(`Gagal mengambil metadata grup \`${targetJid}\`: ${error instanceof Error ? error.message : String(error)}`, 'Group Detail'))
         }
       },
     })
@@ -1017,20 +1018,20 @@ export const remoteOpsPlugin: Plugin = {
       permission: permissionNames.botOwner,
       handler: async (commandContext: CommandContext) => {
         if (!isOwner(commandContext)) {
-          await commandContext.reply('Maaf, command ini khusus untuk Bot Owner.')
+          await commandContext.reply(developerError('Maaf, command ini khusus untuk Bot Owner.', 'Say'))
           return
         }
         const targetJid = commandContext.args[0]?.trim()
         const text = commandContext.args.slice(1).join(' ').trim()
         if (!targetJid || !text) {
-          await commandContext.reply('Usage: `!say <target-jid> <pesan yang akan dikirim>`')
+          await commandContext.reply(developerError('Usage: `!say <target-jid> <pesan yang akan dikirim>`', 'Say'))
           return
         }
         try {
           await commandContext.whatsapp.sendText(targetJid, text)
-          await commandContext.reply(`Pesan berhasil dikirim ke \`${targetJid}\`.`)
+          await commandContext.reply(frameDeveloper('Say', `» Pesan berhasil dikirim ke \`${targetJid}\`.`))
         } catch (error) {
-          await commandContext.reply(`Gagal mengirim pesan ke \`${targetJid}\`: ${error instanceof Error ? error.message : String(error)}`)
+          await commandContext.reply(developerError(`Gagal mengirim pesan ke \`${targetJid}\`: ${error instanceof Error ? error.message : String(error)}`, 'Say'))
         }
       },
     })

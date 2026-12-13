@@ -2,6 +2,7 @@ import type { CommandContext, Plugin, WhatsAppPort, CoreGroupParticipantUpdate, 
 import { permissionNames } from '../../permissions.js'
 import type { CommunityService } from '../../services/community-service.js'
 import { isGroupJid } from '../validation.js'
+import { developerError, frameDeveloper } from '../../services/output-templates-fun-developer-system.js'
 
 function getCommunityService(context: CommandContext): CommunityService {
   return context.services.get<CommunityService>('community')
@@ -69,7 +70,7 @@ export function createCommunityPlugin(whatsapp: WhatsAppPort): Plugin {
               const phone = normalizePhone(participant)
               await whatsapp.sendText(
                 update.groupJid,
-                `🛡️ *Allyssea Community Blacklist*\n\nAkun @${phone} terdaftar di blacklist resmi dan langsung dikeluarkan otomatis dari grup jaringan Allyssea.`,
+                frameDeveloper('Allyssea Community Blacklist', `🛡️ *Allyssea Community Blacklist*\n\n» Akun @${phone} terdaftar di blacklist resmi dan langsung dikeluarkan otomatis dari grup jaringan Allyssea.`),
                 { mentions: [participant] },
               )
             } catch (err) {
@@ -101,7 +102,7 @@ export function createCommunityPlugin(whatsapp: WhatsAppPort): Plugin {
           }
 
           if (!targetJid) {
-            await commandContext.reply('Format salah! Gunakan `!addgroup` di dalam grup, atau `!addgroup <jid_grup> [alias]` dari private chat.')
+            await commandContext.reply(developerError('Format salah! Gunakan `!addgroup` di dalam grup, atau `!addgroup <jid_grup> [alias]` dari private chat.', 'Tambah Grup Resmi'))
             return
           }
 
@@ -115,13 +116,13 @@ export function createCommunityPlugin(whatsapp: WhatsAppPort): Plugin {
           }
 
           commService.registerGroup(targetJid, groupName, commandContext.message.senderJid ?? 'owner')
-          await commandContext.reply([
+          await commandContext.reply(frameDeveloper('Grup Resmi Allyssea', [
             '🏛️ *Grup Resmi Allyssea Ditambahkan*',
             '',
             `↳ Nama : ${groupName}`,
             `↳ JID  : \`${targetJid}\``,
             '↳ Status: Terintegrasi ke Federated Network Allyssea ✅',
-          ].join('\n'))
+          ].join('\n')))
         },
       })
 
@@ -144,15 +145,15 @@ export function createCommunityPlugin(whatsapp: WhatsAppPort): Plugin {
           }
 
           if (!targetJid) {
-            await commandContext.reply('Format: `!delgroup <jid_grup>` atau jalankan langsung di dalam grup target.')
+            await commandContext.reply(developerError('Format: `!delgroup <jid_grup>` atau jalankan langsung di dalam grup target.', 'Hapus Grup Resmi'))
             return
           }
 
           const removed = commService.removeGroup(targetJid)
           if (removed) {
-            await commandContext.reply(`🗑️ Grup \`${targetJid}\` telah dihapus dari jaringan resmi Allyssea.`)
+            await commandContext.reply(frameDeveloper('Hapus Grup Resmi', `» 🗑️ Grup \`${targetJid}\` telah dihapus dari jaringan resmi Allyssea.`))
           } else {
-            await commandContext.reply(`⚠️ Grup \`${targetJid}\` tidak ditemukan dalam daftar grup resmi.`)
+            await commandContext.reply(developerError(`⚠️ Grup \`${targetJid}\` tidak ditemukan dalam daftar grup resmi.`, 'Hapus Grup Resmi'))
           }
         },
       })
@@ -170,7 +171,7 @@ export function createCommunityPlugin(whatsapp: WhatsAppPort): Plugin {
           const groups = commService.listGroups()
 
           if (groups.length === 0) {
-            await commandContext.reply('Belum ada grup yang didaftarkan ke jaringan resmi Allyssea. Gunakan `!addgroup`.')
+            await commandContext.reply(developerError('Belum ada grup yang didaftarkan ke jaringan resmi Allyssea. Gunakan `!addgroup`.', 'Daftar Grup Resmi'))
             return
           }
 
@@ -195,13 +196,13 @@ export function createCommunityPlugin(whatsapp: WhatsAppPort): Plugin {
             )
           }
 
-          await commandContext.reply([
+          await commandContext.reply(frameDeveloper('Daftar Grup Resmi', [
             '🏛️ *Daftar Jaringan Komunitas Resmi Allyssea*',
             '',
             `Total terdaftar: ${groups.length} grup`,
             '',
             lines.join('\n\n'),
-          ].join('\n'))
+          ].join('\n'), { footer: true }))
         },
       })
 
@@ -216,7 +217,7 @@ export function createCommunityPlugin(whatsapp: WhatsAppPort): Plugin {
           const commService = getCommunityService(commandContext)
           const target = resolveTargetJid(commandContext)
           if (!target) {
-            await commandContext.reply(`Format: ${commandContext.prefix}ckick @user [alasan]`)
+            await commandContext.reply(developerError(`Format: ${commandContext.prefix}ckick @user [alasan]`, 'Federated Kick'))
             return
           }
 
@@ -225,13 +226,13 @@ export function createCommunityPlugin(whatsapp: WhatsAppPort): Plugin {
           const botBare = commandContext.whatsapp.userJid?.split(':')[0]
 
           if (bareTarget === ownerBare || bareTarget === botBare) {
-            await commandContext.reply('❌ Tindakan dilarang: Target adalah Owner atau Bot sendiri.')
+            await commandContext.reply(developerError('❌ Tindakan dilarang: Target adalah Owner atau Bot sendiri.', 'Federated Community'))
             return
           }
 
           const groups = commService.listGroups()
           if (groups.length === 0) {
-            await commandContext.reply('Belum ada grup resmi yang terdaftar. Daftarkan dulu dengan `!addgroup`.')
+            await commandContext.reply(developerError('Belum ada grup resmi yang terdaftar. Daftarkan dulu dengan `!addgroup`.', 'Federated Kick'))
             return
           }
 
@@ -275,7 +276,7 @@ export function createCommunityPlugin(whatsapp: WhatsAppPort): Plugin {
             response.push('', '⚠️ *Gagal di:*', ...failures.map((f) => `↳ ${f}`))
           }
 
-          await commandContext.reply(response.join('\n'), { mentions: [target] })
+          await commandContext.reply(frameDeveloper('Federated Kick', response.join('\n')), { mentions: [target] })
         },
       })
 
@@ -290,7 +291,7 @@ export function createCommunityPlugin(whatsapp: WhatsAppPort): Plugin {
           const commService = getCommunityService(commandContext)
           const target = resolveTargetJid(commandContext)
           if (!target) {
-            await commandContext.reply(`Format: ${commandContext.prefix}cban @user [alasan]`)
+            await commandContext.reply(developerError(`Format: ${commandContext.prefix}cban @user [alasan]`, 'Federated Ban'))
             return
           }
 
@@ -299,7 +300,7 @@ export function createCommunityPlugin(whatsapp: WhatsAppPort): Plugin {
           const botBare = commandContext.whatsapp.userJid?.split(':')[0]
 
           if (bareTarget === ownerBare || bareTarget === botBare) {
-            await commandContext.reply('❌ Tindakan dilarang: Target adalah Owner atau Bot sendiri.')
+            await commandContext.reply(developerError('❌ Tindakan dilarang: Target adalah Owner atau Bot sendiri.', 'Federated Community'))
             return
           }
 
@@ -353,7 +354,7 @@ export function createCommunityPlugin(whatsapp: WhatsAppPort): Plugin {
             response.push('', '⚠️ *Gagal kick di:*', ...failures.map((f) => `↳ ${f}`))
           }
 
-          await commandContext.reply(response.join('\n'), { mentions: [target] })
+          await commandContext.reply(frameDeveloper('Federated Ban', response.join('\n')), { mentions: [target] })
         },
       })
 
@@ -368,17 +369,17 @@ export function createCommunityPlugin(whatsapp: WhatsAppPort): Plugin {
           const commService = getCommunityService(commandContext)
           const target = resolveTargetJid(commandContext)
           if (!target) {
-            await commandContext.reply(`Format: ${commandContext.prefix}cunban @user`)
+            await commandContext.reply(developerError(`Format: ${commandContext.prefix}cunban @user`, 'Cabut Blacklist'))
             return
           }
 
           const unbanned = commService.unbanUser(target)
           if (unbanned) {
-            await commandContext.reply(`✅ Blacklist komunitas untuk @${normalizePhone(target)} telah dicabut.`, {
+            await commandContext.reply(frameDeveloper('Cabut Blacklist', `» ✅ Blacklist komunitas untuk @${normalizePhone(target)} telah dicabut.`), {
               mentions: [target],
             })
           } else {
-            await commandContext.reply(`User @${normalizePhone(target)} tidak terdaftar dalam blacklist komunitas.`, {
+            await commandContext.reply(developerError(`User @${normalizePhone(target)} tidak terdaftar dalam blacklist komunitas.`, 'Cabut Blacklist'), {
               mentions: [target],
             })
           }
@@ -398,7 +399,7 @@ export function createCommunityPlugin(whatsapp: WhatsAppPort): Plugin {
           const list = commService.listBlacklist()
 
           if (list.length === 0) {
-            await commandContext.reply('Tidak ada user yang sedang di-blacklist di jaringan Allyssea.')
+            await commandContext.reply(developerError('Tidak ada user yang sedang di-blacklist di jaringan Allyssea.', 'Daftar Blacklist'))
             return
           }
 
@@ -407,13 +408,13 @@ export function createCommunityPlugin(whatsapp: WhatsAppPort): Plugin {
             return `${idx + 1}. @${normalizePhone(b.jid)}\n   ↳ Alasan: ${b.reason} (${date})`
           })
 
-          await commandContext.reply([
+          await commandContext.reply(frameDeveloper('Daftar Blacklist', [
             '📋 *Daftar Blacklist Komunitas Allyssea*',
             '',
             `Total: ${list.length} akun terdaftar`,
             '',
             lines.join('\n\n'),
-          ].join('\n'), { mentions: list.map((b) => b.jid) })
+          ].join('\n'), { footer: true }), { mentions: list.map((b) => b.jid) })
         },
       })
     },

@@ -4,6 +4,12 @@ import type { CommandContext, Plugin } from '../contracts.js'
 import { permissionNames } from '../../permissions.js'
 import { isGroupJid } from '../validation.js'
 import { frameTools } from '../../services/category-templates.js'
+import {
+  developerError,
+  frameDeveloper,
+  frameSystem,
+  systemError,
+} from '../../services/output-templates-fun-developer-system.js'
 
 function formatUptime(seconds: number): string {
   const totalSeconds = Math.max(0, Math.floor(seconds))
@@ -36,18 +42,18 @@ function safeGroupSubject(subject: string): string {
 
 function groupIdText(context: CommandContext): string {
   if (!isGroupJid(context.message.remoteJid)) {
-    return 'Command `!groupid` hanya dapat digunakan di dalam grup.'
+    return developerError('Command `!groupid` hanya dapat digunakan di dalam grup.', 'Group ID')
   }
-  return [
+  return frameDeveloper('Group ID', [
     '*DEV // JID Grup Saat Ini*',
     '',
     `• Group JID: \`${context.message.remoteJid}\``,
-  ].join('\n')
+  ].join('\n'))
 }
 
 async function allGroupIdsText(context: CommandContext): Promise<string> {
   const listParticipatingGroups = context.whatsapp.listParticipatingGroups
-  if (!listParticipatingGroups) return 'Fitur daftar grup belum tersedia pada adapter WhatsApp ini.'
+  if (!listParticipatingGroups) return developerError('Fitur daftar grup belum tersedia pada adapter WhatsApp ini.', 'Semua JID Grup')
 
   let gatekeeper: any
   try {
@@ -71,16 +77,16 @@ async function allGroupIdsText(context: CommandContext): Promise<string> {
     const truncationNote = groups.length > limitedGroups.length
       ? `\n\nCatatan: Daftar dibatasi hingga ${MAX_GROUP_LIST_ITEMS} grup untuk menjaga ukuran pesan.`
       : ''
-    return [
+    return frameDeveloper('Semua JID Grup', [
       '*DEV // Semua JID Grup Allybot*',
       `Total: ${groups.length} grup terdeteksi`,
       '',
       ...(lines.length > 0 ? lines : ['Tidak ada grup yang terdeteksi.']),
       truncationNote,
-    ].filter(Boolean).join('\n')
+    ].filter(Boolean).join('\n'))
   } catch (error) {
     context.logger.warn({ errorName: error instanceof Error ? error.name : 'UnknownError' }, 'participating group lookup failed')
-    return 'Daftar JID grup belum dapat diambil. Pastikan koneksi WhatsApp aktif lalu coba lagi.'
+    return developerError('Daftar JID grup belum dapat diambil. Pastikan koneksi WhatsApp aktif lalu coba lagi.', 'Semua JID Grup')
   }
 }
 
@@ -258,17 +264,17 @@ export const technicalPlugin: Plugin = {
       handler: async (commandContext) => {
         const result = commandContext.whatsapp.clearRuntimeCaches?.()
         if (!result) {
-          await commandContext.reply('Runtime cache clear tidak tersedia pada adapter WhatsApp ini.')
+          await commandContext.reply(systemError('Runtime cache clear tidak tersedia pada adapter WhatsApp ini.', 'Clear Cache'))
           return
         }
-        await commandContext.reply([
+        await commandContext.reply(frameSystem('Clear Cache', [
           '*DEV // RUNTIME CACHE PURGED*',
           '',
           `• Duplicate-message cache: ${result.duplicateMessages} entry`,
           `• Group-name cache: ${result.groupNames} entry`,
           `• Retry-counter cache: ${result.retryCounters} entry`,
           '• Auth/session/database: tidak disentuh',
-        ].join('\n'))
+        ].join('\n')))
       },
     })
   },
