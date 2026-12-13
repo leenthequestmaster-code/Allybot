@@ -234,6 +234,15 @@ function deepUnwrapMessageContent(content: WAMessage['message'] | null | undefin
       depth++
       continue
     }
+    // Saudio (stiker bersuara): wrapper audioStickerMessage membungkus
+    // stickerMessage yang membawa audioMessage terpasang. Tanpa unwrap
+    // ini descriptor media kosong sehingga antispam/banstc dan gate
+    // arena Werewolf tidak melihatnya sebagai stiker/media.
+    if (current.audioStickerMessage?.message) {
+      current = current.audioStickerMessage.message
+      depth++
+      continue
+    }
     if (current.editedMessage?.message?.protocolMessage?.editedMessage) {
       current = current.editedMessage.message.protocolMessage.editedMessage
       depth++
@@ -254,7 +263,7 @@ function deepUnwrapMessageContent(content: WAMessage['message'] | null | undefin
   return (normalizeMessageContent(current) ?? current) as Record<string, unknown> | null
 }
 
-function mediaDescriptorFromContent(content: WAMessage['message'] | null | undefined, quoted = false): CoreMediaDescriptor | undefined {
+export function mediaDescriptorFromContent(content: WAMessage['message'] | null | undefined, quoted = false): CoreMediaDescriptor | undefined {
   const unwrapped = deepUnwrapMessageContent(content)
   if (!unwrapped) return undefined
   for (const [kind, key] of MEDIA_DESCRIPTOR_KEYS) {
