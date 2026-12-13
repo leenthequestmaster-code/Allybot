@@ -100,6 +100,7 @@ export type BuiltMessagePayload =
       readonly kind: 'interactive'
       readonly payload: { readonly interactiveMessage: proto.Message.InteractiveMessage }
       readonly fallbackText: string
+      readonly mentions?: readonly string[]
     }
 
 export function nativeFlowAdditionalNodes(remoteJid: string, includeMixedFlow = true): BinaryNode[] {
@@ -352,6 +353,11 @@ export class MsgBuilder {
           messageVersion: 1,
           buttons: nativeButtons,
         }),
+        // Mention harus ikut di contextInfo pesan interaktif; tanpa ini
+        // token @nomor di body tidak jadi tag WhatsApp.
+        ...(this._mentions.length > 0
+          ? { contextInfo: { mentionedJid: [...this._mentions] } }
+          : {}),
       })
 
       if (this._carouselCards?.length) {
@@ -379,6 +385,7 @@ export class MsgBuilder {
         kind: 'interactive',
         payload: { interactiveMessage: interactive },
         fallbackText: this.buildFallbackText(),
+        mentions: this._mentions.length > 0 ? [...this._mentions] : undefined,
       }
     }
 
@@ -402,6 +409,7 @@ export class MsgBuilder {
     messageId: string,
     additionalNodes: BinaryNode[],
     fallbackText: string,
+    mentions?: readonly string[],
   ): Promise<boolean> {
     const ACK_WINDOW_MS = 12_000
     let fallbackSent = false
@@ -413,7 +421,7 @@ export class MsgBuilder {
           if (!fallbackSent) {
             fallbackSent = true
             socket.logger?.warn?.({ jid, messageId }, 'interactive relay rejected by server (479), sending fallback text')
-            transport.sendText(jid, fallbackText).catch(() => {})
+            transport.sendText(jid, fallbackText, mentions ? { mentions } : undefined).catch(() => {})
           }
         }
       }
@@ -431,7 +439,7 @@ export class MsgBuilder {
       clearTimeout(ackTimer)
       socket.ev?.off?.('messages.update', onUpdate as any)
       socket.logger?.warn?.({ err: relayError, jid }, 'interactive relay failed, sending fallback text')
-      await transport.sendText(jid, fallbackText)
+      await transport.sendText(jid, fallbackText, mentions ? { mentions } : undefined)
       return true
     }
   }
@@ -460,7 +468,7 @@ export class MsgBuilder {
           // fall through to sendText
         }
       }
-      await transport.sendText(jid, built.fallbackText)
+      await transport.sendText(jid, built.fallbackText, built.mentions ? { mentions: built.mentions } : undefined)
       return
     }
 
@@ -496,12 +504,12 @@ export class MsgBuilder {
         const msg = proto.Message.create({
           interactiveMessage: interactive,
         })
-        await this._relayWithAckGuard(socket, transport, jid, msg, msgIdInteractive, nativeFlowAdditionalNodes(jid), built.fallbackText)
+        await this._relayWithAckGuard(socket, transport, jid, msg, msgIdInteractive, nativeFlowAdditionalNodes(jid), built.fallbackText, built.mentions)
         return
       }
     } catch (error) {
       socket.logger?.warn?.({ err: error, jid, kind: built.kind }, 'native flow relay failed, falling back to plain text')
-      await transport.sendText(jid, built.fallbackText)
+      await transport.sendText(jid, built.fallbackText, built.mentions ? { mentions: built.mentions } : undefined)
     }
   }
 }

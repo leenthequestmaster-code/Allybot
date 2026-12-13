@@ -617,8 +617,8 @@ export const COMMAND_HELP_MAP: Readonly<Record<string, CommandHelpEntry>> = {
   arcade: {
     summary: 'Lihat papan peringkat skor permainan Arcade Allybot',
     description: 'Tampilkan 10 pemain teratas berdasarkan total skor dan kemenangan dari berbagai permainan Arcade.',
-    usage: 'Cukup ketik !arcadelb (atau !arcade).',
-    examples: ['!arcadelb', '!arcade'],
+    usage: 'Cukup ketik !arcadelb (atau !arcade). Panduan semua game: !arcade panduan.',
+    examples: ['!arcadelb', '!arcade', '!arcade panduan'],
     type: 'N',
   },
 }

@@ -352,8 +352,12 @@ test('!donasi tanpa gambar QRIS: nomor DANA/GoPay + !report + tombol, QRIS tidak
       id: 'd1', remoteJid: FREE, senderJid: FREE, text: '!donate',
       timestamp: Date.now(), fromMe: false,
     })
-    assert.equal(media.length, 0, 'tidak ada gambar QRIS terkirim')
-    const text = sent.at(-1)?.text ?? ''
+    // Tanpa socket interaktif, thumbnail donasi terkirim sebagai gambar
+    // bercaption fallback; QRIS tetap tidak terkirim/tidak diiklankan.
+    assert.equal(media.length, 1, 'hanya thumbnail donasi terkirim, tanpa QRIS')
+    assert.equal(media[0].payload.kind, 'image')
+    assert.equal(media[0].payload.mimeType, 'image/jpeg')
+    const text = media[0].payload.caption ?? sent.at(-1)?.text ?? ''
     assert.match(text, /Donasi Allyssea/)
     assert.match(text, /Gambar AI 20x\/hari dan video AI 5x\/hari/)
     assert.match(text, /tanpa batas harian/)
@@ -387,12 +391,14 @@ test('!donasi dengan gambar QRIS terpasang: gambar terkirim', async () => {
       id: 'd2', remoteJid: FREE, senderJid: FREE, text: '!donasi',
       timestamp: Date.now(), fromMe: false,
     })
-    assert.match(sent.at(-1)?.text ?? '', /DANA \/ GoPay: \*083197859955\*/)
-    assert.match(sent.at(-1)?.text ?? '', /scan QRIS/)
-    assert.equal(media.length, 1)
+    assert.match(media[0]?.payload.caption ?? '', /DANA \/ GoPay: \*083197859955\*/)
+    assert.match(media[0]?.payload.caption ?? '', /scan QRIS/)
+    assert.equal(media.length, 2, 'thumbnail donasi + gambar QRIS')
     assert.equal(media[0].payload.kind, 'image')
-    assert.equal(media[0].payload.mimeType, 'image/png')
-    assert.match(media[0].payload.caption, /QRIS Donasi Allyssea/)
+    assert.equal(media[0].payload.mimeType, 'image/jpeg')
+    assert.equal(media[1].payload.kind, 'image')
+    assert.equal(media[1].payload.mimeType, 'image/png')
+    assert.match(media[1].payload.caption, /QRIS Donasi Allyssea/)
   } finally {
     if (prevEnv === undefined) delete process.env.DONATE_QRIS_IMAGE_PATH
     else process.env.DONATE_QRIS_IMAGE_PATH = prevEnv
