@@ -4,6 +4,17 @@ import {
   loadChlonaPortrait,
   pickChlonaCaption,
 } from '../../services/chlona-visual-service.js'
+import {
+  CHLONA_STICKER_PACK_NAME,
+  CHLONA_STICKER_PUBLISHER,
+  formatChlonaStickerList,
+  loadAllChlonaStickers,
+  loadChlonaSticker,
+  pickRandomChlonaSticker,
+  resolveChlonaSticker,
+  type ChlonaSticker,
+} from '../../services/chlona-sticker-service.js'
+import { setStickerExif } from '../../services/sticker-exif.js'
 import type { CommandContext, PluginContext } from '../contracts.js'
 import { frameFun, funError } from '../../services/output-templates-fun-developer-system.js'
 
@@ -654,6 +665,106 @@ export function registerUtilityFunCommands(context: PluginContext): void {
       } catch (err) {
         commandContext.logger?.warn?.({ err }, 'Gagal mengirim potret Chlona')
         await commandContext.reply(funError('Maaf, potretku gagal kekirim. Coba lagi sebentar, ya.', 'Potret'))
+      }
+    },
+  })
+
+  context.commands.register({
+    name: 'stikerchlona',
+    aliases: ['stikerchibi'],
+    description: 'Kirim stiker chibi Chlona (30 ekspresi)',
+    category: 'fun',
+    menuOrder: 19,
+    cooldownMs: 3_000,
+    handler: async (commandContext) => {
+      const whatsapp = commandContext.whatsapp
+      const prefix = commandContext.prefix
+      const rawQuery = commandContext.args.join(' ').trim().toLowerCase()
+      const query = rawQuery.length <= MAX_QUERY_LENGTH ? rawQuery : ''
+      try {
+        if (rawQuery.length > MAX_QUERY_LENGTH) {
+          await commandContext.reply(
+            funError(
+              `Nama stikernya kepanjangan. Lihat katalognya di ${prefix}stikerchlona list, ya.`,
+              'Stiker Chlona',
+            ),
+          )
+          return
+        }
+        if (query === 'list' || query === 'daftar' || query === 'katalog') {
+          await commandContext.reply(
+            frameFun('Stiker Chlona', formatChlonaStickerList(prefix)),
+          )
+          return
+        }
+        if (query === 'pack' || query === 'paket') {
+          if (!whatsapp.sendStickerPack) {
+            await commandContext.reply(
+              funError('Maaf, aku lagi nggak bisa kirim paket stiker sekarang.', 'Stiker Chlona'),
+            )
+            return
+          }
+          const buffers = await loadAllChlonaStickers()
+          await whatsapp.sendStickerPack(commandContext.message.remoteJid, {
+            packName: CHLONA_STICKER_PACK_NAME,
+            publisher: CHLONA_STICKER_PUBLISHER,
+            description: '30 ekspresi chibi Chlona',
+            caption: `📦 *${CHLONA_STICKER_PACK_NAME}* (${buffers.length} stiker)\nKetuk untuk langsung simpan ke WhatsApp!`,
+            stickerBuffers: buffers.map((buffer) =>
+              setStickerExif(buffer, CHLONA_STICKER_PACK_NAME, CHLONA_STICKER_PUBLISHER),
+            ),
+          })
+          return
+        }
+
+        let entry: ChlonaSticker
+        if (!query) {
+          entry = pickRandomChlonaSticker()
+        } else {
+          const resolution = resolveChlonaSticker(query)
+          if (resolution.kind === 'ambiguous') {
+            const options = resolution.candidates
+              .map((candidate) => `${String(candidate.id).padStart(2, '0')}. ${candidate.label}`)
+              .join('\n')
+            await commandContext.reply(
+              frameFun(
+                'Stiker Chlona',
+                `Ada beberapa yang cocok nih:\n${options}\n\nPilih pakai nomornya, contoh ${prefix}stikerchlona ${resolution.candidates[0]!.id}`,
+              ),
+            )
+            return
+          }
+          if (resolution.kind === 'not-found') {
+            await commandContext.reply(
+              funError(
+                `Stiker "${sanitizeMarkdownInline(query)}" nggak ketemu. Lihat katalognya di ${prefix}stikerchlona list, ya.`,
+                'Stiker Chlona',
+              ),
+            )
+            return
+          }
+          entry = resolution.sticker
+        }
+
+        if (!whatsapp.sendMedia) {
+          await commandContext.reply(
+            funError('Maaf, aku lagi nggak bisa kirim stiker sekarang.', 'Stiker Chlona'),
+          )
+          return
+        }
+        const data = await loadChlonaSticker(entry)
+        await whatsapp.sendMedia(commandContext.message.remoteJid, {
+          kind: 'sticker',
+          data: new Uint8Array(
+            setStickerExif(Buffer.from(data), CHLONA_STICKER_PACK_NAME, CHLONA_STICKER_PUBLISHER),
+          ),
+          mimeType: 'image/webp',
+        })
+      } catch (err) {
+        commandContext.logger?.warn?.({ err }, 'Gagal mengirim stiker Chlona')
+        await commandContext.reply(
+          funError('Maaf, stikerku gagal kekirim. Coba lagi sebentar, ya.', 'Stiker Chlona'),
+        )
       }
     },
   })

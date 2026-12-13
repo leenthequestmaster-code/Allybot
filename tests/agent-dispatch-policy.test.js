@@ -152,7 +152,7 @@ test('user-tools tidak terdaftar = tidak bisa di-dispatch; policy tidak mengkhus
   }
 })
 
-// ---------- matriks live: registry nyata (236 command, skenario test-parity) ----------
+// ---------- matriks live: registry nyata (237 command, skenario test-parity) ----------
 
 // Harness disalin dari tests/plugin-readiness.test.js (HEAD 8b74fa0).
 function isolateLegacyBoot() {
@@ -222,7 +222,7 @@ function fakeWhatsapp() {
   }
 }
 
-test('matriks 236 command: allowed vs blocked sesuai policy (registry live)', async (t) => {
+test('matriks 237 command: allowed vs blocked sesuai policy (registry live)', async (t) => {
   const isolation = isolateLegacyBoot()
   t.after(() => isolation.hooks.deregister())
   t.mock.method(globalThis, 'setInterval', () => ({ unref() {} }))
@@ -297,7 +297,7 @@ test('matriks 236 command: allowed vs blocked sesuai policy (registry live)', as
     await framework.start()
     assert.deepEqual(failures, [], 'every active plugin must load without collisions')
     const all = framework.commands.list()
-    assert.equal(all.length, 236, 'registry test-parity harus 236 command')
+    assert.equal(all.length, 237, 'registry test-parity harus 237 command')
     const byName = new Map(all.map((cmd) => [cmd.name, cmd]))
 
     // A-H1: 6 command sensitif + seluruh keluarga menfess/suggest/report.
@@ -378,15 +378,16 @@ test('matriks 236 command: allowed vs blocked sesuai policy (registry live)', as
     }
     t.diagnostic(`dispatch matrix: ${allowed} allowed / ${blocked} blocked of ${all.length}`)
     t.diagnostic(`blocked: ${blockedNames.sort().join(', ')}`)
-    assert.equal(allowed + blocked, 236)
-    // Snapshot terukur dari registry live test-parity (236) + policy ini:
-    // 133 blocked dan 103 allowed. (Catatan: +5 command moderasi/role
+    assert.equal(allowed + blocked, 237)
+    // Snapshot terukur dari registry live test-parity (237) + policy ini:
+    // 133 blocked dan 104 allowed. (Catatan: +5 command moderasi/role
     // kustom/tag/automod semua blocked, dan !role yang sebelumnya allowed
-    // kini blocked karena bisa grant/revoke role.)
+    // kini blocked karena bisa grant/revoke role; +1 !stikerchlona fun
+    // publik allowed, sama seperti !potret.)
     // Bila angka berubah, itu drift registry/policy yang harus diputuskan
     // sadar — bukan silent pass.
     assert.equal(blocked, 133)
-    assert.equal(allowed, 103)
+    assert.equal(allowed, 104)
   } finally {
     await framework.stop()
     rmSync(root, { recursive: true, force: true })
