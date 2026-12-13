@@ -6,6 +6,7 @@ import { createAiHandler } from '../../ai-handler.js'
 import { searchIllust, fetchImage, type PixivItem } from '../../services/pixiv.js'
 import { searchPinterestPage, fetchBuffer, type PinterestPin } from '../../services/pinterest.js'
 import { formatQuotaLimitMessage, type QuotaService } from '../../services/quota-service.js'
+import { frameTools, mediaCaption, toolsError } from '../../services/category-templates.js'
 
 const SEARCH_COOLDOWN_MS = 3_000
 const MAX_QUERY_LENGTH = 100
@@ -649,16 +650,14 @@ export function createToolsSearchPlugin(deps: ToolsSearchDependencies = {}): Plu
             aiAnswer = snippets || `Hasil pencarian dapat dibuka di:\n${sourceUrl}`
           }
 
-          await commandContext.reply([
-            '*Google Search (AI Answer)*',
-            `• *Query* : ${query}`,
+          await commandContext.reply(frameTools('Google Search', [
+            `▹ *Query* : ${query}`,
             aiAnswer,
-            `🔗 Sumber: ${sourceUrl}`,
-            '*© Allyssea Roleplay Community*',
-          ].join('\n'))
+            `· 🔗 Sumber: ${sourceUrl}`,
+          ].join('\n'), { footer: true }))
         } catch (error) {
           commandContext.logger.warn({ errorName: error instanceof Error ? error.name : 'UnknownError' }, 'google search failed')
-          await commandContext.reply(`Waduh, gagal mencari info untuk "${query}" nih. Coba lagi sebentar ya~ 🙏`)
+          await commandContext.reply(toolsError(`Gagal mencari info untuk "${query}". Coba lagi sebentar ya~ 🙏`))
         }
       },
     })
@@ -686,9 +685,9 @@ export function createToolsSearchPlugin(deps: ToolsSearchDependencies = {}): Plu
           const imgUrl = pages.find((p) => p.imageinfo?.[0]?.url)?.imageinfo[0].url
           if (imgUrl) {
             if (commandContext.whatsapp.sendImage) {
-              await commandContext.whatsapp.sendImage(commandContext.message.remoteJid, imgUrl, `📷 Hasil gambar untuk: ${query}`)
+              await commandContext.whatsapp.sendImage(commandContext.message.remoteJid, imgUrl, mediaCaption('Hasil Gambar', [`📷 ${query}`]))
             } else {
-              await commandContext.reply(`📷 *Gambar Ditemukan:*\n${imgUrl}`)
+              await commandContext.reply(frameTools('Hasil Gambar', `▹ 📷 *Gambar Ditemukan:*\n${imgUrl}`))
             }
             return
           }
@@ -727,12 +726,10 @@ export function createToolsSearchPlugin(deps: ToolsSearchDependencies = {}): Plu
             const searchData = (await searchRes.json()) as any[]
             const suggestions = (searchData[1] as string[]) || []
             if (suggestions.length > 0) {
-              await commandContext.reply([
-                '*Wikipedia Summary*',
-                'Topik itu belum pas nih. Mungkin maksud kamu:',
-                ...suggestions.map(s => `- — *+ ${s}*`),
-                '*© Allyssea Roleplay Community*',
-              ].join('\n'))
+              await commandContext.reply(frameTools('Wikipedia', [
+                '▹ Topik itu belum pas nih. Mungkin maksud kamu:',
+                ...suggestions.map(s => `· *${s}*`),
+              ].join('\n'), { footer: true }))
             } else {
               await commandContext.reply('Topik itu belum ada di Wikipedia nih, coba kata kunci lain ya~ 📖')
             }
@@ -740,16 +737,14 @@ export function createToolsSearchPlugin(deps: ToolsSearchDependencies = {}): Plu
           }
           const data = (await res.json()) as any
           if (data.type === 'disambiguation') {
-            await commandContext.reply(`Topiknya ada banyak arti nih:\n${data.extract}\n\nCoba ketik topik yang lebih spesifik ya~ 💡`)
+            await commandContext.reply(frameTools('Wikipedia', `▹ Topiknya ada banyak arti nih:\n${data.extract}\n\n· Coba ketik topik yang lebih spesifik ya~ 💡`))
             return
           }
-          await commandContext.reply([
-            '*Wikipedia Summary*',
-            `• *Topik* : ${data.title}`,
+          await commandContext.reply(frameTools('Wikipedia', [
+            `▹ *Topik* : ${data.title}`,
             data.extract,
-            `🔗 ${data.content_urls?.desktop?.page ?? ''}`,
-            '*© Allyssea Roleplay Community*',
-          ].join('\n'))
+            `· 🔗 ${data.content_urls?.desktop?.page ?? ''}`,
+          ].join('\n'), { footer: true }))
         } catch (error) {
           commandContext.logger.warn({ error }, 'wikipedia command failed')
           await commandContext.reply('Belum bisa buka artikelnya nih, coba sebentar lagi ya~ 🙏')
@@ -788,15 +783,13 @@ export function createToolsSearchPlugin(deps: ToolsSearchDependencies = {}): Plu
           const cur = weatherData?.current_weather
           if (!cur) throw new Error('weather data unavailable')
 
-          await commandContext.reply([
-            '*Weather Report*',
-            `• *Wilayah*  : ${loc.name}, ${loc.country || ''}`,
-            `• *Kondisi*  : ${describeWeatherCode(cur.weathercode)}`,
-            `• *Suhu*     : ${cur.temperature}°C`,
-            `• *Angin*    : ${cur.windspeed} km/h`,
-            `• *Pantauan* : ${cur.time}`,
-            '*© Allyssea Roleplay Community*',
-          ].join('\n'))
+          await commandContext.reply(frameTools('Weather Report', [
+            `▹ *Wilayah*  : ${loc.name}, ${loc.country || ''}`,
+            `· *Kondisi*  : ${describeWeatherCode(cur.weathercode)}`,
+            `· *Suhu*     : ${cur.temperature}°C`,
+            `· *Angin*    : ${cur.windspeed} km/h`,
+            `· *Pantauan* : ${cur.time}`,
+          ].join('\n'), { footer: true }))
         } catch (error) {
           commandContext.logger.warn({ error }, 'weather command failed')
           await commandContext.reply('Info cuacanya belum bisa dicek nih, coba sebentar lagi ya~ 🌦️')
@@ -921,7 +914,7 @@ export function createToolsSearchPlugin(deps: ToolsSearchDependencies = {}): Plu
             if (pin.title) captionLines.push(pin.title.slice(0, 120))
             if (pin.author) captionLines.push(`by @${pin.author}`)
             captionLines.push(`pinterest.com/pin/${pin.id}`)
-            const caption = captionLines.join('\n')
+            const caption = mediaCaption('Pinterest', captionLines)
 
             if (commandContext.whatsapp.sendMedia) {
               await commandContext.whatsapp.sendMedia(chatJid, {
@@ -1095,7 +1088,7 @@ export function createToolsSearchPlugin(deps: ToolsSearchDependencies = {}): Plu
             const tagsStr = item.tags.length > 0
               ? item.tags.slice(0, 5).map((t) => `#${t.replace(/[\s#]+/g, '_')}`).join(' ')
               : ''
-            const caption = `${item.title}\nby ${item.author}${tagsStr ? '\n' + tagsStr : ''}\n#${item.id}`
+            const caption = mediaCaption('Pixiv', [item.title, `by ${item.author}`, ...(tagsStr ? [tagsStr] : []), `#${item.id}`])
 
             if (commandContext.whatsapp.sendMedia) {
               await commandContext.whatsapp.sendMedia(chatJid, {

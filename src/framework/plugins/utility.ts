@@ -6,6 +6,7 @@ import { registerUtilityFunCommands } from './utility-fun.js'
 import { TypoGuard } from '../typo-guard.js'
 import type { QuotaService } from '../../services/quota-service.js'
 import { MsgBuilder } from '../msg-builder.js'
+import { frameTools, mediaCaption, toolsError } from '../../services/category-templates.js'
 
 /**
  * Tujuan donasi e-wallet !donasi: nomor DANA/GoPay yang Vallen
@@ -186,7 +187,7 @@ function renderCommandList(commands: readonly CommandDefinition[], prefix: strin
   ]
   if (filtered.length > shown.length) lines.push('', `Masih ada ${filtered.length - shown.length} command lain. Gunakan ${prefix}searchcmd <kata>.`)
   lines.push('', `Contoh: ${prefix}searchcmd event`)
-  return safeReply(lines.join('\n'))
+  return safeReply(frameTools('Daftar Command', lines.join('\n'), { footer: true }))
 }
 
 function searchCommands(commands: readonly CommandDefinition[], query: string, prefix: string): string {
@@ -207,17 +208,17 @@ function searchCommands(commands: readonly CommandDefinition[], query: string, p
     })
     if (suggestions.length > 0) {
       const suggestedCmds = suggestions.map((s) => `*${prefix}${s.candidate}*`).join(', ')
-      return `Tidak ada command yang persis cocok dengan “${query}”.\nMungkin maksud kamu: ${suggestedCmds}?`
+      return toolsError(`Tidak ada command yang persis cocok dengan “${query}”. Mungkin maksud kamu: ${suggestedCmds}?`)
     }
-    return `Tidak ada command yang cocok dengan “${query}”. Coba kata yang lebih umum.`
+    return toolsError(`Tidak ada command yang cocok dengan “${query}”. Coba kata yang lebih umum.`)
   }
-  return safeReply([
+  return safeReply(frameTools('Cari Command', [
     `🔎 *Hasil pencarian: ${query}*`,
     '',
     ...matches.map((command) => commandLine(command, prefix)),
     '',
     'Ketik command yang ingin dipakai sesuai contoh pada deskripsinya.',
-  ].join('\n'))
+  ].join('\n')))
 }
 
 function parseNumber(value: string): number | undefined {
@@ -300,26 +301,26 @@ function convertUnit(value: number, from: string, to: string): number | undefine
 }
 
 function renderAbout(): string {
-  return [
+  return frameTools('Tentang Allybot', [
     '🤖 *Tentang Allybot*',
     '',
     'Allybot adalah bot komunitas untuk membantu pengelolaan grup, kolaborasi, roleplay sosial, pengetahuan eksplisit, dan utility ringan.',
     'Command tetap menjadi cara utama memakai fitur. Menu dan tombol hanya membantu menemukan jalurnya.',
     '',
     'Gunakan `!menu` untuk melihat kategori dan `!commands` untuk melihat command yang aktif.',
-  ].join('\n')
+  ].join('\n'), { footer: true })
 }
 
 
 function renderSupport(context: CommandContext): string {
-  return [
+  return frameTools('Bantuan Allybot', [
     '🆘 *Bantuan Allybot*',
     '',
     `Gunakan ${context.prefix}menu untuk melihat kategori.`,
     `Gunakan ${context.prefix}searchcmd <kata> jika lupa nama command.`,
     `Untuk memberi saran, gunakan ${context.prefix}suggest <isi> jika fitur suggestion sedang aktif.`,
     'Jika command gagal, kirim ulang dengan format yang ditampilkan dan jangan sertakan credential.',
-  ].join('\n')
+  ].join('\n'), { footer: true })
 }
 
 export const utilityPlugin: Plugin = {
@@ -380,7 +381,7 @@ export const utilityPlugin: Plugin = {
       hidden: true,
       menuOrder: 13,
       cooldownMs: UTILITY_COOLDOWN_MS,
-      handler: async (commandContext) => commandContext.reply(`Allybot berjalan pada Node.js ${process.versions.node}. Gunakan ${commandContext.prefix}about untuk ringkasan fitur.`),
+      handler: async (commandContext) => commandContext.reply(frameTools('Versi Allybot', `▹ Allybot berjalan pada Node.js ${process.versions.node}.\n· Gunakan ${commandContext.prefix}about untuk ringkasan fitur.`)),
     })
 
 
@@ -413,12 +414,10 @@ export const utilityPlugin: Plugin = {
             timeStyle: 'medium',
             timeZone: timezone,
           }).format(new Date())
-          await commandContext.reply([
-            '*World Time*',
-            `• *Zona*  : ${timezone}`,
-            `• *Waktu* : ${formatted}`,
-            '*© Allyssea Roleplay Community*',
-          ].join('\n'))
+          await commandContext.reply(frameTools('World Time', [
+            `▹ *Zona*  : ${timezone}`,
+            `· *Waktu* : ${formatted}`,
+          ].join('\n'), { footer: true }))
         } catch {
           await commandContext.reply('Zona waktu tidak dikenali. Contoh: `!time Asia/Jakarta`.')
         }
@@ -434,11 +433,7 @@ export const utilityPlugin: Plugin = {
       cooldownMs: UTILITY_COOLDOWN_MS,
       handler: async (commandContext) => {
         const formatted = new Intl.DateTimeFormat('id-ID', { dateStyle: 'full', timeZone: 'Asia/Jakarta' }).format(new Date())
-        await commandContext.reply([
-          '*Calendar Date*',
-          `• *Hari ini* : ${formatted}`,
-          '*© Allyssea Roleplay Community*',
-        ].join('\n'))
+        await commandContext.reply(frameTools('Calendar Date', `▹ *Hari ini* : ${formatted}`, { footer: true }))
       },
     })
 
@@ -479,7 +474,7 @@ export const utilityPlugin: Plugin = {
         ]
 
         const builder = MsgBuilder.to(commandContext.message.remoteJid)
-          .text([
+          .text(frameTools('Donasi Allyssea', [
             '*Donasi Allyssea*',
             statusText,
             '',
@@ -494,7 +489,7 @@ export const utilityPlugin: Plugin = {
             '• Akses fitur aktivator Alight Motion (`!am`)',
             '',
             ...caraDonasi,
-          ].join('\n'))
+          ].join('\n')))
           .footer('© Allyssea Roleplay Community')
           .button({
             type: 'copy',
@@ -527,7 +522,7 @@ export const utilityPlugin: Plugin = {
               kind: 'image',
               data: qrisImage.data,
               mimeType: qrisImage.mimeType,
-              caption: 'QRIS Donasi Allyssea — nominal seikhlasnya. Terima kasih sudah mendukung! 🌳',
+              caption: mediaCaption('QRIS Donasi Allyssea', ['Nominal seikhlasnya.', 'Terima kasih sudah mendukung! 🌳']),
             })
           } catch (error) {
             commandContext.logger.warn({ error }, 'donasi QRIS image send failed')
@@ -578,7 +573,7 @@ export const utilityPlugin: Plugin = {
 
         quotaService.setDonator(targetJid, enabled, note)
         const actionLabel = enabled ? 'diaktifkan' : 'dinonaktifkan'
-        await commandContext.reply(`✅ Status Donator Seumur Hidup untuk @${cleanPhone} berhasil ${actionLabel}.`, {
+        await commandContext.reply(frameTools('Set Donasi', `▹ ✅ Status Donator Seumur Hidup untuk @${cleanPhone} berhasil ${actionLabel}.`), {
           mentions: [targetJid],
         })
       },
@@ -603,13 +598,10 @@ context.commands.register({
         const donators = [...quotaService.listDonators()]
           .sort((left, right) => left.createdAt - right.createdAt)
         if (donators.length === 0) {
-          await commandContext.reply([
-            '*Hall of Fame Donatur Allyssea*',
-            '',
+          await commandContext.reply(frameTools('Hall of Fame Donatur Allyssea', [
             'Belum ada donatur tercatat.',
             'Jadilah yang pertama dengan `!donasi`.',
-            '*© Allyssea Roleplay Community*',
-          ].join('\n'))
+          ].join('\n'), { footer: true }))
           return
         }
 
@@ -624,16 +616,13 @@ context.commands.register({
           lines.push(`…dan ${donators.length - shown.length} donatur lainnya.`)
         }
 
-        await commandContext.reply(safeReply([
-          '*Hall of Fame Donatur Allyssea*',
-          '',
+        await commandContext.reply(safeReply(frameTools('Hall of Fame Donatur Allyssea', [
           'Terima kasih untuk para donatur yang telah mendukung perkembangan Allyssea. 🌳',
           '',
           ...lines,
           '',
           'Mau ikut mendukung? Ketik `!donasi`.',
-          '*© Allyssea Roleplay Community*',
-        ].join('\n')), { mentions: shown.map((donor) => donor.userJid) })
+        ].join('\n'), { footer: true })), { mentions: shown.map((donor) => donor.userJid) })
       },
     })
 
@@ -657,7 +646,7 @@ context.commands.register({
           return
         }
         await commandContext.whatsapp.updateMemberLabel(commandContext.message.remoteJid, labelText.slice(0, 30))
-        await commandContext.reply(`🏷️ Label grup diperbarui menjadi: *${labelText.slice(0, 30)}*`)
+        await commandContext.reply(frameTools('Label Grup', `▹ 🏷️ Label grup diperbarui menjadi: *${labelText.slice(0, 30)}*`))
       },
     })
 

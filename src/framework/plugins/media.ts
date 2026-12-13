@@ -19,6 +19,7 @@ import {
 import { registerMediaCardCommands } from './media-cards.js'
 import { registerMediaDownloaderCommands, type TikTokMediaDeps, type YouTubeDownloaderFn } from './media-downloader.js'
 import { registerMediaToolCommands } from './media-tools.js'
+import { frameTools, mediaCaption } from '../../services/category-templates.js'
 
 export interface MediaPluginOptions {
   readonly transformer?: MediaTransformer
@@ -62,13 +63,13 @@ export function createMediaPlugin(options: MediaPluginOptions = {}): Plugin {
           const state = commandContext.args[0]?.toLowerCase()
           if (state !== 'on' && state !== 'off') {
             const enabled = settings?.isAutocropEnabled(sender) ?? true
-            await commandContext.reply(
-              `Format: ${commandContext.prefix}autocrop <on|off>\n\nAuto-crop stiker kamu saat ini: *${enabled ? 'ON' : 'OFF'}*.\nON = gambar/video di-crop tengah ke 1:1 biar stiker terisi penuh.\nOFF = kembali ke letterbox (gambar utuh + padding transparan).`,
-            )
+            await commandContext.reply(frameTools('Auto-Crop Stiker',
+              `Format: ${commandContext.prefix}autocrop <on|off>\n\n▹ Auto-crop stiker kamu saat ini: *${enabled ? 'ON' : 'OFF'}*.\n· ON = gambar/video di-crop tengah ke 1:1 biar stiker terisi penuh.\n· OFF = kembali ke letterbox (gambar utuh + padding transparan).`,
+            ))
             return
           }
           settings?.setAutocropEnabled(sender, state === 'on')
-          await commandContext.reply(`✂️ Auto-crop stiker kamu sekarang: *${state.toUpperCase()}*.`)
+          await commandContext.reply(frameTools('Auto-Crop Stiker', `▹ ✂️ Auto-crop stiker kamu sekarang: *${state.toUpperCase()}*.`))
         },
       })
 
@@ -580,7 +581,7 @@ export function createMediaPlugin(options: MediaPluginOptions = {}): Plugin {
               kind: isVid ? 'video' : 'image',
               data: compressed,
               mimeType: isVid ? 'video/mp4' : 'image/jpeg',
-              caption: `📦 *Kompresi ${percent}% Berhasil!*\nUkuran: *${origKb} KB* ➔ *${compKb} KB* (Hemat ~${savedPct}%)`,
+              caption: mediaCaption('Kompresi Media', [`📦 *Kompresi ${percent}% Berhasil!*`, `Ukuran: *${origKb} KB* ➔ *${compKb} KB* (Hemat ~${savedPct}%)`]),
             })
           } catch (error) {
             commandContext.logger.warn({ errorName: error instanceof Error ? error.name : 'UnknownError' }, 'compress command failed')

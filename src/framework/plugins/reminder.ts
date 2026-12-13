@@ -6,6 +6,7 @@
 import type { CommandContext, Plugin, PluginContext } from '../contracts.js'
 import type { ReminderService } from '../../services/reminder-service.js'
 import { parseNaturalTimeIndonesian, formatWibDateTime } from '../../services/natural-time.js'
+import { frameTools, toolsError } from '../../services/category-templates.js'
 
 export const reminderPlugin: Plugin = {
   name: 'reminder',
@@ -28,7 +29,7 @@ export const reminderPlugin: Plugin = {
 
         const input = ctx.args.join(' ').trim()
         if (!input || input.length < 3) {
-          await ctx.reply(
+          await ctx.reply(frameTools('Pengingat',
             [
               '⏰ *Format Perintah Pengingat (!remind)*',
               '',
@@ -40,7 +41,7 @@ export const reminderPlugin: Plugin = {
               '• `!remind hari jumat jam 8 malam mabar catur`',
               '',
               'Perintah lain: `!remindlist` (daftar aktif) | `!reminddel <id>` (batalkan)',
-            ].join('\n'),
+            ].join('\n')),
           )
           return
         }
@@ -63,7 +64,7 @@ export const reminderPlugin: Plugin = {
         const created = reminderService.createReminder(userJid, targetJid, note, dueAt)
         const formattedWib = formatWibDateTime(parsed.date)
 
-        await ctx.reply(
+        await ctx.reply(frameTools('Pengingat',
           [
             '⏰ *Pengingat Berhasil Disimpan!*',
             '',
@@ -72,7 +73,7 @@ export const reminderPlugin: Plugin = {
             `• ID      : \`${created.id}\``,
             '',
             '_Allybot akan otomatis mengingatkanmu tepat pada waktu tersebut!_',
-          ].join('\n'),
+          ].join('\n')),
         )
       },
     })
@@ -96,7 +97,7 @@ export const reminderPlugin: Plugin = {
         const list = reminderService.listPending(userJid)
 
         if (list.length === 0) {
-          await ctx.reply('Kamu tidak memiliki pengingat aktif saat ini. Buat baru dengan `!remind <waktu> <pesan>`.')
+          await ctx.reply(frameTools('Pengingat', '▹ Kamu tidak memiliki pengingat aktif saat ini.\n· Buat baru dengan `!remind <waktu> <pesan>`.'))
           return
         }
 
@@ -111,7 +112,7 @@ export const reminderPlugin: Plugin = {
           'Gunakan `!reminddel <id>` jika ingin membatalkan pengingat.',
         ]
 
-        await ctx.reply(lines.join('\n'))
+        await ctx.reply(frameTools('Daftar Pengingat', lines.join('\n')))
       },
     })
 
@@ -140,9 +141,9 @@ export const reminderPlugin: Plugin = {
         const ok = reminderService.cancelReminder(id, userJid)
 
         if (ok) {
-          await ctx.reply(`✅ Pengingat dengan ID \`${id}\` berhasil dibatalkan.`)
+          await ctx.reply(frameTools('Pengingat', `▹ ✅ Pengingat dengan ID \`${id}\` berhasil dibatalkan.`))
         } else {
-          await ctx.reply(`❌ Pengingat dengan ID \`${id}\` tidak ditemukan atau sudah kedaluwarsa.`)
+          await ctx.reply(toolsError(`Pengingat dengan ID \`${id}\` tidak ditemukan atau sudah kedaluwarsa.`))
         }
       },
     })
@@ -163,13 +164,13 @@ export const reminderPlugin: Plugin = {
 
         const raw = ctx.args.join(' ').trim()
         if (!raw) {
-          await ctx.reply(
+          await ctx.reply(frameTools('Pesan Terjadwal',
             [
               '🗓️ *Pesan Terjadwal (!schedule)*',
               '• `!schedule besok jam 8 malam | Event RP dimulai!`',
               '• `!schedule 30 menit lagi | Pengumpulan CS ditutup`',
               '• Cek/hapus: `!schedulelist` | `!scheduledel <id>`',
-            ].join('\n'),
+            ].join('\n')),
           )
           return
         }
@@ -192,9 +193,9 @@ export const reminderPlugin: Plugin = {
 
         const userJid = ctx.message.senderJid ?? ctx.message.remoteJid
         const created = reminderService.createReminder(userJid, ctx.message.remoteJid, messageBody, dueAt, 'scheduled_message')
-        await ctx.reply(
+        await ctx.reply(frameTools('Pesan Terjadwal',
           `🗓️ *Pesan Dijadwalkan!*\n• ID: \`${created.id}\`\n• Waktu: *${formatWibDateTime(parsed.date)}*\n• Isi: ${messageBody.slice(0, 120)}`,
-        )
+        ))
       },
     })
 
@@ -211,11 +212,11 @@ export const reminderPlugin: Plugin = {
         const userJid = ctx.message.senderJid ?? ctx.message.remoteJid
         const list = reminderService.listPending(userJid, 'scheduled_message')
         if (list.length === 0) {
-          await ctx.reply('Belum ada pesan terjadwal yang aktif.')
+          await ctx.reply(frameTools('Pesan Terjadwal', '▹ Belum ada pesan terjadwal yang aktif.'))
           return
         }
         const lines = list.map((item, idx) => `${idx + 1}. [${item.id}] *${formatWibDateTime(new Date(item.dueAt))}* — ${item.reminderText.slice(0, 80)}`)
-        await ctx.reply(`🗓️ *Daftar Pesan Terjadwal:*\n\n${lines.join('\n')}`)
+        await ctx.reply(frameTools('Daftar Pesan Terjadwal', lines.join('\n')))
       },
     })
 
@@ -236,7 +237,7 @@ export const reminderPlugin: Plugin = {
         }
         const userJid = ctx.message.senderJid ?? ctx.message.remoteJid
         const ok = reminderService.cancelReminder(id, userJid)
-        await ctx.reply(ok ? `✅ Pesan terjadwal \`${id}\` dibatalkan.` : `❌ ID \`${id}\` tidak ditemukan atau bukan milikmu.`)
+        await ctx.reply(ok ? frameTools('Pesan Terjadwal', `▹ ✅ Pesan terjadwal \`${id}\` dibatalkan.`) : toolsError(`ID \`${id}\` tidak ditemukan atau bukan milikmu.`))
       },
     })
   },

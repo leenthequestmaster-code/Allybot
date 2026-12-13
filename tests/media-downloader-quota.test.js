@@ -254,7 +254,7 @@ test('!tik resolves through resolveMedia (TikWM -> yt-dlp chain) and sends video
     assert.equal(last?.type, 'media')
     assert.equal(last.payload.kind, 'video')
     assert.equal(last.payload.mimeType, 'video/mp4')
-    assert.match(last.payload.caption ?? '', /t\n@a\ntiktok\.com\/video\/123/)
+    assert.match(last.payload.caption ?? '', /‹ ❖ \*TikTok\* ❖ ›\n╍{18}\n◈ t\n◇ @a\n◇ tiktok\.com\/video\/123/)
     assert.equal(h.tikResolveCalls.length, 1)
     assert.equal(h.tikResolveCalls[0], TIK_URL)
     assert.equal(h.quota.checkQuota(FREE_USER, 'downloader').used, 1)

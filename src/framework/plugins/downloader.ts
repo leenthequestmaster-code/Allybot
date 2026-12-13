@@ -15,6 +15,7 @@ import { CircuitOpenError, detectPlatform, resolveBypass } from '../../services/
 import { scrapeTeraBox } from '../../services/downloader/scrapr-core/terabox.js'
 import type { SearchResult } from '../../services/downloader/types.js'
 import { formatQuotaLimitMessage, type QuotaService } from '../../services/quota-service.js'
+import { frameMedia, mediaError } from '../../services/category-templates.js'
 
 /* ── Error messages (Indonesian, casual) ── */
 
@@ -85,8 +86,8 @@ function formatSearchResults(results: SearchResult[], platform: string): string 
     return parts.join('\n')
   })
 
-  const header = platform === 'youtube' ? '🔍 *Hasil Pencarian YouTube:*' : '🔍 *Hasil Pencarian SoundCloud:*'
-  return `${header}\n\n${lines.join('\n\n')}`
+  const title = platform === 'youtube' ? 'Hasil Pencarian YouTube' : 'Hasil Pencarian SoundCloud'
+  return frameMedia(title, lines.join('\n\n'))
 }
 
 /* ── Plugin ── */
@@ -241,7 +242,7 @@ export const downloaderPlugin: Plugin = {
             lines.push(`• *Link Unduh:* ${res.directFile.url}`)
           }
 
-          await ctx.reply(lines.join('\n'))
+          await ctx.reply(frameMedia('Hasil Bypass Link', lines.join('\n')))
           await ctx.react('✅')
         } catch (err) {
           logger.warn({ err, rawUrl }, 'bypass: failed')
@@ -300,7 +301,7 @@ export const downloaderPlugin: Plugin = {
 
           msg += `_Catatan: Langsung unduh atau streaming via direct link di atas._`
 
-          await ctx.reply(msg)
+          await ctx.reply(frameMedia('TeraBox', msg))
           await ctx.react('✅')
         } catch (err) {
           logger.warn({ err, rawUrl }, 'terabox: failed')

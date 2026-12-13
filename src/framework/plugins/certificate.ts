@@ -5,6 +5,7 @@
 
 import type { CommandContext, Plugin, PluginContext } from '../contracts.js'
 import { generateAllysseaCertificate } from '../../services/certificate-generator.js'
+import { frameTools, mediaCaption, toolsError } from '../../services/category-templates.js'
 
 export const certificatePlugin: Plugin = {
   name: 'certificate',
@@ -21,7 +22,7 @@ export const certificatePlugin: Plugin = {
       handler: async (ctx: CommandContext) => {
         const input = ctx.args.join(' ').trim()
         if (!input || !input.includes('|')) {
-          await ctx.reply(
+          await ctx.reply(frameTools('Piagam Penghargaan',
             [
               '📜 *Format Pembuatan Piagam Penghargaan Allyssea*',
               '',
@@ -30,7 +31,7 @@ export const certificatePlugin: Plugin = {
               '• `!piagam Cyrus | Juara 1 Turnamen Catur Akbar Allyssea`',
               '• `!piagam Valerius | Prajurit Kehormatan Faksi Aethelgard`',
               '• `!piagam Elena | Kontributor Terbaik Acara Musim Semi`',
-            ].join('\n'),
+            ].join('\n'), { footer: true }),
           )
           return
         }
@@ -68,14 +69,14 @@ export const certificatePlugin: Plugin = {
             data: certBytes,
             mimeType: 'application/pdf',
             fileName,
-            caption: `🎓 *Piagam Penghargaan Resmi Allyssea*\nDiterbitkan dengan penuh kehormatan untuk *${recipientName}*.`,
+            caption: mediaCaption('Piagam Penghargaan', [`🎓 Diterbitkan dengan penuh kehormatan untuk *${recipientName}*.`]),
           })
 
           await ctx.react('✅')
         } catch (err) {
           ctx.logger.error({ err }, 'failed generating certificate pdf')
           await ctx.react('❌')
-          await ctx.reply('Gagal menerbitkan piagam penghargaan. Silakan coba lagi.')
+          await ctx.reply(toolsError('Gagal menerbitkan piagam penghargaan. Silakan coba lagi.'))
         }
       },
     })

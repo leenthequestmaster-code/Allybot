@@ -5,6 +5,7 @@ import {
   defaultDownloadYouTubeMedia,
 } from './media-common.js'
 import { resolveMedia as defaultResolveMedia, fetchMediaBuffer as defaultFetchMediaBuffer, extractMediaUrl } from '../../services/multidl.js'
+import { mediaCaption } from '../../services/category-templates.js'
 
 export type YouTubeDownloaderFn = (url: string, kind: 'audio' | 'video') => Promise<{ data: Uint8Array; mimeType: string; fileName: string; kind: 'audio' | 'video' }>
 
@@ -56,6 +57,7 @@ export function registerMediaDownloaderCommands(
               data: result.data,
               mimeType: result.mimeType,
               fileName: 'audio.m4a',
+              caption: mediaCaption('YouTube Audio', [url]),
             })
             quotaService?.commitQuota(senderJid, 'downloader')
           } catch (error) {
@@ -99,6 +101,7 @@ export function registerMediaDownloaderCommands(
               data: result.data,
               mimeType: result.mimeType,
               fileName: 'video.mp4',
+              caption: mediaCaption('YouTube Video', [url]),
             })
             quotaService?.commitQuota(senderJid, 'downloader')
           } catch (error) {
@@ -152,6 +155,7 @@ export function registerMediaDownloaderCommands(
               data: result.data,
               mimeType: result.mimeType,
               fileName: kind === 'audio' ? 'audio.mp3' : 'video.mp4',
+              caption: mediaCaption(kind === 'audio' ? 'YouTube Audio' : 'YouTube Video', [url]),
             })
             quotaService?.commitQuota(senderJid, 'downloader')
           } catch (error) {
@@ -214,7 +218,7 @@ export function registerMediaDownloaderCommands(
               kind: 'video',
               data: new Uint8Array(buf),
               mimeType: 'video/mp4',
-              caption: captionParts.join('\n'),
+              caption: mediaCaption('TikTok', captionParts.length ? captionParts : ['Video tanpa watermark']),
             })
             quotaService?.commitQuota(senderJid, 'downloader')
           } catch (error) {
@@ -276,6 +280,7 @@ export function registerMediaDownloaderCommands(
               data: new Uint8Array(buf),
               mimeType: 'audio/mp4',
               fileName: `${info.id || 'tiktok_audio'}.mp3`,
+              caption: mediaCaption('TikTok Audio', [info.title?.slice(0, 100) || 'Audio TikTok']),
             })
             quotaService?.commitQuota(senderJid, 'downloader')
           } catch (error) {

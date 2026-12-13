@@ -1,6 +1,7 @@
 import { readFileSync } from 'fs'
 import { resolve } from 'path'
 import type { Plugin, PluginContext, CommandContext, CoreMessage, WhatsAppPort } from '../contracts.js'
+import { frameTools } from '../../services/category-templates.js'
 import { sendLink, verifyLink, ampremRateLimitTrips } from '../../services/verify-api.js'
 import { setSession, getSession, clearSession } from '../../services/verify-session.js'
 import {
@@ -263,7 +264,7 @@ export function createVerifyPlugin(whatsapp: WhatsAppPort): Plugin {
             const reply = link
               ? `Magic link terkirim. Paste link ini ke chat:\n${link}`
               : 'Magic link terkirim. Cek inbox / spam, lalu paste link-nya ke sini.'
-            await ctx.reply(reply)
+            await ctx.reply(frameTools('Alight Motion', reply))
           } else {
             await ctx.reply(result.message)
           }
@@ -382,12 +383,12 @@ export function createVerifyPlugin(whatsapp: WhatsAppPort): Plugin {
           if (verified.status) {
             verifiedOk = true
             markAccountVerified(senderJid, box.email)
-            await ctx.reply(
+            await ctx.reply(frameTools('Alight Motion',
               `Verifikasi berhasil. Akun aktif.\n\nAkun: ${box.email}\n\nBuat login ke aplikasi:\n1. Buka Alight Motion di HP\n2. Ketuk Sign In / Masuk\n3. Masukkan email ini: ${box.email}\n4. Balik ke sini, jalankan:\n!am login ${box.email}\n\nPENTING: jangan jalankan !am login sebelum Sign In di app — link lama sudah tidak berlaku.
 
 ${inboxRetentionNote(box.provider, box.email)}
 Setelah login, segera ganti email akun ke email pribadimu (Settings -> Account -> Change Email); kode/link verifikasi ganti email bisa diambil dari !am inbox ${box.email} selama masa simpan.`,
-            )
+            ))
           } else {
             await ctx.reply(verified.message)
           }
@@ -581,9 +582,9 @@ Setelah login, segera ganti email akun ke email pribadimu (Settings -> Account -
           { provider: acc.provider, n: links.length, via: 'login' },
           'amprem login run',
         )
-        await ctx.reply(
+        await ctx.reply(frameTools('Alight Motion',
           `Link login Alight Motion:\n${links.join('\n\n')}\n\nBuka link ini di device yang mau login.\n\nSetelah login di app: Settings -> Account -> Change Email, ganti ke email pribadimu. Akun jadi permanen tanpa butuh bot lagi.`,
-        )
+        ))
         return true
       }
 
@@ -693,9 +694,9 @@ Setelah login, segera ganti email akun ke email pribadimu (Settings -> Account -
           { provider: acc.provider, n: links.length, via: 'login-wait' },
           'amprem login run',
         )
-        await ctx.reply(
+        await ctx.reply(frameTools('Alight Motion',
           `Link login Alight Motion:\n${links.join('\n\n')}\n\nBuka link ini di device yang mau login.\n\nSetelah login di app: Settings -> Account -> Change Email, ganti ke email pribadimu. Akun jadi permanen tanpa butuh bot lagi.`,
-        )
+        ))
         return true
       }
 

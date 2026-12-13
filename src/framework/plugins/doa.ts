@@ -1,5 +1,6 @@
 import type { Plugin, PluginContext, CommandContext } from '../contracts.js'
 import { DOA_LIST } from '../../services/doa-data.js'
+import { frameUtility } from '../../services/category-templates.js'
 
 export const doaPlugin: Plugin = {
   name: 'doa',
@@ -20,7 +21,7 @@ export const doaPlugin: Plugin = {
         const listKategori = Array.from(kategoriSet).join(', ')
 
         if (!query) {
-          await ctx.reply(`Ketik ID atau kategorinya ya.\n\n📚 *Kategori yang ada:*\n_${listKategori}_\n\nContoh: \`!doa sebelum-tidur\` (spesifik) atau \`!doa tidur\` (random dari kategori)`)
+          await ctx.reply(frameUtility('Doa Harian', `• Ketik ID atau kategorinya ya.\n\n📚 *Kategori yang ada:*\n_${listKategori}_\n\nContoh: \`!doa sebelum-tidur\` (spesifik) atau \`!doa tidur\` (random dari kategori)`))
           return
         }
 
@@ -40,16 +41,15 @@ export const doaPlugin: Plugin = {
         // Kalau match banyak (kategori), ambil satu random
         const selected = matched[Math.floor(Math.random() * matched.length)]
 
-        const message = [
-          '*Doa Harian*',
+        const message = frameUtility('Doa Harian', [
           `• *Judul* : ${selected.judul}`,
           `${selected.arab}`,
           '',
           `_${selected.latin}_`,
           '',
           `> "${selected.arti}"`,
-          `*Sumber* : ${selected.sumber}`,
-        ].join('\n')
+          `◦ *Sumber* : ${selected.sumber}`,
+        ].join('\n'))
                         
         await ctx.reply(message)
       },

@@ -9,6 +9,7 @@ import type { ChatHistoryService } from '../../services/chat-history-service.js'
 import { classifyAiError, DailyUsageLimitError, DAILY_USAGE_LIMIT_MESSAGE, formatRateLimitWait } from '../../services/rate-limit-gate.js'
 import { sanitizeAiOutput } from '../../services/output-sanitizer.js'
 import { parseRecapDateRange } from '../../services/natural-time.js'
+import { frameTools } from '../../services/category-templates.js'
 
 const REKAP_COMMAND_COOLDOWN_MS = 20_000
 
@@ -225,16 +226,12 @@ export function createRekapPlugin(whatsapp: any, options: RekapPluginOptions = {
               )
             }
 
-            const formatted = [
-              '*Allybot Rekap*',
-              '────────────────────────',
-              `• Periode    : ${messages.length} pesan (${fmtDateTime(firstMsg.timestamp)} - ${fmtDateTime(lastMsg.timestamp)} WIB)`,
-              `• Partisipan : ${participants.length} anggota (${participants.slice(0, 4).join(', ')}${participants.length > 4 ? '...' : ''})`,
-              '────────────────────────',
+            const formatted = frameTools('Allybot Rekap', [
+              `▹ Periode    : ${messages.length} pesan (${fmtDateTime(firstMsg.timestamp)} - ${fmtDateTime(lastMsg.timestamp)} WIB)`,
+              `· Partisipan : ${participants.length} anggota (${participants.slice(0, 4).join(', ')}${participants.length > 4 ? '...' : ''})`,
+              '──────────────────',
               sanitizedSummary.text.trim(),
-              '────────────────────────',
-              '*© Allyssea Roleplay Community*',
-            ].join('\n')
+            ].join('\n'), { footer: true })
 
             await commandContext.reply(formatted)
           } catch (error) {

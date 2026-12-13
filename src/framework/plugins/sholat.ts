@@ -1,6 +1,7 @@
 import type { Plugin, PluginContext, CommandContext } from '../contracts.js'
 import { getJadwal } from '../../services/sholat-api.js'
 import { subscribe, unsubscribe, setKota, getStatus } from '../../services/sholat-subs.js'
+import { frameUtility } from '../../services/category-templates.js'
 
 function isOwner(ctx: CommandContext): boolean {
   if (!ctx.message.senderJid || !ctx.config.botOwnerJid) return false
@@ -44,13 +45,11 @@ export const sholatPlugin: Plugin = {
             await ctx.reply('Grup ini belum ngaktifin reminder sholat.')
             return
           }
-          const message = [
-            '*Status Reminder*',
+          const message = frameUtility('Status Reminder Sholat', [
             `• *Kota*   : ${status.kota.toUpperCase()}`,
-            `• *Status* : ${status.enabled ? 'Aktif' : 'Nonaktif'}`,
+            `◦ *Status* : ${status.enabled ? 'Aktif' : 'Nonaktif'}`,
             '_Adzan otomatis nyala di grup ini._',
-            '*© Allyssea Roleplay Community*',
-          ].join('\n')
+          ].join('\n'), { footer: true })
           await ctx.reply(message)
           return
         }
@@ -83,7 +82,7 @@ export const sholatPlugin: Plugin = {
           }
 
           await subscribe(groupJid, kota, ctx.message.senderJid || '')
-          await ctx.reply(`✅ Reminder sholat aktif buat grup ini.\n📍 Kota: ${kota.toUpperCase()}\n\nAdzan & quote bakal dikirim tiap masuk waktu sholat.\nMatiinnya pakai: \`!sholat unsubscribe\` (khusus admin)`)
+          await ctx.reply(frameUtility('Reminder Sholat', `• ✅ Reminder sholat aktif buat grup ini.\n📍 Kota: ${kota.toUpperCase()}\n\nAdzan & quote bakal dikirim tiap masuk waktu sholat.\nMatiinnya pakai: \`!sholat unsubscribe\` (khusus admin)`))
           return
         }
 
@@ -109,7 +108,7 @@ export const sholatPlugin: Plugin = {
           try {
              await getJadwal(kota) // Validate
              await setKota(groupJid, kota)
-             await ctx.reply(`✅ Kota reminder sholat udah diganti ke: ${kota.toUpperCase()}`)
+             await ctx.reply(frameUtility('Reminder Sholat', `• ✅ Kota reminder sholat udah diganti ke: ${kota.toUpperCase()}`))
           } catch (e: any) {
              await ctx.reply(e.message || 'Gagal ngecek kota.')
           }
@@ -130,7 +129,7 @@ export const sholatPlugin: Plugin = {
           }
 
           await unsubscribe(groupJid)
-          await ctx.reply('❎ Reminder sholat buat grup ini udah dimatikan.')
+          await ctx.reply(frameUtility('Reminder Sholat', '• ❎ Reminder sholat buat grup ini udah dimatikan.'))
           return
         }
 
@@ -146,7 +145,7 @@ export const sholatPlugin: Plugin = {
             return
           }
           await unsubscribe(targetJid)
-          await ctx.reply(`✅ Reminder sholat grup ${targetJid} sukses di-reset.`)
+          await ctx.reply(frameUtility('Reminder Sholat', `• ✅ Reminder sholat grup ${targetJid} sukses di-reset.`))
           return
         }
 
@@ -162,18 +161,16 @@ export const sholatPlugin: Plugin = {
           const now = new Date()
           const tgl = now.toLocaleDateString('id-ID', { weekday: 'long', year: 'numeric', month: 'long', day: 'numeric' })
           
-          const message = [
-            '*Jadwal Sholat*',
+          const message = frameUtility('Jadwal Sholat', [
             `• *Kota* : ${query.toUpperCase()}`,
-            `• *Hari* : ${tgl}`,
+            `◦ *Hari* : ${tgl}`,
             `• *Imsak*   : ${jadwal.imsak}`,
             `• *Subuh*   : ${jadwal.subuh}`,
             `• *Dzuhur*  : ${jadwal.dzuhur}`,
             `• *Ashar*   : ${jadwal.ashar}`,
             `• *Maghrib* : ${jadwal.maghrib}`,
             `• *Isya*    : ${jadwal.isya}`,
-            '*© Allyssea Roleplay Community*',
-          ].join('\n')
+          ].join('\n'), { footer: true })
                           
           await ctx.reply(message)
         } catch (err: any) {

@@ -70,6 +70,7 @@ import {
   replyStructured,
   sanitizeModelText,
 } from '../../services/output-formatter.js'
+import { frameTools, mediaCaption } from '../../services/category-templates.js'
 
 const AI_COMMAND_COOLDOWN_MS = 3_000
 
@@ -164,7 +165,7 @@ export const LOCKED_MANUAL_ONLY_COMMANDS = AGENT_DISPATCH_EXCLUDED_COMMANDS
 const PRIVILEGED_CATEGORIES = AGENT_DISPATCH_EXCLUDED_CATEGORIES
 
 function usage(context: CommandContext): string {
-  return [
+  return frameTools('Chlona (Omni)', [
     "*Chlona (Omni)*",
     `Format: ${context.prefix}ai <pertanyaan atau instruksi>`,
     `Atau tag *@Chlona <pesan>* / ketik *Chlona <pesan>* / reply langsung`,
@@ -176,18 +177,16 @@ function usage(context: CommandContext): string {
     "• Terjemahan      : `!ai terjemahkan ke Jepang: Halo`",
     "• Ringkas         : reply pesan + `!ai ringkas intinya`",
     "• Analisis Foto   : kirim/reply foto + `!ai foto ini tentang apa?`",
-    "*© Allyssea Roleplay Community*",
-  ].join("\n")
+  ].join("\n"), { footer: true })
 }
 
 function vnUsage(context: CommandContext): string {
-  return [
+  return frameTools('Chlona (Voice Note)', [
     "*Chlona (Voice Note)*",
     `Format: ${context.prefix}vn <pertanyaan atau instruksi>`,
     "Sama seperti `!ai`, tapi jawabannya dikirim sebagai pesan suara.",
     `Contoh: ${context.prefix}vn ceritakan dongeng singkat sebelum tidur`,
-    "*© Allyssea Roleplay Community*",
-  ].join("\n")
+  ].join("\n"), { footer: true })
 }
 
 function pipeInput(context: CommandContext): { target: string; text: string } | undefined {
@@ -2210,7 +2209,7 @@ export function createAiPlugin(options: AiPluginOptions = {}): Plugin {
           }
           try {
             const response = await handler(`Terjemahkan teks berikut ke bahasa ${input.target}. Pertahankan makna dan jangan menambahkan penjelasan:\n${input.text}`, { senderJid: commandContext.message.senderJid ?? commandContext.message.remoteJid })
-            await commandContext.reply(`🌐 *Terjemahan*\n${formatToWhatsApp(sanitizeReply(response, commandContext.logger))}`)
+            await commandContext.reply(frameTools('Terjemahan', `🌐 *Terjemahan*\n${formatToWhatsApp(sanitizeReply(response, commandContext.logger))}`))
           } catch (error) {
             commandContext.logger.warn({ errorName: error instanceof Error ? error.name : 'UnknownError' }, 'translate command failed safely')
             await commandContext.reply(safeFailureMessage(error))
@@ -2235,7 +2234,7 @@ export function createAiPlugin(options: AiPluginOptions = {}): Plugin {
           }
           try {
             const response = await handler(`Ringkas teks berikut menjadi beberapa kalimat singkat dalam bahasa Indonesia. Jangan menambahkan fakta baru:\n${text}`, { senderJid: commandContext.message.senderJid ?? commandContext.message.remoteJid })
-            await commandContext.reply(`📝 *Ringkasan*\n${formatToWhatsApp(sanitizeReply(response, commandContext.logger))}`)
+            await commandContext.reply(frameTools('Ringkasan', `📝 *Ringkasan*\n${formatToWhatsApp(sanitizeReply(response, commandContext.logger))}`))
           } catch (error) {
             commandContext.logger.warn({ errorName: error instanceof Error ? error.name : 'UnknownError' }, 'summarize command failed safely')
             await commandContext.reply(safeFailureMessage(error))
@@ -2264,7 +2263,7 @@ export function createAiPlugin(options: AiPluginOptions = {}): Plugin {
           }
           try {
             const response = await handler(`Analisis teks berikut dan tentukan apakah ditulis oleh AI atau manusia. Berikan skor kepercayaan 0-100% dan alasan singkat:\n\n${text}`, { senderJid: commandContext.message.senderJid ?? commandContext.message.remoteJid })
-            await commandContext.reply(`🔍 *AI Detection*\n${formatToWhatsApp(sanitizeReply(response, commandContext.logger))}`)
+            await commandContext.reply(frameTools('AI Detection', `🔍 *AI Detection*\n${formatToWhatsApp(sanitizeReply(response, commandContext.logger))}`))
           } catch (error) {
             commandContext.logger.warn({ errorName: error instanceof Error ? error.name : 'UnknownError' }, 'AI detection failed safely')
             await commandContext.reply(safeFailureMessage(error))
@@ -2435,7 +2434,7 @@ export function createAiPlugin(options: AiPluginOptions = {}): Plugin {
               commandContext.logger.info({ source: result.source, refs: imageBuffers.length }, '[img] generated')
 
               if (commandContext.whatsapp.sendMedia || commandContext.whatsapp.sendMediaAlbum) {
-                await deliverGeneratedImages(commandContext, result, 'Status: Berhasil\nGambar selesai diproses.')
+                await deliverGeneratedImages(commandContext, result, mediaCaption('Gambar AI', ['Status: Berhasil', 'Gambar selesai diproses.']))
                 quotaService?.commitQuota(senderJid, 'ai_image')
                 await commandContext.react('✅')
               } else {
@@ -2518,7 +2517,7 @@ export function createAiPlugin(options: AiPluginOptions = {}): Plugin {
             })
             commandContext.logger.info({ source: result.source }, '[img] generated')
             if (commandContext.whatsapp.sendMedia || commandContext.whatsapp.sendMediaAlbum) {
-              await deliverGeneratedImages(commandContext, result, 'Status: Berhasil\nGambar selesai dibuat.')
+              await deliverGeneratedImages(commandContext, result, mediaCaption('Gambar AI', ['Status: Berhasil', 'Gambar selesai dibuat.']))
               quotaService?.commitQuota(senderJid, 'ai_image')
               await commandContext.react('✅')
             } else {
@@ -2587,7 +2586,7 @@ export function createAiPlugin(options: AiPluginOptions = {}): Plugin {
             await replyStructured(
               commandContext,
               { kind: 'ai', title: 'Analisis Gambar', emoji: '🔍', text: result },
-              `🤖 *Analisis Gambar (AI Vision):*\n\n${sanitizedResult}`,
+              frameTools('Analisis Gambar', `🤖 *Analisis Gambar (AI Vision):*\n\n${sanitizedResult}`),
             )
           } catch (error) {
             commandContext.logger.warn({ errorName: error instanceof Error ? error.name : 'UnknownError' }, 'img2text command failed')
@@ -2645,7 +2644,7 @@ export function createAiPlugin(options: AiPluginOptions = {}): Plugin {
             await replyStructured(
               commandContext,
               { kind: 'ai', title: 'Hasil Ekstraksi Teks (OCR)', emoji: '🔍', text: result },
-              `🔍 *Hasil Ekstraksi Teks (OCR):*\n\n${sanitizedResult}`,
+              frameTools('Hasil OCR', `🔍 *Hasil Ekstraksi Teks (OCR):*\n\n${sanitizedResult}`),
             )
           } catch (error) {
             commandContext.logger.warn({ errorName: error instanceof Error ? error.name : 'UnknownError' }, 'ocr command failed')

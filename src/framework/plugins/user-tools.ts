@@ -9,6 +9,7 @@
 
 import type { CommandContext, Plugin, PluginContext } from '../contracts.js'
 import type { NoteService } from '../../services/note-service.js'
+import { frameTools, toolsError } from '../../services/category-templates.js'
 
 const KURS_CACHE_TTL_MS = 60 * 60 * 1_000
 const KURS_FETCH_TIMEOUT_MS = 8_000
@@ -358,7 +359,7 @@ export function createUserToolsPlugin(options: UserToolsPluginOptions = {}): Plu
         handler: async (ctx: CommandContext) => {
           const args = ctx.args.map((a) => a.trim()).filter(Boolean)
           if (args.length === 0) {
-            await ctx.reply([
+            await ctx.reply(frameTools('Konverter Kurs', [
               '💱 *Konverter Kurs Mata Uang (!kurs)*',
               '',
               'Contoh penggunaan:',
@@ -366,7 +367,7 @@ export function createUserToolsPlugin(options: UserToolsPluginOptions = {}): Plu
               `• \`${ctx.prefix}kurs 50rb jpy idr\``,
               `• \`${ctx.prefix}kurs 15 usd\` _(otomatis ke IDR)_`,
               `• \`${ctx.prefix}kurs usd idr\` _(cek rate 1 USD)_`,
-            ].join('\n'))
+            ].join('\n')))
             return
           }
 
@@ -403,16 +404,16 @@ export function createUserToolsPlugin(options: UserToolsPluginOptions = {}): Plu
             }
 
             const converted = amount * rate
-            await ctx.reply([
+            await ctx.reply(frameTools('Konversi Kurs', [
               '💱 *Konversi Kurs*',
               '',
               `• *${formatCurrencyAmount(amount, fromRaw)} ${fromRaw}* = *${formatCurrencyAmount(converted, toRaw)} ${toRaw}*`,
               `• Rate: 1 ${fromRaw} = ${formatCurrencyAmount(rate, toRaw)} ${toRaw}`,
               `_Sumber: ${entry.source}_`,
-            ].join('\n'))
+            ].join('\n')))
           } catch (error) {
             const msg = error instanceof Error ? error.message : 'Gagal mengambil data kurs.'
-            await ctx.reply(`⚠️ ${msg}`)
+            await ctx.reply(toolsError(msg))
           }
         },
       })
@@ -443,7 +444,7 @@ export function createUserToolsPlugin(options: UserToolsPluginOptions = {}): Plu
           if (!rawInput) {
             const notes = noteService.listNotes(userJid)
             if (notes.length === 0) {
-              await ctx.reply([
+              await ctx.reply(frameTools('Catatan Pribadi', [
                 '📝 *Catatan Pribadi Kamu Masih Kosong*',
                 '',
                 'Cara menyimpan:',
@@ -451,7 +452,7 @@ export function createUserToolsPlugin(options: UserToolsPluginOptions = {}): Plu
                 `• Atau ketik \`${ctx.prefix}note <judul> | <isi>\``,
                 '',
                 `Perintah lain: \`${ctx.prefix}note <judul>\` | \`${ctx.prefix}note cari <kata>\` | \`${ctx.prefix}note del <id>\``,
-              ].join('\n'))
+              ].join('\n')))
               return
             }
 
@@ -460,13 +461,13 @@ export function createUserToolsPlugin(options: UserToolsPluginOptions = {}): Plu
               const ellipsis = n.content.length > 42 ? '…' : ''
               return `• \`#${n.id}\` *${n.title}* — ${preview}${ellipsis}`
             })
-            await ctx.reply([
+            await ctx.reply(frameTools('Catatan Pribadi', [
               `📝 *Catatan Pribadi (${notes.length})*`,
               '',
               ...lines,
               '',
               `Buka: \`${ctx.prefix}note <judul/id>\` · Hapus: \`${ctx.prefix}note del <id>\``,
-            ].join('\n'))
+            ].join('\n')))
             return
           }
 
@@ -484,7 +485,7 @@ export function createUserToolsPlugin(options: UserToolsPluginOptions = {}): Plu
               await ctx.reply(`Catatan "${rest}" tidak ditemukan di daftar milikmu.`)
               return
             }
-            await ctx.reply(`🗑️ Catatan *${deleted.title}* (\`#${deleted.id}\`) berhasil dihapus.`)
+            await ctx.reply(frameTools('Catatan Pribadi', `▹ 🗑️ Catatan *${deleted.title}* (\`#${deleted.id}\`) berhasil dihapus.`))
             return
           }
 
@@ -499,11 +500,11 @@ export function createUserToolsPlugin(options: UserToolsPluginOptions = {}): Plu
               await ctx.reply(`Tidak ada catatan yang cocok dengan "${rest}".`)
               return
             }
-            await ctx.reply([
+            await ctx.reply(frameTools('Catatan Pribadi', [
               `🔎 *Hasil Pencarian Catatan: ${rest}*`,
               '',
               ...found.map((n) => `• \`#${n.id}\` *${n.title}* — ${n.content.replace(/\s+/g, ' ').slice(0, 45)}`),
-            ].join('\n'))
+            ].join('\n')))
             return
           }
 
@@ -519,7 +520,7 @@ export function createUserToolsPlugin(options: UserToolsPluginOptions = {}): Plu
               return
             }
             const verb = result.updated ? 'diperbarui' : 'disimpan'
-            await ctx.reply(`✅ Catatan *${result.note.title}* (\`#${result.note.id}\`) berhasil ${verb}.`)
+            await ctx.reply(frameTools('Catatan Pribadi', `▹ ✅ Catatan *${result.note.title}* (\`#${result.note.id}\`) berhasil ${verb}.`))
             return
           }
 
@@ -531,25 +532,22 @@ export function createUserToolsPlugin(options: UserToolsPluginOptions = {}): Plu
               return
             }
             const verb = result.updated ? 'diperbarui' : 'disimpan'
-            await ctx.reply(`✅ Pesan berhasil ${verb} ke catatan *${result.note.title}* (\`#${result.note.id}\`).`)
+            await ctx.reply(frameTools('Catatan Pribadi', `▹ ✅ Pesan berhasil ${verb} ke catatan *${result.note.title}* (\`#${result.note.id}\`).`))
             return
           }
 
           // Otherwise: read note by id or title
           const note = noteService.getNote(userJid, rawInput)
           if (!note) {
-            await ctx.reply([
-              `Catatan *"${rawInput}"* belum ada.`,
-              `Untuk menyimpan, balas pesan dengan \`${ctx.prefix}note ${rawInput}\` atau ketik \`${ctx.prefix}note ${rawInput} | isi catatan\`.`,
-            ].join('\n'))
+            await ctx.reply(toolsError(`Catatan *"${rawInput}"* belum ada. Untuk menyimpan, balas pesan dengan \`${ctx.prefix}note ${rawInput}\`.`))
             return
           }
 
-          await ctx.reply([
+          await ctx.reply(frameTools('Catatan Pribadi', [
             `📌 *${note.title}* (\`#${note.id}\`)`,
             '',
             note.content,
-          ].join('\n'))
+          ].join('\n')))
         },
       })
 
@@ -568,13 +566,13 @@ export function createUserToolsPlugin(options: UserToolsPluginOptions = {}): Plu
 
           if (args.length === 0) {
             const lines = DEFAULT_TZ_LIST.map((item) => `• *${item.label.padEnd(7, ' ')}* : ${formatTimeInZone(now, item.zone)}`)
-            await ctx.reply([
+            await ctx.reply(frameTools('Jam Dunia', [
               '🕒 *Jam Dunia Saat Ini*',
               '',
               ...lines,
               '',
               `Konversi jam: \`${ctx.prefix}tz 20:00 WIB\` atau \`${ctx.prefix}tz 8pm EST ke WIB\``,
-            ].join('\n'))
+            ].join('\n')))
             return
           }
 
@@ -582,7 +580,7 @@ export function createUserToolsPlugin(options: UserToolsPluginOptions = {}): Plu
           if (args.length === 1) {
             const singleZone = resolveTimezone(args[0])
             if (singleZone) {
-              await ctx.reply(`🕒 *${singleZone.label}* (${singleZone.zone}):\n${formatTimeInZone(now, singleZone.zone)}`)
+              await ctx.reply(frameTools('Zona Waktu', `▹ 🕒 *${singleZone.label}* (${singleZone.zone}):\n· ${formatTimeInZone(now, singleZone.zone)}`))
               return
             }
           }
@@ -620,12 +618,12 @@ export function createUserToolsPlugin(options: UserToolsPluginOptions = {}): Plu
               await ctx.reply(`Zona waktu tujuan *"${targetTokenRaw}"* tidak dikenali.`)
               return
             }
-            await ctx.reply([
+            await ctx.reply(frameTools('Konversi Zona Waktu', [
               '🕒 *Konversi Zona Waktu*',
               '',
               `• Asal (*${sourceTz.label}*) : ${formatTimeInZone(instant, sourceTz.zone)}`,
               `• Tujuan (*${targetTz.label}*) : *${formatTimeInZone(instant, targetTz.zone)}*`,
-            ].join('\n'))
+            ].join('\n')))
             return
           }
 
@@ -638,11 +636,11 @@ export function createUserToolsPlugin(options: UserToolsPluginOptions = {}): Plu
             return `${prefix} *${t.label}* : ${formatTimeInZone(instant, t.zone)}`
           })
 
-          await ctx.reply([
+          await ctx.reply(frameTools('Konversi Zona Waktu', [
             `🕒 *Konversi dari ${String(clock.hour).padStart(2, '0')}:${String(clock.minute).padStart(2, '0')} ${sourceTz.label}*`,
             '',
             ...lines,
-          ].join('\n'))
+          ].join('\n')))
         },
       })
 
@@ -679,14 +677,14 @@ export function createUserToolsPlugin(options: UserToolsPluginOptions = {}): Plu
           if (results.length === 1) {
             const item = results[0]
             if (item.removedParams.length === 0) {
-              await ctx.reply(`✨ Link sudah bersih (tidak ada parameter tracker):\n${item.cleaned}`)
+              await ctx.reply(frameTools('Bersihkan Link', `▹ ✨ Link sudah bersih (tidak ada parameter tracker):\n${item.cleaned}`))
               return
             }
-            await ctx.reply([
+            await ctx.reply(frameTools('Bersihkan Link', [
               `🧹 *Link Dibersihkan* (${item.removedParams.length} tracker dihapus: \`${item.removedParams.join(', ')}\`)`,
               '',
               item.cleaned,
-            ].join('\n'))
+            ].join('\n')))
             return
           }
 
@@ -696,7 +694,7 @@ export function createUserToolsPlugin(options: UserToolsPluginOptions = {}): Plu
               : '(sudah bersih)'
             return `${idx + 1}. ${info}\n${item.cleaned}`
           })
-          await ctx.reply(['🧹 *Hasil Pembersihan Link*', '', ...lines].join('\n\n'))
+          await ctx.reply(frameTools('Bersihkan Link', ['🧹 *Hasil Pembersihan Link*', '', ...lines].join('\n\n')))
         },
       })
     },

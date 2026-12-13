@@ -8,6 +8,7 @@ import { setStickerExif } from '../../services/sticker-exif.js'
 import { VisualCardService } from '../../services/visual-card-service.js'
 import { writeFile, unlink } from 'node:fs/promises'
 import { randomInt } from 'node:crypto'
+import { frameTools, mediaCaption } from '../../services/category-templates.js'
 
 export function registerMediaCardCommands(context: PluginContext): void {
       context.commands.register({
@@ -53,7 +54,7 @@ export function registerMediaCardCommands(context: PluginContext): void {
                 kind: 'image',
                 data: new Uint8Array(png),
                 mimeType: 'image/png',
-                caption: 'brat',
+                caption: mediaCaption('Brat', ['brat']),
               })
             }
           } catch (error) {
@@ -164,6 +165,7 @@ export function registerMediaCardCommands(context: PluginContext): void {
                 data: new Uint8Array(data),
                 mimeType: 'video/mp4',
                 gifPlayback: true,
+                caption: mediaCaption('Brat Video', ['brat']),
               })
             } else {
               await commandContext.whatsapp.sendMedia(commandContext.message.remoteJid, {
@@ -446,7 +448,7 @@ export function registerMediaCardCommands(context: PluginContext): void {
               kind: 'image',
               data: new Uint8Array(png),
               mimeType: 'image/png',
-              caption: `*iOS Quote Chat* — ${senderName}`,
+              caption: mediaCaption('iOS Quote Chat', [`*iOS Quote Chat* — ${senderName}`]),
             })
           }
         } catch (error) {
@@ -566,7 +568,7 @@ export function registerMediaCardCommands(context: PluginContext): void {
               kind: 'image',
               data: new Uint8Array(png),
               mimeType: 'image/png',
-              caption: `*Postingan X* — @${handle}`,
+              caption: mediaCaption('Postingan X', [`*Postingan X* — @${handle}`]),
             })
           } catch (error) {
             commandContext.logger.warn({ errorName: error instanceof Error ? error.name : 'UnknownError' }, 'tweet command failed')
@@ -663,7 +665,7 @@ export function registerMediaCardCommands(context: PluginContext): void {
               },
             })
 
-            const caption = [
+            const caption = frameTools('Profil Sosial', [
               '*TIKTOK PROFILE*',
               `• *Nama* : ${userInfo.nickname || username}`,
               `• *Username* : @${userInfo.uniqueId || username} ${userInfo.verified ? '✓' : ''}`,
@@ -674,7 +676,7 @@ export function registerMediaCardCommands(context: PluginContext): void {
               userInfo.signature ? `📝 *Bio:*\n${userInfo.signature}` : '',
               `🔗 https://tiktok.com/@${userInfo.uniqueId || username}`,
               '*© Allyssea Stalker Suite*',
-            ].filter(Boolean).join('\n')
+            ].filter(Boolean).join('\n'))
 
             await commandContext.whatsapp.sendMedia(commandContext.message.remoteJid, {
               kind: 'image',
@@ -821,7 +823,7 @@ export function registerMediaCardCommands(context: PluginContext): void {
               },
             })
 
-            const caption = [
+            const caption = frameTools('Profil Sosial', [
               '*INSTAGRAM PROFILE*',
               `• *Nama* : ${profileData.fullName}`,
               `• *Username* : @${profileData.username} ${profileData.verified ? '✓' : ''}`,
@@ -831,7 +833,7 @@ export function registerMediaCardCommands(context: PluginContext): void {
               profileData.bio ? `📝 *Bio:*\n${profileData.bio}` : '',
               `🔗 https://instagram.com/${profileData.username}`,
               '*© Allyssea Stalker Suite*',
-            ].filter(Boolean).join('\n')
+            ].filter(Boolean).join('\n'))
 
             await commandContext.whatsapp.sendMedia(commandContext.message.remoteJid, {
               kind: 'image',

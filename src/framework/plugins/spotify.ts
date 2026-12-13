@@ -11,6 +11,7 @@ import { runOnce, stats as queueStats } from '../../services/music-queue.js'
 import { initMusic, searchAndDownload, MusicError } from '../../services/music-service.js'
 import { withTyping } from '../typing-helper.js'
 import { formatQuotaLimitMessage, type QuotaService } from '../../services/quota-service.js'
+import { frameTools, mediaCaption, toolsError } from '../../services/category-templates.js'
 
 // ─── Helpers ──────────────────────────────────────────────────────────────────
 
@@ -203,16 +204,17 @@ export const spotifyPlugin: Plugin = {
           const quotaDisplay = quotaAfter.quota === 999999 ? '∞' : String(quotaAfter.quota)
           const yearStr = result.year ? ` (${result.year})` : ''
           const genreStr = result.genre ? ` • ${result.genre}` : ''
-          const caption =
-            `*${result.trackName}*\n` +
-            `${result.artist} · ${result.album}${yearStr}\n` +
-            `${formatMs(result.durationMs)}${genreStr} · ${formatMs(elapsed)} · ${quotaAfter.used + 1}/${quotaDisplay}`
+          const caption = mediaCaption('Spotify', [
+            `*${result.trackName}*`,
+            `${result.artist} · ${result.album}${yearStr}`,
+            `${formatMs(result.durationMs)}${genreStr} · ${formatMs(elapsed)} · ${quotaAfter.used + 1}/${quotaDisplay}`,
+          ])
 
           await ctx.reply(caption)
 
           // Lirik dikirim sebagai pesan terpisah agar tidak terpotong
           if (result.lyrics) {
-            await ctx.reply(result.lyrics)
+            await ctx.reply(frameTools('Lirik', result.lyrics))
           }
 
           if (bucketReservation) quotaService!.commitQuota(senderJid, 'music')
@@ -246,7 +248,7 @@ export const spotifyPlugin: Plugin = {
           if (bucketReservation) quotaService!.refundQuota(senderJid, 'music')
           logger.error({ err: e, query }, 'music pipeline error')
           await ctx.react('❌')
-          await ctx.reply(errMsg)
+          await ctx.reply(toolsError(errMsg))
           markCall(remoteJid)
 
         } finally {
@@ -283,7 +285,7 @@ export const spotifyPlugin: Plugin = {
           `Queue: ${qs.active} active, ${qs.waiting} waiting, ${qs.inflight} in-flight\n` +
           `Cache: ${formatBytes(diskBytes)} (${audioDir})`
 
-        await ctx.reply(report)
+        await ctx.reply(frameTools('Music Stats', report))
       },
     })
   },

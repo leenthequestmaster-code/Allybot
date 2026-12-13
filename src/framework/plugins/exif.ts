@@ -5,6 +5,7 @@
 
 import type { CommandContext, Plugin, PluginContext } from '../contracts.js'
 import { inspectExif } from '../../services/exif-inspector.js'
+import { frameTools, toolsError } from '../../services/category-templates.js'
 
 export const exifPlugin: Plugin = {
   name: 'exif',
@@ -50,7 +51,7 @@ export const exifPlugin: Plugin = {
           const info = await inspectExif(Buffer.from(media.data))
           if (!info || (!info.camera && !info.lens && !info.iso && !info.aperture && !info.shutterSpeed)) {
             await ctx.react('✅')
-            await ctx.reply('🛡️ *Status Foto: Bersih (Nol Jejak)*\n\nFoto ini tidak memuat metadata kamera atau data lokasi GPS. Privasi foto aman!')
+            await ctx.reply(frameTools('Metadata EXIF', '▹ 🛡️ *Status Foto: Bersih (Nol Jejak)*\n· Foto ini tidak memuat metadata kamera atau data lokasi GPS. Privasi foto aman!'))
             return
           }
 
@@ -67,12 +68,12 @@ export const exifPlugin: Plugin = {
             info.hasGps ? `• GPS Lokasi   : ⚠️ *Terdeteksi* (Koordinat disembunyikan)` : `• GPS Lokasi   : ✅ *Bersih (Nol Jejak GPS)*`,
           ].filter(Boolean)
 
-          await ctx.reply(lines.join('\n'))
+          await ctx.reply(frameTools('Metadata EXIF', lines.join('\n')))
           await ctx.react('✅')
         } catch (err) {
           ctx.logger.error({ err }, 'failed inspecting exif')
           await ctx.react('❌')
-          await ctx.reply('Gagal membaca data EXIF foto.')
+          await ctx.reply(toolsError('Gagal membaca data EXIF foto.'))
         }
       },
     })
