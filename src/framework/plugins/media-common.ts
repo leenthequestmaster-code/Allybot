@@ -64,7 +64,7 @@ async function transformAndSend(
   const selected = sourceFor(context)
   if (!selected) {
     const usage = target === 'sticker'
-      ? `Kirim gambar/video pendek dengan caption ${context.prefix}sticker, atau balas media lalu ketik ${context.prefix}sticker.`
+      ? `Kirim gambar/video/GIF dengan caption ${context.prefix}sticker, atau balas media lalu ketik ${context.prefix}sticker. Tambahkan teks untuk overlay: ${context.prefix}sticker <teks atas> | <teks bawah> (video/GIF dipotong maks 6 detik).`
       : target === 'image'
         ? `Balas sticker lalu ketik ${context.prefix}toimg.`
         : target === 'gif'
@@ -106,6 +106,12 @@ async function transformAndSend(
         : target === 'gif'
           ? (downloaded.kind === 'video' && downloaded.mimeType.startsWith('video/')) || (downloaded.kind === 'sticker' && downloaded.mimeType === 'image/webp')
           : (downloaded.kind === 'video' || downloaded.kind === 'audio') && (downloaded.mimeType.startsWith('video/') || downloaded.mimeType.startsWith('audio/'))
+    // Stiker animasi tidak diam-diam jadi frame pertama di !toimg.
+    if (target === 'image' && downloaded.kind === 'sticker' &&
+      (Buffer.from(downloaded.data).includes('ANIM') || Buffer.from(downloaded.data).includes('ANMF'))) {
+      await context.reply(`Itu stiker animasi, ${context.prefix}toimg hanya mengambil frame pertamanya. Pakai ${context.prefix}togif atau ${context.prefix}tovideo supaya gerakannya utuh ya~`)
+      return
+    }
     if (!allowed) {
       const message = target === 'sticker'
         ? 'Untuk sticker, kirim gambar, video pendek, atau balas stiker.'
@@ -148,6 +154,10 @@ async function transformAndSend(
       ...(target === 'gif' ? { caption: mediaCaption('GIF', ['Video diubah menjadi GIF.']) } : {}),
       ...(isAnimatedSticker ? { isAnimated: true } : {}),
     })
+    if (target === 'sticker' && (downloaded.kind === 'video' || downloaded.mimeType === 'image/gif') &&
+      selected.descriptor.durationSeconds !== undefined && selected.descriptor.durationSeconds > 6) {
+      await context.reply('Catatan: video/GIF-nya dipotong jadi maks 6 detik untuk stiker animasi ya~ ✂️')
+    }
   } catch (error) {
     context.logger.warn({ errorName: error instanceof Error ? error.name : 'UnknownError', target }, 'media command failed safely')
     await context.reply(safeMediaFailure(error))

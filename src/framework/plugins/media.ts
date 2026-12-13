@@ -34,6 +34,68 @@ export interface MediaPluginOptions {
   readonly whatsapp?: import('../contracts.js').WhatsAppPort
 }
 
+interface OverlayText { topText: string; bottomText: string; sizePercent: number }
+
+// Parser teks overlay bersama !smeme / !stiker <teks> / !saudio <teks>:
+// "<atas> | <bawah> [ukuran%]", ukuran default 50 rentang 10-90.
+function parseOverlayText(args: readonly string[]): OverlayText | null {
+  let text = args.join(' ').trim()
+  if (!text) return null
+  let sizePercent = 50
+  const pipeParts = text.split('|').map((part) => part.trim())
+  if (pipeParts.length >= 3) {
+    const last = pipeParts[pipeParts.length - 1]?.replace(/["']/g, '').trim() ?? ''
+    const match = last.match(/^(\d{1,2})%?$/)
+    if (match) {
+      sizePercent = Math.max(10, Math.min(90, parseInt(match[1], 10)))
+      pipeParts.pop()
+      text = pipeParts.join(' | ')
+    }
+  } else {
+    const endMatch =
+      text.match(/(?:[\s|]+)["']?(\d{1,2})%["']?\s*$/i) || text.match(/(?:[\s|]+)["'](\d{1,2})["']\s*$/)
+    if (endMatch) {
+      sizePercent = Math.max(10, Math.min(90, parseInt(endMatch[1], 10)))
+      text = text.slice(0, endMatch.index).trim()
+    }
+  }
+  let topText = ''
+  let bottomText = ''
+  if (text.includes('|')) {
+    const parts = text.split('|')
+    topText = parts[0]?.trim() ?? ''
+    bottomText = parts.slice(1).join('|').trim()
+  } else {
+    topText = text
+  }
+  if (!topText && !bottomText) return null
+  return { topText, bottomText, sizePercent }
+}
+
+function isAnimatedVisual(kind: string, mimeType: string, buffer: Buffer): boolean {
+  return kind === 'video' || mimeType === 'image/gif' ||
+    (kind === 'sticker' && (buffer.includes('ANIM') || buffer.includes('ANMF')))
+}
+
+// Overlay teks wajib nempel (jalur smeme): gagal = error, bukan polos.
+async function applyTextOverlay(
+  buffer: Buffer, kind: string, mimeType: string, overlay: OverlayText, autocrop: boolean,
+): Promise<{ webp: Buffer; isAnimated: boolean }> {
+  const animated = isAnimatedVisual(kind, mimeType, buffer)
+  if (animated) {
+    const overlayPng = await VisualCardService.renderSmemeOverlay(overlay.topText, overlay.bottomText, overlay.sizePercent)
+    const webp = await renderSmemeAnimatedSticker({
+      buffer,
+      extension: kind === 'video' ? 'mp4' : mimeType === 'image/gif' ? 'gif' : 'webp',
+      overlayPng,
+      autocrop,
+    })
+    return { webp, isAnimated: true }
+  }
+  const webp = await VisualCardService.renderSmemeStatic(buffer, overlay.topText, overlay.bottomText, overlay.sizePercent, autocrop)
+  return { webp, isAnimated: false }
+}
+
 export function createMediaPlugin(options: MediaPluginOptions = {}): Plugin {
   const transformer = options.transformer ?? new FfmpegMediaTransformer()
   const ytDownloader = options.ytDownloader ?? defaultDownloadYouTubeMedia
@@ -46,11 +108,58 @@ export function createMediaPlugin(options: MediaPluginOptions = {}): Plugin {
       context.commands.register({
         name: 'sticker',
         aliases: ['stiker', 's'],
-        description: 'Ubah gambar menjadi sticker',
+        description: 'Ubah gambar/video/GIF menjadi stiker, opsional teks overlay atas|bawah',
         category: 'tools',
         menuOrder: 11,
         cooldownMs: MEDIA_COMMAND_COOLDOWN_MS,
-        handler: async (commandContext) => transformAndSend(commandContext, transformer, 'sticker'),
+        handler: async (commandContext) => {
+          const overlay = parseOverlayText(commandContext.args)
+          if (!overlay) {
+            await transformAndSend(commandContext, transformer, 'sticker')
+            return
+          }
+          const selected = sourceFor(commandContext)
+          if (!selected) {
+            await commandContext.reply(`Kirim/balas gambar, video, atau GIF lalu ketik ${commandContext.prefix}sticker <teks atas> | <teks bawah> (video/GIF dipotong maks 6 detik).`)
+            return
+          }
+          if (selected.descriptor.kind === 'audio') {
+            await commandContext.reply(`Audio/VN berteks pakai ${commandContext.prefix}smeme <teks> atau ${commandContext.prefix}saudio <teks> ya~`)
+            return
+          }
+          const inputLimit = maxInputBytesFor(selected.descriptor)
+          if (selected.descriptor.sizeBytes !== undefined && selected.descriptor.sizeBytes > inputLimit) {
+            await commandContext.reply(`File terlalu besar nih, maksimal ${Math.round(inputLimit / (1024 * 1024))} MB ya~ 📁`)
+            return
+          }
+          if (!commandContext.whatsapp.downloadMedia || !commandContext.whatsapp.sendMedia) {
+            await commandContext.reply('Fitur media belum tersedia saat ini nih 😅')
+            return
+          }
+          try {
+            const downloaded = await commandContext.whatsapp.downloadMedia(commandContext.message, selected.source, {
+              maxBytes: inputLimit,
+              timeoutMs: MEDIA_DOWNLOAD_TIMEOUT_MS,
+            })
+            const autocrop = resolveAutocropEnabled(commandContext.services, commandContext.message.senderJid)
+            const { webp, isAnimated } = await applyTextOverlay(
+              Buffer.from(downloaded.data), downloaded.kind, downloaded.mimeType, overlay, autocrop,
+            )
+            const finalSticker = setStickerExif(webp, 'Allybot Stickers', commandContext.message.pushName || 'Cyrus')
+            await commandContext.whatsapp.sendMedia(commandContext.message.remoteJid, {
+              kind: 'sticker',
+              data: new Uint8Array(finalSticker),
+              mimeType: 'image/webp',
+              ...(isAnimated ? { isAnimated: true } : {}),
+            })
+            if (isAnimated && selected.descriptor.durationSeconds !== undefined && selected.descriptor.durationSeconds > 6) {
+              await commandContext.reply('Catatan: video/GIF-nya dipotong jadi maks 6 detik untuk stiker animasi ya~ ✂️')
+            }
+          } catch (error) {
+            commandContext.logger.warn({ errorName: error instanceof Error ? error.name : 'UnknownError' }, 'sticker text overlay failed')
+            await commandContext.reply(error instanceof SmemeError ? frameTools('Stiker', `▹ ${error.message}`) : safeMediaFailure(error))
+          }
+        },
       })
 
       // Toggle pribadi per-user (Vallen 2026-12-09 19:23 WIB): BUKAN
@@ -83,12 +192,13 @@ export function createMediaPlugin(options: MediaPluginOptions = {}): Plugin {
         readonly buffer: Buffer
         readonly kind: 'image' | 'sticker'
         readonly expiresAt: number
+        readonly overlay?: OverlayText
       }>()
 
       context.commands.register({
         name: 'saudio',
         aliases: ['soundsticker', 'stikersuara'],
-        description: 'Buat stiker bersuara dari video atau gabungkan foto/stiker + audio/VN',
+        description: 'Buat stiker bersuara dari video atau foto/stiker + audio/VN, opsional teks overlay atas|bawah',
         category: 'tools',
         menuOrder: 11,
         cooldownMs: MEDIA_COMMAND_COOLDOWN_MS,
@@ -109,7 +219,7 @@ export function createMediaPlugin(options: MediaPluginOptions = {}): Plugin {
           const selected = sourceFor(commandContext)
           if (!selected) {
             await commandContext.reply(
-              `Cara pakai *${commandContext.prefix}saudio*:\n1. Kirim/reply *video* dengan ${commandContext.prefix}saudio\n2. Atau reply *foto/stiker* dengan ${commandContext.prefix}saudio, lalu reply *VN/audio* dengan ${commandContext.prefix}saudio.`,
+              `Cara pakai *${commandContext.prefix}saudio*:\n1. Kirim/reply *video* dengan ${commandContext.prefix}saudio\n2. Atau reply *foto/stiker* dengan ${commandContext.prefix}saudio, lalu reply *VN/audio* dengan ${commandContext.prefix}saudio. Tambahkan teks overlay: ${commandContext.prefix}saudio <teks atas> | <teks bawah>.`,
             )
             return
           }
@@ -130,6 +240,7 @@ export function createMediaPlugin(options: MediaPluginOptions = {}): Plugin {
             const kind = selected.descriptor.kind
             const autocrop = resolveAutocropEnabled(commandContext.services, commandContext.message.senderJid)
 
+            const overlay = parseOverlayText(commandContext.args)
             const pending = pendingSoundStickerVisual.get(senderKey)
             const hasActivePending = Boolean(pending && pending.expiresAt > Date.now())
 
@@ -138,9 +249,10 @@ export function createMediaPlugin(options: MediaPluginOptions = {}): Plugin {
                 buffer: mediaBuffer,
                 kind,
                 expiresAt: Date.now() + 60_000,
+                ...(overlay ? { overlay } : {}),
               })
               await commandContext.reply(
-                `Oke! Visual tersimpan 60 detik. Sekarang reply *VN / audio / video* dengan *${commandContext.prefix}saudio* untuk menggabungkan suaranya~`,
+                `Oke! Visual${overlay ? ' + teksnya' : ''} tersimpan 60 detik. Sekarang reply *VN / audio / video* dengan *${commandContext.prefix}saudio* untuk menggabungkan suaranya~`,
               )
               return
             }
@@ -151,9 +263,13 @@ export function createMediaPlugin(options: MediaPluginOptions = {}): Plugin {
                 return
               }
               pendingSoundStickerVisual.delete(senderKey)
+              const effectiveOverlay = overlay ?? pending.overlay
+              const visual = effectiveOverlay
+                ? await applyTextOverlay(pending.buffer, pending.kind, pending.kind === 'sticker' ? 'image/webp' : 'image/png', effectiveOverlay, autocrop)
+                : null
               const built = await buildSoundStickerAssets({
-                visualBuffer: pending.buffer,
-                visualKind: pending.kind,
+                visualBuffer: visual?.webp ?? pending.buffer,
+                visualKind: visual ? 'sticker' : pending.kind,
                 audioBuffer: mediaBuffer,
                 audioKind: kind === 'video' ? 'video' : 'audio',
                 autocrop,
@@ -169,11 +285,12 @@ export function createMediaPlugin(options: MediaPluginOptions = {}): Plugin {
             }
 
             if (kind === 'video') {
-              const built = await buildSoundStickerAssets({
-                visualBuffer: mediaBuffer,
-                visualKind: 'video',
-                autocrop,
-              })
+              const visual = overlay
+                ? await applyTextOverlay(mediaBuffer, 'video', selected.descriptor.mimeType ?? 'video/mp4', overlay, autocrop)
+                : null
+              const built = await buildSoundStickerAssets(visual
+                ? { visualBuffer: visual.webp, visualKind: 'sticker', audioBuffer: mediaBuffer, audioKind: 'video', autocrop }
+                : { visualBuffer: mediaBuffer, visualKind: 'video', autocrop })
               const finalSticker = await setStickerExif(built.stickerBuffer, 'Allyssea Sound', 'Allybot')
               await commandContext.whatsapp.sendSoundSticker(commandContext.message.remoteJid, {
                 sticker: finalSticker,
@@ -196,7 +313,7 @@ export function createMediaPlugin(options: MediaPluginOptions = {}): Plugin {
       context.commands.register({
         name: 'toimg',
         aliases: ['togambar'],
-        description: 'Ubah sticker menjadi gambar',
+        description: 'Ubah stiker diam menjadi gambar (stiker animasi diarahkan ke togif/tovideo)',
         category: 'tools',
         menuOrder: 12,
         cooldownMs: MEDIA_COMMAND_COOLDOWN_MS,
@@ -251,38 +368,10 @@ export function createMediaPlugin(options: MediaPluginOptions = {}): Plugin {
             return
           }
 
-          const rawText = commandContext.args.join(' ').trim()
-          let text = rawText
-          let sizePercent = 50
-
-          // Check if trailing size is specified: e.g. | 70% or "70%" or 70% or | 70
-          const pipeParts = text.split('|').map((s) => s.trim())
-          if (pipeParts.length >= 3) {
-            const last = pipeParts[pipeParts.length - 1]?.replace(/["']/g, '').trim() ?? ''
-            const match = last.match(/^(\d{1,2})%?$/)
-            if (match) {
-              sizePercent = Math.max(10, Math.min(90, parseInt(match[1], 10)))
-              pipeParts.pop()
-              text = pipeParts.join(' | ')
-            }
-          } else {
-            const endMatch =
-              text.match(/(?:[\s|]+)["']?(\d{1,2})%["']?\s*$/i) || text.match(/(?:[\s|]+)["'](\d{1,2})["']\s*$/)
-            if (endMatch) {
-              sizePercent = Math.max(10, Math.min(90, parseInt(endMatch[1], 10)))
-              text = text.slice(0, endMatch.index).trim()
-            }
-          }
-
-          let topText = ''
-          let bottomText = ''
-          if (text.includes('|')) {
-            const parts = text.split('|')
-            topText = parts[0]?.trim() ?? ''
-            bottomText = parts.slice(1).join('|').trim()
-          } else {
-            topText = text
-          }
+          const overlay = parseOverlayText(commandContext.args)
+          const topText = overlay?.topText ?? ''
+          const bottomText = overlay?.bottomText ?? ''
+          const sizePercent = overlay?.sizePercent ?? 50
 
           if (!topText && !bottomText) {
             const hint = selected.descriptor.kind === 'audio'
@@ -385,8 +474,8 @@ export function createMediaPlugin(options: MediaPluginOptions = {}): Plugin {
 
       context.commands.register({
         name: 'stickerwm',
-        aliases: ['swm'],
-        description: 'Ubah gambar menjadi sticker dengan pack dan author custom',
+        aliases: ['swm', 'take', 'steal'],
+        description: 'Ubah gambar/video/GIF/stiker menjadi stiker dengan pack dan author custom (take/steal)',
         category: 'tools',
         menuOrder: 17,
         cooldownMs: MEDIA_COMMAND_COOLDOWN_MS,
@@ -411,7 +500,7 @@ export function createMediaPlugin(options: MediaPluginOptions = {}): Plugin {
 
           const selected = sourceFor(commandContext)
           if (!selected) {
-            await commandContext.reply(`Format: ${commandContext.prefix}stickerwm <pack> | <author>\nAtau: ${commandContext.prefix}stickerwm <nama>\nContoh: ${commandContext.prefix}swm Stiker Keren | Cyrus`)
+            await commandContext.reply(`Format: ${commandContext.prefix}stickerwm <pack> | <author>\nAtau: ${commandContext.prefix}stickerwm <nama> (alias ${commandContext.prefix}take / ${commandContext.prefix}steal)\nKirim/balas gambar, video, GIF, atau stiker. Contoh: ${commandContext.prefix}swm Stiker Keren | Cyrus`)
             return
           }
           await transformAndSend(commandContext, transformer, 'sticker', packName, authorName)

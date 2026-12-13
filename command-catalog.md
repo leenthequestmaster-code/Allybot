@@ -29,7 +29,7 @@ Total: **237 command** (169 terlihat di `!menu`, 68 hidden).
 - Penanda `[hidden]` = command tersembunyi dari menu utama tapi tetap bisa dipakai.
 - Kolom **Akses** diturunkan dari `permission` registry: Member = tanpa permission, Admin grup = `group.admin`, Owner = `bot.owner`, Developer = `developer.mode.*`.
 - Kolom **Kondisi** = kondisi `src/index.ts` yang menghidupkan plugin pemilik command. `Selalu` = diregistrasi tanpa kondisi.
-- Kolom **Contoh** diambil dari `COMMAND_HELP_MAP` bila ada; 155 dari 237 command belum punya entri bantuan di sana dan ditandai '—' — contoh TIDAK dikarang.
+- Kolom **Contoh** diambil dari `COMMAND_HELP_MAP` bila ada; 154 dari 237 command belum punya entri bantuan di sana dan ditandai '—' — contoh TIDAK dikarang.
 
 ## Catatan penting
 
@@ -251,11 +251,11 @@ Nama-nama ini diklaim katalog lama (terakhir diubah 2026-10-10) tetapi tidak ter
 | `!ocr` [hidden] | Member | AI_ENABLED=true | Ekstrak teks dari gambar secara presisi menggunakan AI Vision | — |
 | `!commands` (cmds) [hidden] | Member | Selalu | Lihat daftar command yang aktif | — |
 | `!spotify` (lagu, play) | Member | BOT_PROFILE=general | Download lagu MP3 + lirik. Contoh: !play duka last child | Format: !spotify <judul lagu atau tautan lagu> |
-| `!saudio` (soundsticker, stikersuara) | Member | BOT_PROFILE=general | Buat stiker bersuara dari video atau gabungkan foto/stiker + audio/VN | — |
+| `!saudio` (soundsticker, stikersuara) | Member | BOT_PROFILE=general | Buat stiker bersuara dari video atau foto/stiker + audio/VN, opsional teks overlay atas\|bawah | Balas video dengan !saudio <teks atas> \| <teks bawah>, atau foto/stiker lalu VN. |
 | `!searchcmd` [hidden] | Member | Selalu | Cari command berdasarkan kata kunci | — |
-| `!sticker` (s, stiker) | Member | BOT_PROFILE=general | Ubah gambar menjadi sticker | Kirim foto dengan keterangan !s, atau balas pesan media temanmu dengan mengetik !s. |
+| `!sticker` (s, stiker) | Member | BOT_PROFILE=general | Ubah gambar/video/GIF menjadi stiker, opsional teks overlay atas\|bawah | Balas media dengan !s, atau !sticker <teks atas> \| <teks bawah> untuk stiker berteks. |
 | `!about` [hidden] | Member | Selalu | Lihat penjelasan singkat tentang Allybot | — |
-| `!toimg` (togambar) | Member | BOT_PROFILE=general | Ubah sticker menjadi gambar | Balas stiker yang ingin diubah dengan mengetik !toimg. |
+| `!toimg` (togambar) | Member | BOT_PROFILE=general | Ubah stiker diam menjadi gambar (stiker animasi diarahkan ke togif/tovideo) | Balas stiker diam dengan mengetik !toimg. |
 | `!togif` (gif) | Member | BOT_PROFILE=general | Ubah video pendek menjadi GIF | Balas stiker bergerak dengan mengetik !togif. |
 | `!version` [hidden] | Member | Selalu | Lihat informasi runtime non-sensitif | — |
 | `!toaudio` (audio, tomp3) | Member | BOT_PROFILE=general | Ambil audio dari video atau audio | Balas rekaman video di obrolan dengan mengetik !toaudio. |
@@ -265,8 +265,8 @@ Nama-nama ini diklaim katalog lama (terakhir diubah 2026-10-10) tetapi tidak ter
 | `!autocrop` | Member | BOT_PROFILE=general | Atur auto-crop stiker ke 1:1 untuk kamu (on/off) | — |
 | `!brat` | Member | BOT_PROFILE=general | Buat gambar cover album brat teks hitam background putih dengan efek buram khas | Format: !brat <kalimat> atau balas pesan tulisan teman dengan !brat. |
 | `!brats` (bratsticker) | Member | BOT_PROFILE=general | Buat stiker brat teks hitam background putih dengan efek buram khas | — |
-| `!bratvid` (bratanim, bratvideo, bvid) | Member | BOT_PROFILE=general | Buat stiker animasi atau video teks brat kata demi kata | Format: !bratvid <kalimat> |
-| `!stickerwm` (swm) | Member | BOT_PROFILE=general | Ubah gambar menjadi sticker dengan pack dan author custom | Balas stiker dengan mengetik: !swm <nama pembuat> \| <nama paket stiker> |
+| `!bratvid` (bratanim, bratvideo, bvid) | Member | BOT_PROFILE=general | Buat stiker animasi atau video teks brat kata demi kata | Format: !bratvid <kalimat>, atau balas pesan teks dengan !bratvid |
+| `!stickerwm` (steal, swm, take) | Member | BOT_PROFILE=general | Ubah gambar/video/GIF/stiker menjadi stiker dengan pack dan author custom (take/steal) | Balas media dengan: !swm <nama paket> \| <nama pembuat> |
 | `!vcompress` (vshrink) | Member | BOT_PROFILE=general | Mengecilkan ukuran file video | — |
 | `!tovideo` (tomp4) | Member | BOT_PROFILE=general | Ubah stiker animasi menjadi video pendek MP4 | — |
 | `!vtrim` (vcut) | Member | BOT_PROFILE=general | Memotong rentang durasi video | — |
@@ -286,7 +286,7 @@ Nama-nama ini diklaim katalog lama (terakhir diubah 2026-10-10) tetapi tidak ter
 | `!clean` (bersihlink, cleanurl, untrack) | Member | Selalu | Bersihkan parameter pelacak (utm, fbclid, igsh, si) dari URL | — |
 | `!date` [hidden] | Member | Selalu | Lihat tanggal hari ini | — |
 | `!iqc` (fakechat, iosqc) | Member | BOT_PROFILE=general | Buat fake chat aesthetic bergaya WhatsApp iOS context menu | Balas pesan teks dengan !iqc, atau ketik !iqc <teks> |
-| `!spack` (pack, stickerpack) | Member | BOT_PROFILE=general | Kumpulkan beberapa gambar menjadi paket stiker (.wastickers) | — |
+| `!spack` (pack, stickerpack) | Member | BOT_PROFILE=general | Kumpulkan gambar/stiker/video (maks 10 MB) menjadi paket stiker | — |
 | `!vidmodels` (videomodels) | Member | BOT_PROFILE=general | Daftar perintah pengolahan video | — |
 | `!iqcs` (fakechatsticker, iosqcs, iqcsticker) | Member | BOT_PROFILE=general | Buat stiker fake chat aesthetic bergaya WhatsApp iOS context menu | — |
 | `!qr` | Member | BOT_PROFILE=general | Buat kode QR dari teks | Format: !qr <teks> |

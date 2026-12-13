@@ -158,10 +158,10 @@ function isAnimatedWebpBuffer(buf: Buffer): boolean {
   return buf.includes(Buffer.from('ANIM'))
 }
 
-async function videoToAnimatedWebpUnder500Kb(videoBuffer: Buffer, autocrop = true): Promise<Buffer> {
+async function videoToAnimatedWebpUnder500Kb(videoBuffer: Buffer, autocrop = true, inputExtension = 'mp4'): Promise<Buffer> {
   const workDir = await mkdtemp(join(tmpdir(), 'allybot-spack-vid-'))
   try {
-    const inPath = join(workDir, 'in.mp4')
+    const inPath = join(workDir, `in.${inputExtension}`)
     const outPath = join(workDir, 'out.webp')
     await writeFile(inPath, videoBuffer)
     // Smart crop: satu frame tengah dianalisis sekali; gagal → center (null).
@@ -173,6 +173,7 @@ async function videoToAnimatedWebpUnder500Kb(videoBuffer: Buffer, autocrop = tru
       { fps: 10, quality: 55, sec: 6 },
       { fps: 8, quality: 40, sec: 5 },
       { fps: 7, quality: 28, sec: 4 },
+      { fps: 5, quality: 18, sec: 3 },
     ]) {
       await execFileAsync(
         'ffmpeg',
@@ -254,6 +255,7 @@ export async function finishSpackSession(
       stickerBuffers: Buffer[]
       stickerAnimatedFlags: boolean[]
       count: number
+      warnings: string[]
     }
   | { error: string }
 > {
@@ -271,13 +273,32 @@ export async function finishSpackSession(
     ? session.items
     : session.images.map((buffer) => ({ buffer, kind: 'image' as const }))
 
+  const warnings: string[] = []
   const settled = await Promise.allSettled(
-    sourceItems.map(async (item): Promise<{ buffer: Buffer; isAnimated: boolean }> => {
+    sourceItems.map(async (item, index): Promise<{ buffer: Buffer; isAnimated: boolean }> => {
       if (item.kind === 'video') {
-        return { buffer: await videoToAnimatedWebpUnder500Kb(item.buffer, autocrop), isAnimated: true }
+        const buffer = await videoToAnimatedWebpUnder500Kb(item.buffer, autocrop)
+        if (buffer.length > 500 * 1024) {
+          warnings.push(`Stiker ke-${index + 1} hasil konversi video masih di atas 500 KB setelah dikompres bertahap.`)
+        }
+        return { buffer, isAnimated: true }
       }
-      if (item.kind === 'sticker' && isAnimatedWebpBuffer(item.buffer) && item.buffer.length <= 500 * 1024) {
-        return { buffer: item.buffer, isAnimated: true }
+      if (item.kind === 'sticker' && isAnimatedWebpBuffer(item.buffer)) {
+        if (item.buffer.length <= 500 * 1024) return { buffer: item.buffer, isAnimated: true }
+        // Jangan diam-diam jadi diam: kompres ulang animasinya dulu.
+        try {
+          // ffmpeg tidak bisa decode WebP animasi; sharp animated bisa.
+          for (const quality of [60, 42, 28, 18]) {
+            const recompressed = await sharp(item.buffer, { animated: true })
+              .resize(512, 512, { fit: autocrop ? 'cover' : 'contain', background: { r: 0, g: 0, b: 0, alpha: 0 } })
+              .webp({ quality, effort: 4, loop: 0 })
+              .toBuffer()
+            if (recompressed.length <= 500 * 1024 && isAnimatedWebpBuffer(recompressed)) {
+              return { buffer: recompressed, isAnimated: true }
+            }
+          }
+        } catch { /* jatuh ke peringatan di bawah */ }
+        warnings.push(`Stiker animasi ke-${index + 1} di atas 500 KB dan tidak bisa dikompres di bawah batas, jadi dimasukkan sebagai gambar diam.`)
       }
       return { buffer: await toStaticWebpUnder100Kb(item.buffer, autocrop), isAnimated: false }
     }),
@@ -303,7 +324,7 @@ export async function finishSpackSession(
     license_agreement_website: 'https://allyssea.org/license',
     image_data_version: '1',
     avoid_cache: false,
-    animated_sticker_pack: false,
+    animated_sticker_pack: stickerAnimatedFlags.some(Boolean),
     identifier: `com.allybot.${safeId}`,
     name: session.packName,
     publisher: 'Allybot',
@@ -340,6 +361,7 @@ export async function finishSpackSession(
     stickerBuffers,
     stickerAnimatedFlags,
     count: stickerBuffers.length,
+    warnings,
   }
 }
 

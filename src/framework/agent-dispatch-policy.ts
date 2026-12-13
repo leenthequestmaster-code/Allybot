@@ -95,7 +95,7 @@ export const BOT_ROOM_MEDIA_COMMANDS = new Set([
   'dl', 'ig', 'fb', 'x', 'tw', 'threads', 'th', 'sc', 'yts', 'tts', 'translate',
   'vid', 'tourl', 'ytmp3', 'ytmp4', 'tik', 'tik2mp3',
   'vcompress', 'vtrim', 'vspeed', 'vmute', 'vvn',
-  'saudio', 'tovideo', 'compress', 'emojimix', 'spack', 'ss', 'scanqr',
+  'saudio', 'take', 'steal', 'stickerwm', 'tovideo', 'compress', 'emojimix', 'spack', 'ss', 'scanqr',
 ])
 
 export type AgentDispatchDenialReason = 'not-public' | 'category' | 'blocked' | 'manual-only'

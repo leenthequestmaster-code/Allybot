@@ -148,7 +148,7 @@ export async function buildSoundStickerAssets(input: {
     return {
       stickerBuffer,
       audioBuffer: outAudioBuffer,
-      isAnimated: isVideoVisual,
+      isAnimated: isVideoVisual || (input.visualKind === 'sticker' && (input.visualBuffer.includes('ANIM') || input.visualBuffer.includes('ANMF'))),
       durationSeconds,
     }
   } finally {
