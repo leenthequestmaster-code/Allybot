@@ -186,3 +186,76 @@ export function renderSuggestSuccessTemplate(token: string): string {
     FOOTER,
   ].join('\n')
 }
+
+/**
+ * Template katalog batch 2 Vallen (13 Des 2026): formulir !suggest,
+ * !suggest grup kotak saran tidak terjangkau, !report sukses, dan
+ * formulir !report. Klaim ketentuan terverifikasi di kode:
+ * SUGGESTION_MIN/MAX_TEXT_LENGTH 5/1.000, lampiran maks 25 MB,
+ * link/mention dilucuti sanitizeSuggestionText, jendela bukti
+ * tambahan 3 menit (EVIDENCE_WINDOW_DEFAULT_MS), token HMAC anonim.
+ * Pelurusan kecil: [Prefix] kapital menjadi prefix dinamis, titik
+ * di dalam contoh kode report dihapus, 25mb ditulis 25 MB.
+ */
+export function renderSuggestFormTemplate(prefix: string): string {
+  return [
+    '`» 𝐅𝐎𝐑𝐌𝐔𝐋𝐈𝐑 𝐊𝐎𝐓𝐀𝐊 𝐒𝐀𝐑𝐀𝐍 «`',
+    '𓎟𓎟𓎟𓎟𓎟𓎟𓎟𓎟𓎟𓎟𓎟𓎟𓎟𓎟𓎟',
+    '𐔌՞💭 :: Sampaikan ide, kritik, atau saran perbaikan secara anonim.',
+    '',
+    ' ⏜✦͜⏜✦͜⏜✦͜⏜',
+    '✦︙ `Cara Pakai` ︙✦',
+    '𓎟𓎟𓎟𓎟𓎟𓎟𓎟𓎟𓎟𓎟𓎟',
+    `↳ \`\`\`${prefix}suggest <isi saranmu>\`\`\``,
+    `↳ *Contoh:* \`\`\`${prefix}suggest Tambahkan fitur mini-game baru di bot.\`\`\``,
+    '',
+    '— 🃁 — 🃁 — 🃁 — 🃁 — 🃁 — ',
+    '✦︙ `Ketentuan` ︙✦',
+    '𓎟𓎟𓎟𓎟𓎟𓎟𓎟𓎟𓎟𓎟𓎟 ',
+    '- Minimal 5 karakter, maksimal 1.000 karakter.',
+    '- Link dan Tag Mention otomatis dilucuti.',
+    '- Dukung Lampiran Gambar / Video (maks 25 MB).',
+    '- Identitas pengirim 100% anonim dan terlindungi.',
+    '',
+    FOOTER,
+  ].join('\n')
+}
+
+export function renderSuggestBoxUnreachableTemplate(token: string): string {
+  return [
+    '`!!`   ֺ  ᢗׂׂ͜⚠️ ׂ  *Kotak Saran Tidak Terjangkau.*',
+    'Saranmu sudah dicatat ke antrean, tapi bot gagal menjangkau grup kotak saran saat ini.',
+    `- *Nomor Tiket:* \`#${token}\``,
+  ].join('\n')
+}
+
+export function renderReportSuccessTemplate(token: string): string {
+  return [
+    '`!!`   ֺ  ᢗׂׂ͜✅ ׂ  *Laporan berhasil dibuat dan diteruskan ke pengurus secara rahasia.*',
+    'Kirim foto/video tambahan dalam 3 menit jika ingin melampirkan bukti pendukung.',
+    `- *Nomor Tiket:* \`#${token}\``,
+  ].join('\n')
+}
+
+export function renderReportFormTemplate(prefix: string): string {
+  return [
+    '`» 𝐅𝐎𝐑𝐌𝐔𝐋𝐈𝐑 𝐋𝐀𝐏𝐎𝐑𝐀𝐍 «`',
+    '𓎟𓎟𓎟𓎟𓎟𓎟𓎟𓎟𓎟𓎟𓎟𓎟',
+    '𐔌՞👮🏻‍♀️ :: Laporkan pelanggaran, pelecehan, atau penipuan secara aman.',
+    '',
+    ' ⏜✦͜⏜✦͜⏜✦͜⏜',
+    '✦︙ `Cara Pakai` ︙✦',
+    '𓎟𓎟𓎟𓎟𓎟𓎟𓎟𓎟𓎟𓎟𓎟',
+    `↳ \`\`\`${prefix}report @member <alasan/kronologi>\`\`\``,
+    `↳ *Atau kirim/reply foto bukti dengan caption:* \`\`\`${prefix}report <kronologi>\`\`\``,
+    '',
+    '— 🃁 — 🃁 — 🃁 — 🃁 — 🃁 — ',
+    '✦︙ `Ketentuan` ︙✦',
+    '𓎟𓎟𓎟𓎟𓎟𓎟𓎟𓎟𓎟𓎟𓎟 ',
+    '- Minimal 5 karakter, maksimal 1.000 karakter.',
+    '- Dukung Lampiran Gambar / Video (maks 25 MB).',
+    '- Identitas pelapor dilindungi dengan nomor tiket rahasia.',
+    '',
+    FOOTER,
+  ].join('\n')
+}

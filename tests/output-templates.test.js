@@ -7,6 +7,10 @@ import {
   renderMemberCountTemplate,
   renderMemberInfoTemplate,
   renderParticipantListTemplate,
+  renderReportFormTemplate,
+  renderReportSuccessTemplate,
+  renderSuggestBoxUnreachableTemplate,
+  renderSuggestFormTemplate,
   renderSuggestSuccessTemplate,
   renderUserPermissionTemplate,
   renderUserRoleTemplate,
@@ -191,6 +195,64 @@ test('formatter mode on tidak mengubah ornamen template (tanpa struktur)', () =>
   const text = renderAfkEnabledTemplate('@628123', 'istirahat')
   for (const mode of ['off', 'shadow', 'on']) {
     const decision = decideOutputText({ legacyText: text, category: 'group', command: 'afk', mode })
+    assert.equal(decision.text, text)
+    assert.equal(decision.applied, false)
+  }
+})
+
+test('template formulir !suggest persis, prefix dinamis', () => {
+  const text = renderSuggestFormTemplate('#')
+  assert.match(text, /^`» 𝐅𝐎𝐑𝐌𝐔𝐋𝐈𝐑 𝐊𝐎𝐓𝐀𝐊 𝐒𝐀𝐑𝐀𝐍 «`/)
+  assert.match(text, /```#suggest <isi saranmu>```/)
+  assert.match(text, /\*Contoh:\* ```#suggest Tambahkan fitur mini-game baru di bot\.```/)
+  assert.match(text, /- Minimal 5 karakter, maksimal 1\.000 karakter\./)
+  assert.match(text, /- Link dan Tag Mention otomatis dilucuti\./)
+  assert.match(text, /- Dukung Lampiran Gambar \/ Video \(maks 25 MB\)\./)
+  assert.match(text, /- Identitas pengirim 100% anonim dan terlindungi\./)
+  assert.ok(text.endsWith(FOOTER))
+})
+
+test('template !suggest kotak tidak terjangkau persis', () => {
+  assert.equal(
+    renderSuggestBoxUnreachableTemplate('ABC123'),
+    [
+      '`!!`   ֺ  ᢗׂׂ͜⚠️ ׂ  *Kotak Saran Tidak Terjangkau.*',
+      'Saranmu sudah dicatat ke antrean, tapi bot gagal menjangkau grup kotak saran saat ini.',
+      '- *Nomor Tiket:* `#ABC123`',
+    ].join('\n'),
+  )
+})
+
+test('template !report sukses persis', () => {
+  assert.equal(
+    renderReportSuccessTemplate('XYZ789'),
+    [
+      '`!!`   ֺ  ᢗׂׂ͜✅ ׂ  *Laporan berhasil dibuat dan diteruskan ke pengurus secara rahasia.*',
+      'Kirim foto/video tambahan dalam 3 menit jika ingin melampirkan bukti pendukung.',
+      '- *Nomor Tiket:* `#XYZ789`',
+    ].join('\n'),
+  )
+})
+
+test('template formulir !report persis, prefix dinamis diluruskan', () => {
+  const text = renderReportFormTemplate('#')
+  assert.match(text, /^`» 𝐅𝐎𝐑𝐌𝐔𝐋𝐈𝐑 𝐋𝐀𝐏𝐎𝐑𝐀𝐍 «`/)
+  assert.match(text, /```#report @member <alasan\/kronologi>```/)
+  assert.match(text, /caption:\* ```#report <kronologi>```/)
+  assert.doesNotMatch(text, /\[Prefix\]/)
+  assert.match(text, /- Identitas pelapor dilindungi dengan nomor tiket rahasia\./)
+  assert.ok(text.endsWith(FOOTER))
+})
+
+test('formatter mode on tidak mengubah 4 template katalog batch 2', () => {
+  const texts = [
+    renderSuggestFormTemplate('!'),
+    renderSuggestBoxUnreachableTemplate('ABC123'),
+    renderReportSuccessTemplate('ABC123'),
+    renderReportFormTemplate('!'),
+  ]
+  for (const text of texts) {
+    const decision = decideOutputText({ legacyText: text, category: 'group', command: 'suggest', mode: 'on' })
     assert.equal(decision.text, text)
     assert.equal(decision.applied, false)
   }
