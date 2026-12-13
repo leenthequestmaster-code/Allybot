@@ -1180,23 +1180,27 @@ export function createArcadePlugin(
     const attempt = async (): Promise<void> => {
       if (dmBanner && activeWhatsapp.sendMedia) {
         try {
-          await activeWhatsapp.sendMedia(dmTarget, {
-            kind: 'image',
-            data: new Uint8Array(dmBanner),
-            mimeType: 'image/jpeg',
-            caption: dm.text,
-          });
+          await activeWhatsapp.sendMedia(
+            dmTarget,
+            {
+              kind: 'image',
+              data: new Uint8Array(dmBanner),
+              mimeType: 'image/jpeg',
+              caption: dm.text,
+            },
+            { priority: 'low' },
+          );
           return;
         } catch {
           if (activeWhatsapp.sendText) {
-            await activeWhatsapp.sendText(dmTarget, dm.text);
+            await activeWhatsapp.sendText(dmTarget, dm.text, { priority: 'low' });
             return;
           }
           throw new Error('DM media and text fallback failed');
         }
       }
       if (activeWhatsapp.sendText) {
-        await activeWhatsapp.sendText(dmTarget, dm.text);
+        await activeWhatsapp.sendText(dmTarget, dm.text, { priority: 'low' });
       }
     };
 
@@ -3094,25 +3098,16 @@ export function createArcadePlugin(
         const tracker = getArenaTracker(group, session.gameId);
         const now = Date.now();
 
-        // A. Spectators (non-participants or already eliminated players)
+        // A. Spectators (non-participants or already eliminated players).
+        // TIDAK di-DM: peringatan per penonton = DM massal ke seisi grup
+        // yang mengganggu non-pemain dan terbaca spam WhatsApp (insiden
+        // 13 Des 2026, nomor dibatasi). Pesan dihapus diam-diam dan
+        // pengingatnya cukup kolektif di grup di bawah ini. DM Werewolf
+        // hanya untuk pemain (kartu peran/aksi/vote).
         if (!isAlivePlayer) {
           await safeDelete();
 
           const senderCanonical = rememberAndResolvePlayerJid(message.senderJid) || message.senderJid;
-          const dmCooldownKey = `${group}:${senderCanonical}`;
-          const lastDmAt = tracker.spectatorDmCooldowns.get(dmCooldownKey) ?? 0;
-          if (now - lastDmAt >= timing.spectatorDmCooldownMs) {
-            tracker.spectatorDmCooldowns.set(dmCooldownKey, now);
-            const dmTarget = resolveDmRecipientJid(message.senderJid);
-            if (activeWhatsapp.sendText) {
-              await activeWhatsapp
-                .sendText(
-                  dmTarget,
-                  '⚠️ Sesi *Werewolf* sedang berlangsung di grup. Penonton & pemain yang sudah gugur mohon tidak mengirim pesan di grup hingga permainan selesai.',
-                )
-                .catch(() => undefined);
-            }
-          }
 
           // Collective group reminder: max 1 per 60s if >=3 distinct spectators violate within 30s
           tracker.spectatorViolations = tracker.spectatorViolations.filter(
