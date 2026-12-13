@@ -8,6 +8,7 @@ import { permissionNames } from '../../permissions.js'
 import { commandDescription } from '../command-copy.js'
 import { MsgBuilder } from '../msg-builder.js'
 import { isGroupJid } from '../validation.js'
+import { frameSystem, systemError } from '../../services/output-templates-fun-developer-system.js'
 
 type MenuCategory = {
   readonly name: string
@@ -730,12 +731,7 @@ function renderCategoryMenu(category: MenuCategory, prefix: string): string {
     content = `${subHeader}\n${cmdList}`
   }
 
-  const footer = [
-    '',
-    '° ° ──────────── · · ·',
-    `*© ${BOT_NAME}*`,
-  ]
-  return [...header, content, ...footer].join('\n')
+  return frameSystem(`Menu ${label}`, [...header, '', content].join('\n'), { footer: true })
 }
 
 function searchAllowedCommands(
@@ -788,13 +784,12 @@ function renderKeywordSearchMenu(
     return `${idx + 1}. *${prefix}${cmd.name}*${aliasPart}\n   _${desc}_${exampleLine}`
   })
 
-  return [
+  return frameSystem('Pencarian Menu', [
     `🔍 *Hasil Pencarian: "${query}"*`,
     `_${matches.length} command ditemukan_`,
-    lines.join('\n\n'),
     '',
-    `*© ${BOT_NAME}*`,
-  ].join('\n')
+    lines.join('\n\n'),
+  ].join('\n'), { footer: true })
 }
 
 function buildOwnerChatUrl(botOwnerJid?: string): string | undefined {
@@ -1068,7 +1063,7 @@ export function createMenuPlugin(options: MenuPluginOptions = {}): Plugin {
               await sendMenu(commandContext, body, { category, categories, prefix: commandContext.prefix, ...sendOptions })
               return
             }
-            const body = `Kategori nomor *${rawArgText}* tidak ditemukan.\nBalas *${commandContext.prefix}menu* untuk melihat daftar kategori.`
+            const body = systemError(`Kategori nomor *${rawArgText}* tidak ditemukan.\nBalas *${commandContext.prefix}menu* untuk melihat daftar kategori.`, 'Menu')
             await sendMenu(commandContext, body, sendOptions)
             return
           }
@@ -1091,7 +1086,7 @@ export function createMenuPlugin(options: MenuPluginOptions = {}): Plugin {
               if (helpText) {
                 await awaitMenuLoading(loading, loadingWaitMs)
                 await loading?.complete()
-                await commandContext.reply(helpText)
+                await commandContext.reply(frameSystem('Bantuan Command', helpText, { footer: true }))
                 return
               }
             }
@@ -1104,7 +1099,7 @@ export function createMenuPlugin(options: MenuPluginOptions = {}): Plugin {
             return
           }
 
-          const body = `Kategori atau command untuk *"${rawArgText}"* tidak ditemukan.\nBalas *${commandContext.prefix}menu* untuk melihat daftar kategori.`
+          const body = systemError(`Kategori atau command untuk *"${rawArgText}"* tidak ditemukan.\nBalas *${commandContext.prefix}menu* untuk melihat daftar kategori.`, 'Menu')
           await sendMenu(commandContext, body, { isSearch: true, prefix: commandContext.prefix, ...sendOptions })
           return
         }

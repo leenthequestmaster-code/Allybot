@@ -65,6 +65,7 @@ import {
 } from '../../services/arcade/werewolf-awards.js';
 import { renderWerewolfAwardPng } from '../../services/arcade/werewolf-award-renderer.js';
 import { renderArcadeGameStatePng } from '../../services/arcade/arcade-renderer.js';
+import { frameFun, funError } from '../../services/output-templates-fun-developer-system.js';
 
 export interface WerewolfPacingTiming {
   readonly prologueBeatMs: number;
@@ -594,7 +595,7 @@ function buildStartConfig(
 const START_SUBCOMMANDS: ReadonlySet<string> = new Set(['start', 'mulai', 'deal']);
 
 export const ARCADE_GAME_GUIDES: Partial<Record<ArcadeGameType, (prefix: string) => string>> = {
-  wordle: (p) => [
+  wordle: (p) => frameFun('Panduan Wordle', [
     '🟩 *WORDLE INDONESIA (KBBI)*',
     '',
     'Tebak kata rahasia 5 huruf baku dalam 6 kesempatan.',
@@ -608,9 +609,9 @@ export const ARCADE_GAME_GUIDES: Partial<Record<ArcadeGameType, (prefix: string)
     `• \`${p}wordle <kata>\` — Tebak kata (atau ketik langsung 5 huruf)`,
     `• \`${p}wordle board\` — Lihat papan tebakan`,
     `• \`${p}wordle cancel\` — Batalkan sesi`,
-  ].join('\n'),
+  ].join('\n'), { footer: true }),
 
-  lms_quiz: (p) => [
+  lms_quiz: (p) => frameFun('Panduan LMS Quiz', [
     '🧠 *LAST MAN STANDING (LMS QUIZ)*',
     '',
     'Kuis eliminasi massal. Soal di grup, jawab RAHASIA di DM bot.',
@@ -622,9 +623,9 @@ export const ARCADE_GAME_GUIDES: Partial<Record<ArcadeGameType, (prefix: string)
     `4. Jawab di DM bot: ketik \`A\`, \`B\`, \`C\`, atau \`D\` di chat pribadi bot`,
     '',
     'Jawaban salah atau telat = langsung gugur.',
-  ].join('\n'),
+  ].join('\n'), { footer: true }),
 
-  blackjack: (p) => [
+  blackjack: (p) => frameFun('Panduan Blackjack', [
     '🃏 *BLACKJACK 21 (VS DEALER AI)*',
     '',
     'Dekati 21 tanpa lewat (bust). Blackjack bayar 3:2, dealer stand di 17.',
@@ -640,9 +641,9 @@ export const ARCADE_GAME_GUIDES: Partial<Record<ArcadeGameType, (prefix: string)
     `• \`${p}bj double\` (atau ketik \`double\`) — Gandakan taruhan & ambil 1 kartu terakhir`,
     '',
     'Aturan meja: shoe 6 dek, dealer peek natural, tanpa split / insurance / surrender.',
-  ].join('\n'),
+  ].join('\n'), { footer: true }),
 
-  uno: (p) => [
+  uno: (p) => frameFun('Panduan Uno', [
     '🎴 *KARTU UNO (108 KARTU)*',
     '',
     'Buang kartu yang cocok warna atau angka dengan kartu meja.',
@@ -655,9 +656,9 @@ export const ARCADE_GAME_GUIDES: Partial<Record<ArcadeGameType, (prefix: string)
     `• \`${p}uno kartu\` — Minta ulang DM tangan kapan saja`,
     '',
     'Wild wajib pilih warna: `merah / kuning / hijau / biru`. Giliran 45 detik.',
-  ].join('\n'),
+  ].join('\n'), { footer: true }),
 
-  cash_and_guns: (p) => [
+  cash_and_guns: (p) => frameFun('Panduan Cash & Guns', [
     '🔫 *CASH & GUNS (BLUFFING HEIST)*',
     '',
     'Game gertakan nodong & rebut jarahan.',
@@ -670,9 +671,9 @@ export const ARCADE_GAME_GUIDES: Partial<Record<ArcadeGameType, (prefix: string)
     `4. *Fase Nyali (di grup)*: ketik \`stand\` (tahan) atau \`duck\` (tiarap) saja — tanpa \`cng\``,
     '',
     'Kena 3 peluru BANG = gugur. Yang bertahan membagi jarahan.',
-  ].join('\n'),
+  ].join('\n'), { footer: true }),
 
-  ludo: (p) => [
+  ludo: (p) => frameFun('Panduan Ludo', [
     '🔴 *LUDO KLASIK 4 WARNA*',
     '',
     'Kelilingi 52 petak jalur utama menuju Finish (Step 56).',
@@ -682,9 +683,9 @@ export const ARCADE_GAME_GUIDES: Partial<Record<ArcadeGameType, (prefix: string)
     `• \`${p}ludo start\` — Buka meja | \`${p}ludo join\` — Gabung | \`${p}ludo mulai\` — Mulai`,
     `• \`${p}ludo roll\` (atau ketik \`kocok\` / \`roll\`) — Lempar dadu`,
     `• \`${p}ludo pion <1-4>\` — Gerakkan pion`,
-  ].join('\n'),
+  ].join('\n'), { footer: true }),
 
-  werewolf: (p) => [
+  werewolf: (p) => frameFun('Panduan Werewolf', [
     '🐺 *WEREWOLF V2 — 25 PERAN & 3 FAKSI*',
     '',
     'Permainan deduksi sosial untuk *5–16 pemain* (bot wajib admin grup).',
@@ -705,7 +706,7 @@ export const ARCADE_GAME_GUIDES: Partial<Record<ArcadeGameType, (prefix: string)
     '*Perintah Lain:*',
     `• \`${p}ww status\` — Lihat fase & daftar pemain hidup`,
     `• \`${p}ww stop\` — Hentikan sesi aktif (host / admin grup / owner)`,
-  ].join('\n'),
+  ].join('\n'), { footer: true }),
 };
 
 interface ArenaGroupTracker {
@@ -1972,7 +1973,7 @@ export function createArcadePlugin(
 
     // Errors -> reply directly to caller (group or DM)
     if (!out.result.success && out.result.error) {
-      const errMsg = `❌ ${out.result.error}`;
+      const errMsg = funError(`❌ ${out.result.error}`, 'Arcade');
       if (ctx) {
         await ctx.reply(errMsg);
       } else if (activeWhatsapp.sendText) {
@@ -2448,7 +2449,7 @@ export function createArcadePlugin(
 
     // 2. Deliver group broadcast or error
     if (!out.result.success && out.result.error) {
-      const errMsg = `❌ ${out.result.error}`;
+      const errMsg = funError(`❌ ${out.result.error}`, 'Arcade');
       const errTarget = fallbackChatJid;
       if (ctx) {
         await ctx.reply(errMsg);
@@ -2522,11 +2523,11 @@ export function createArcadePlugin(
     if (sub === 'leaderboard' || sub === 'top' || sub === 'lb') {
       const top = svc.getLeaderboard(10);
       if (top.length === 0) {
-        await ctx.reply('📊 Belum ada data pertandingan arcade yang tercatat.');
+        await ctx.reply(funError('📊 Belum ada data pertandingan arcade yang tercatat.', 'Arcade Leaderboard'));
         return;
       }
       const lines = top.map((t, idx) => formatArcadeLeaderboardLine(t, idx));
-      await ctx.reply(`🏆 *ARCADE LEADERBOARD TOP 10*\n\n${lines.join('\n')}`, {
+      await ctx.reply(frameFun('Arcade Leaderboard', `🏆 *ARCADE LEADERBOARD TOP 10*\n\n${lines.join('\n')}`, { footer: true }), {
         mentions: top.map((t) => t.userJid),
       });
       return;
@@ -2535,13 +2536,13 @@ export function createArcadePlugin(
     // 2. Cancel active game (host, group admin, original demoted admin, or bot owner only)
     if (sub === 'cancel' || sub === 'batal' || sub === 'stop') {
       if (!session || session.gameType !== gameType) {
-        await ctx.reply(`⚠️ Tidak ada game *${gameType}* yang sedang aktif di grup ini.`);
+        await ctx.reply(funError(`⚠️ Tidak ada game *${gameType}* yang sedang aktif di grup ini.`, 'Arcade'));
         return;
       }
       const allowed = await canCancelArcadeSession(ctx, session, senderJid, activeWhatsapp);
       if (!allowed) {
         await ctx.reply(
-          `🚫 Hanya *host game* atau *admin grup* yang dapat menghentikan sesi *${gameType}* yang sedang berlangsung.`,
+          funError(`🚫 Hanya *host game* atau *admin grup* yang dapat menghentikan sesi *${gameType}* yang sedang berlangsung.`, 'Arcade'),
         );
         return;
       }
@@ -2550,7 +2551,7 @@ export function createArcadePlugin(
       }
       const cancelled = await svc.cancelSession(chatJid, activeWhatsapp);
       if (cancelled) {
-        await ctx.reply(`🛑 Sesi game *${gameType}* telah dibatalkan.`);
+        await ctx.reply(frameFun('Arcade', `★ 🛑 Sesi game *${gameType}* telah dibatalkan.`));
       }
       return;
     }
@@ -2567,7 +2568,7 @@ export function createArcadePlugin(
         sub !== 'lb'
       ) {
         await ctx.reply(
-          '🐺 Game *Werewolf* dimainkan bersama di grup OOC / Bot Room. Jika kamu sedang dalam fase malam atau voting rahasia, cukup balas angka target langsung di DM ini.',
+          funError('🐺 Game *Werewolf* dimainkan bersama di grup OOC / Bot Room. Jika kamu sedang dalam fase malam atau voting rahasia, cukup balas angka target langsung di DM ini.', 'Werewolf'),
         );
         return;
       }
@@ -2575,7 +2576,7 @@ export function createArcadePlugin(
         const policy = gatekeeperRef.getContextPolicy(chatJid);
         if (policy === 'silent' || policy === 'moderator_only') {
           await ctx.reply(
-            '⚠️ Game *Werewolf* hanya dapat dimainkan di grup *OOC* atau *Bot Room* (bukan di ruang RP/IC).',
+            funError('⚠️ Game *Werewolf* hanya dapat dimainkan di grup *OOC* atau *Bot Room* (bukan di ruang RP/IC).', 'Werewolf'),
           );
           return;
         }
@@ -2625,7 +2626,7 @@ export function createArcadePlugin(
     // 4. Board / Papan inspection
     if (sub === 'board' || sub === 'papan' || sub === 'status') {
       if (!session || session.gameType !== gameType) {
-        await ctx.reply(`⚠️ Tidak ada game *${gameType}* yang sedang aktif di grup ini.`);
+        await ctx.reply(funError(`⚠️ Tidak ada game *${gameType}* yang sedang aktif di grup ini.`, 'Arcade'));
         return;
       }
       await ctx.react('🎮');
@@ -2673,7 +2674,7 @@ export function createArcadePlugin(
       if (!isStartTrigger) {
         const guideFn = ARCADE_GAME_GUIDES[gameType];
         await ctx.reply(
-          `⚠️ Belum ada game *${gameType}* yang aktif di grup ini.\nKetik \`${ctx.prefix}${ctx.commandName} start\` untuk memulai, atau lihat panduan:\n\n${guideFn ? guideFn(ctx.prefix) : ''}`,
+          `${funError(`⚠️ Belum ada game *${gameType}* yang aktif di grup ini.\nKetik \`${ctx.prefix}${ctx.commandName} start\` untuk memulai, atau lihat panduan:`, 'Arcade')}${guideFn ? `\n\n${guideFn(ctx.prefix)}` : ''}`,
         );
         return;
       }
@@ -2682,7 +2683,7 @@ export function createArcadePlugin(
       if (gameType === 'werewolf') {
         const preflight = await verifyWerewolfPreFlightAdmin(chatJid, activeWhatsapp);
         if (!preflight.ok) {
-          await ctx.reply(preflight.error);
+          await ctx.reply(funError(preflight.error, 'Werewolf'));
           return;
         }
         resetArenaTracker(chatJid);
@@ -2722,7 +2723,7 @@ export function createArcadePlugin(
     // 6. Game active: Join or Action
     if (session.gameType !== gameType) {
       await ctx.reply(
-        `⚠️ Masih ada sesi *${session.gameType}* yang aktif di grup ini. Selesaikan atau batalkan dulu sesi tersebut (\`cancel\` pada perintah game-nya).`,
+        funError(`⚠️ Masih ada sesi *${session.gameType}* yang aktif di grup ini. Selesaikan atau batalkan dulu sesi tersebut (\`cancel\` pada perintah game-nya).`, 'Arcade'),
       );
       return;
     }
@@ -2744,7 +2745,7 @@ export function createArcadePlugin(
         const wwState = session.state as WerewolfState;
         const preflight = await verifyWerewolfPreFlightAdmin(chatJid, activeWhatsapp);
         if (!preflight.ok) {
-          await ctx.reply(preflight.error);
+          await ctx.reply(funError(preflight.error, 'Werewolf'));
           return;
         }
 
@@ -2753,7 +2754,7 @@ export function createArcadePlugin(
           const count = wwState.players.length;
           if (count < 5 || count > 16) {
             await ctx.reply(
-              `❌ Werewolf v2 membutuhkan *5–16 pemain* untuk memulai (saat ini: ${count} pemain).`,
+              funError(`❌ Werewolf v2 membutuhkan *5–16 pemain* untuk memulai (saat ini: ${count} pemain).`, 'Werewolf'),
             );
             return;
           }
@@ -2832,7 +2833,7 @@ export function createArcadePlugin(
       const wwState = session.state as WerewolfState;
       if (wwState.status === 'day_investigation') {
         await ctx.reply(
-          '⏳ Sidang voting belum dibuka! Selesaikan investigasi/diskusi dulu atau ketik `siap vote` — voting rahasia lewat *DM* akan dibuka setelah diskusi selesai.',
+          funError('⏳ Sidang voting belum dibuka! Selesaikan investigasi/diskusi dulu atau ketik `siap vote` — voting rahasia lewat *DM* akan dibuka setelah diskusi selesai.', 'Werewolf'),
         );
         return;
       }
@@ -2868,13 +2869,13 @@ export function createArcadePlugin(
       playerName: senderName,
     });
     if (resolution.kind === 'invalid') {
-      await ctx.reply(`⚠️ ${resolution.error}`);
+      await ctx.reply(funError(`⚠️ ${resolution.error}`, 'Arcade'));
       return;
     }
     if (resolution.kind === 'unknown') {
       const guideFn = ARCADE_GAME_GUIDES[gameType];
       await ctx.reply(
-        `⚠️ Perintah \`${ctx.prefix}${ctx.commandName} ${sub}\` tidak dikenali untuk game *${gameType}*.${guideFn ? `\n\n${guideFn(ctx.prefix)}` : ''}`,
+        `${funError(`⚠️ Perintah \`${ctx.prefix}${ctx.commandName} ${sub}\` tidak dikenali untuk game *${gameType}*.`, 'Arcade')}${guideFn ? `\n\n${guideFn(ctx.prefix)}` : ''}`,
       );
       return;
     }
@@ -3302,11 +3303,11 @@ export function createArcadePlugin(
           const svc = getSharedService(options);
           const top = svc.getLeaderboard(10);
           if (top.length === 0) {
-            await ctx.reply('📊 Belum ada data pertandingan arcade yang tercatat.');
+            await ctx.reply(funError('📊 Belum ada data pertandingan arcade yang tercatat.', 'Arcade Leaderboard'));
             return;
           }
           const lines = top.map((t, idx) => formatArcadeLeaderboardLine(t, idx));
-          await ctx.reply(`🏆 *ARCADE LEADERBOARD TOP 10*\n\n${lines.join('\n')}`, {
+          await ctx.reply(frameFun('Arcade Leaderboard', `🏆 *ARCADE LEADERBOARD TOP 10*\n\n${lines.join('\n')}`, { footer: true }), {
             mentions: top.map((t) => t.userJid),
           });
         },

@@ -5,6 +5,7 @@ import {
   pickChlonaCaption,
 } from '../../services/chlona-visual-service.js'
 import type { CommandContext, PluginContext } from '../contracts.js'
+import { frameFun, funError } from '../../services/output-templates-fun-developer-system.js'
 
 const FUN_COOLDOWN_MS = 1_500
 const MAX_QUERY_LENGTH = 80
@@ -252,10 +253,10 @@ export function registerUtilityFunCommands(context: PluginContext): void {
       const min = minText ? Number(minText) : undefined
       const max = maxText ? Number(maxText) : undefined
       if (min === undefined || max === undefined || !Number.isSafeInteger(min) || !Number.isSafeInteger(max) || min < -1_000_000 || max > 1_000_000 || min > max) {
-        await commandContext.reply(usage(commandContext, 'random', '<min> <max>') + `\nContoh: \`${prefix}random 1 100\``)
+        await commandContext.reply(funError(usage(commandContext, 'random', '<min> <max>') + `\nContoh: \`${prefix}random 1 100\``))
         return
       }
-      await commandContext.reply(`🎲 Angka acaknya: *${randomInt(min as number, (max as number) + 1)}*`)
+      await commandContext.reply(frameFun('Angka Acak', `★ 🎲 Angka acaknya: *${randomInt(min as number, (max as number) + 1)}*`))
     },
   })
 
@@ -275,10 +276,10 @@ export function registerUtilityFunCommands(context: PluginContext): void {
         options.length > 20 ||
         rawOptions.some((value) => value.length > 80)
       ) {
-        await commandContext.reply(usage(commandContext, 'choose', '<opsi 1> | <opsi 2>') + `\nContoh: \`${prefix}choose teh | kopi\``)
+        await commandContext.reply(funError(usage(commandContext, 'choose', '<opsi 1> | <opsi 2>') + `\nContoh: \`${prefix}choose teh | kopi\``))
         return
       }
-      await commandContext.reply(`🎯 Pilihanku: *${randomChoice(options)}*`)
+      await commandContext.reply(frameFun('Pilihan Acak', `★ 🎯 Pilihanku: *${randomChoice(options)}*`))
     },
   })
 
@@ -288,7 +289,7 @@ export function registerUtilityFunCommands(context: PluginContext): void {
     category: 'fun',
     menuOrder: 12,
     cooldownMs: FUN_COOLDOWN_MS,
-    handler: async (commandContext) => commandContext.reply(`🪙 Hasil lempar koin: *${randomChoice(['Kepala', 'Ekor'])}*`),
+    handler: async (commandContext) => commandContext.reply(frameFun('Lempar Koin', `★ 🪙 Hasil lempar koin: *${randomChoice(['Kepala', 'Ekor'])}*`)),
   })
 
   context.commands.register({
@@ -302,11 +303,11 @@ export function registerUtilityFunCommands(context: PluginContext): void {
       const prefix = commandContext.prefix
       const dice = parseRoll(commandContext.args[0] ?? '')
       if (!dice) {
-        await commandContext.reply(usage(commandContext, 'roll', '<jumlah>d<sisi>') + `\nContoh: \`${prefix}roll 2d6\``)
+        await commandContext.reply(funError(usage(commandContext, 'roll', '<jumlah>d<sisi>') + `\nContoh: \`${prefix}roll 2d6\``))
         return
       }
       const results = Array.from({ length: dice.count }, () => randomInt(1, dice.sides + 1))
-      await commandContext.reply(`🎲 ${dice.count}d${dice.sides}: ${results.join(', ')}\nTotal: *${results.reduce((sum, value) => sum + value, 0)}*`)
+      await commandContext.reply(frameFun('Lempar Dadu', `★ 🎲 ${dice.count}d${dice.sides}: ${results.join(', ')}\n★ Total: *${results.reduce((sum, value) => sum + value, 0)}*`))
     },
   })
 
@@ -318,7 +319,7 @@ export function registerUtilityFunCommands(context: PluginContext): void {
     hidden: true,
     menuOrder: 14,
     cooldownMs: FUN_COOLDOWN_MS,
-    handler: async (commandContext) => commandContext.reply(`🗣️ *Truth:* ${randomChoice(TRUTH_PROMPTS)}`),
+    handler: async (commandContext) => commandContext.reply(frameFun('Truth', `★ 🗣️ *Truth:* ${randomChoice(TRUTH_PROMPTS)}`)),
   })
 
   context.commands.register({
@@ -329,7 +330,7 @@ export function registerUtilityFunCommands(context: PluginContext): void {
     hidden: true,
     menuOrder: 15,
     cooldownMs: FUN_COOLDOWN_MS,
-    handler: async (commandContext) => commandContext.reply(`🎯 *Dare:* ${randomChoice(DARE_PROMPTS)}`),
+    handler: async (commandContext) => commandContext.reply(frameFun('Dare', `★ 🎯 *Dare:* ${randomChoice(DARE_PROMPTS)}`)),
   })
 
   context.commands.register({
@@ -353,7 +354,7 @@ export function registerUtilityFunCommands(context: PluginContext): void {
       const isPrivate = !isGroup
 
       if (!subcommand || subcommand === 'help') {
-        await commandContext.reply([
+        await commandContext.reply(frameFun('Suit PvP', [
           '✊ *Suit PvP (Player vs Player)*',
           '',
           'Cara main:',
@@ -368,38 +369,38 @@ export function registerUtilityFunCommands(context: PluginContext): void {
           `• \`${prefix}rps <batu|gunting|kertas>\` - Pilih (di PM)`,
           `• \`${prefix}rps cancel\` - Batalkan tantangan`,
           `• \`${prefix}rps status\` - Lihat status tantangan aktif`,
-        ].join('\n'))
+        ].join('\n'), { footer: true }))
         return
       }
 
       if (subcommand === 'challenge') {
         if (isPrivate) {
-          await commandContext.reply('Command challenge hanya bisa digunakan di grup.')
+          await commandContext.reply(funError('Command challenge hanya bisa digunakan di grup.'))
           return
         }
         const target = commandContext.message.mentionedJids?.[0] ?? commandContext.message.quotedSenderJid
         if (!target) {
-          await commandContext.reply(`Mention atau reply pemain yang ingin ditantang. Contoh: \`${prefix}rps challenge @user\``)
+          await commandContext.reply(funError(`Mention atau reply pemain yang ingin ditantang. Contoh: \`${prefix}rps challenge @user\``))
           return
         }
         if (isSameJid(target, senderJid)) {
-          await commandContext.reply('Tidak bisa menantang diri sendiri.')
+          await commandContext.reply(funError('Tidak bisa menantang diri sendiri.'))
           return
         }
 
         const botJid = commandContext.whatsapp?.userJid
         if (botJid && isSameJid(target, botJid)) {
-          await commandContext.reply('Tidak bisa menantang bot untuk Suit PvP.')
+          await commandContext.reply(funError('Tidak bisa menantang bot untuk Suit PvP.'))
           return
         }
 
         if (findUserChallenge(senderJid)) {
-          await commandContext.reply(`Kamu masih memiliki tantangan Suit PvP aktif. Selesaikan atau ketik \`${prefix}rps cancel\` terlebih dahulu.`)
+          await commandContext.reply(funError(`Kamu masih memiliki tantangan Suit PvP aktif. Selesaikan atau ketik \`${prefix}rps cancel\` terlebih dahulu.`))
           return
         }
 
         if (findUserChallenge(target)) {
-          await commandContext.reply('Lawan tersebut sedang memiliki tantangan Suit PvP aktif dengan pemain lain.')
+          await commandContext.reply(funError('Lawan tersebut sedang memiliki tantangan Suit PvP aktif dengan pemain lain.'))
           return
         }
 
@@ -418,7 +419,7 @@ export function registerUtilityFunCommands(context: PluginContext): void {
           `⏰ Tantangan berlaku ${RPS_CHALLENGE_TTL_MS / 60000} menit.`,
         ].join('\n')
 
-        await commandContext.reply(challengeMsg, { mentions: [senderJid, target] })
+        await commandContext.reply(frameFun('Tantangan Suit PvP', challengeMsg), { mentions: [senderJid, target] })
 
         // Also send PM to both players
         const whatsapp = commandContext.whatsapp
@@ -427,7 +428,7 @@ export function registerUtilityFunCommands(context: PluginContext): void {
           try {
             await whatsapp.sendText(
               normalizeJid(senderJid),
-              `✊ Kamu menantang @${jidUserPart(target)} untuk Suit PvP!\n\nKetik pilihanmu di sini: \`${prefix}rps batu\`, \`${prefix}rps gunting\`, atau \`${prefix}rps kertas\`\n\n⏰ Berlaku ${RPS_CHALLENGE_TTL_MS / 60000} menit.`,
+              frameFun('Tantangan Suit PvP', `★ ✊ Kamu menantang @${jidUserPart(target)} untuk Suit PvP!\n\nKetik pilihanmu di sini: \`${prefix}rps batu\`, \`${prefix}rps gunting\`, atau \`${prefix}rps kertas\`\n\n⏰ Berlaku ${RPS_CHALLENGE_TTL_MS / 60000} menit.`),
               { mentions: [normalizeJid(target)] },
             )
           } catch (err) {
@@ -438,7 +439,7 @@ export function registerUtilityFunCommands(context: PluginContext): void {
           try {
             await whatsapp.sendText(
               normalizeJid(target),
-              `✊ @${jidUserPart(senderJid)} menantangmu untuk Suit PvP!\n\nKetik pilihanmu di sini: \`${prefix}rps batu\`, \`${prefix}rps gunting\`, atau \`${prefix}rps kertas\`\n\nAtau ketik \`${prefix}rps accept\` untuk menerima.\n\n⏰ Berlaku ${RPS_CHALLENGE_TTL_MS / 60000} menit.`,
+              frameFun('Tantangan Suit PvP', `★ ✊ @${jidUserPart(senderJid)} menantangmu untuk Suit PvP!\n\nKetik pilihanmu di sini: \`${prefix}rps batu\`, \`${prefix}rps gunting\`, atau \`${prefix}rps kertas\`\n\nAtau ketik \`${prefix}rps accept\` untuk menerima.\n\n⏰ Berlaku ${RPS_CHALLENGE_TTL_MS / 60000} menit.`),
               { mentions: [normalizeJid(senderJid)] },
             )
           } catch (err) {
@@ -449,7 +450,7 @@ export function registerUtilityFunCommands(context: PluginContext): void {
           if (failedDmJids.length > 0) {
             const tags = failedDmJids.map((j) => `@${jidUserPart(j)}`).join(', ')
             await commandContext.reply(
-              `⚠️ Gagal mengirim DM ke ${tags}. Pastikan sudah mengirim pesan ke Private Chat bot terlebih dahulu untuk memilih.`,
+              funError(`⚠️ Gagal mengirim DM ke ${tags}. Pastikan sudah mengirim pesan ke Private Chat bot terlebih dahulu untuk memilih.`),
               { mentions: failedDmJids },
             )
           }
@@ -459,7 +460,7 @@ export function registerUtilityFunCommands(context: PluginContext): void {
 
       if (subcommand === 'accept') {
         if (isGroup) {
-          await commandContext.reply('Command accept hanya bisa digunakan di Private Chat.')
+          await commandContext.reply(funError('Command accept hanya bisa digunakan di Private Chat.'))
           return
         }
         // Find challenge where this user is challenged
@@ -471,10 +472,10 @@ export function registerUtilityFunCommands(context: PluginContext): void {
           }
         }
         if (!foundChallenge) {
-          await commandContext.reply('Tidak ada tantangan yang menunggu konfirmasimu.')
+          await commandContext.reply(funError('Tidak ada tantangan yang menunggu konfirmasimu.'))
           return
         }
-        await commandContext.reply(`✅ Tantangan diterima! Sekarang pilih: \`${prefix}rps batu\`, \`${prefix}rps gunting\`, atau \`${prefix}rps kertas\``)
+        await commandContext.reply(frameFun('Suit PvP', `★ ✅ Tantangan diterima! Sekarang pilih: \`${prefix}rps batu\`, \`${prefix}rps gunting\`, atau \`${prefix}rps kertas\``))
         return
       }
 
@@ -486,7 +487,7 @@ export function registerUtilityFunCommands(context: PluginContext): void {
             cancelled = true
           }
         }
-        await commandContext.reply(cancelled ? '✅ Tantangan dibatalkan.' : 'Tidak ada tantangan aktif untuk dibatalkan.')
+        await commandContext.reply(cancelled ? frameFun('Suit PvP', '★ ✅ Tantangan dibatalkan.') : funError('Tidak ada tantangan aktif untuk dibatalkan.'))
         return
       }
 
@@ -496,32 +497,32 @@ export function registerUtilityFunCommands(context: PluginContext): void {
           c => isSameJid(c.challengerJid, senderJid) || isSameJid(c.challengedJid, senderJid)
         )
         if (challenges.length === 0) {
-          await commandContext.reply('Tidak ada tantangan aktif.')
+          await commandContext.reply(funError('Tidak ada tantangan aktif.'))
           return
         }
-        await commandContext.reply(challenges.map(c =>
+        await commandContext.reply(frameFun('Status Suit PvP', challenges.map(c =>
           `✊ @${jidUserPart(c.challengerJid)} vs @${jidUserPart(c.challengedJid)}\n` +
           `   Challenger: ${c.challengerChoice ?? 'belum pilih'}\n` +
           `   Challenged: ${c.challengedChoice ?? 'belum pilih'}\n` +
           `   Kedaluwarsa: ${formatRemainingTime(c.expiresAt, now)}`
-        ).join('\n\n'), { mentions: challenges.flatMap(c => [c.challengerJid, c.challengedJid]) })
+        ).join('\n\n')), { mentions: challenges.flatMap(c => [c.challengerJid, c.challengedJid]) })
         return
       }
 
       // Handle choice input: batu, gunting, kertas
       if (!RPS_CHOICES.includes(subcommand as typeof RPS_CHOICES[number])) {
-        await commandContext.reply(usage(commandContext, 'rps', '<batu|gunting|kertas>') + `\nAtau gunakan \`${prefix}rps help\` untuk bantuan.`)
+        await commandContext.reply(funError(usage(commandContext, 'rps', '<batu|gunting|kertas>') + `\nAtau gunakan \`${prefix}rps help\` untuk bantuan.`))
         return
       }
 
       if (isGroup) {
-        await commandContext.reply('Pilih pilihan di *Private Chat* dengan Allybot, bukan di grup.')
+        await commandContext.reply(funError('Pilih pilihan di *Private Chat* dengan Allybot, bukan di grup.'))
         return
       }
 
       const foundChallenge = findUserChallenge(senderJid)
       if (!foundChallenge) {
-        await commandContext.reply(`Tidak ada tantangan aktif untukmu. Minta seseorang menantangmu dengan \`${prefix}rps challenge @kamu\` di grup.`)
+        await commandContext.reply(funError(`Tidak ada tantangan aktif untukmu. Minta seseorang menantangmu dengan \`${prefix}rps challenge @kamu\` di grup.`))
         return
       }
 
@@ -530,15 +531,15 @@ export function registerUtilityFunCommands(context: PluginContext): void {
       if (!choiceRes.ok) {
         if (choiceRes.existingChoice) {
           await commandContext.reply(
-            `⚠️ Kamu sudah memilih *${choiceRes.existingChoice}* dan tidak dapat mengubah pilihan. Menunggu lawan...`,
+            funError(`⚠️ Kamu sudah memilih *${choiceRes.existingChoice}* dan tidak dapat mengubah pilihan. Menunggu lawan...`),
           )
         } else {
-          await commandContext.reply('Gagal mencatat pilihan. Coba lagi.')
+          await commandContext.reply(funError('Gagal mencatat pilihan. Coba lagi.'))
         }
         return
       }
 
-      await commandContext.reply(`✅ Pilihan *${choice}* dicatat. Menunggu lawan...`)
+      await commandContext.reply(frameFun('Suit PvP', `★ ✅ Pilihan *${choice}* dicatat. Menunggu lawan...`))
 
       // Check if both have chosen
       const resolved = resolveChallenge(foundChallenge.challengerJid, foundChallenge.challengedJid)
@@ -562,13 +563,14 @@ export function registerUtilityFunCommands(context: PluginContext): void {
           `*${resolved.result}*`,
           winnerLine,
         ].join('\n')
+        const framedResultMsg = frameFun('Hasil Suit PvP', resultMsg)
 
         // Send result to both players via PM
         if (whatsapp) {
           const failedDmJids: string[] = []
           for (const playerJid of resultMentions) {
             try {
-              await whatsapp.sendText(normalizeJid(playerJid), resultMsg, { mentions: resultMentions })
+              await whatsapp.sendText(normalizeJid(playerJid), framedResultMsg, { mentions: resultMentions })
             } catch (err) {
               failedDmJids.push(normalizeJid(playerJid))
               context.logger?.warn?.({ err }, 'Gagal mengirim DM hasil RPS ke pemain')
@@ -578,7 +580,7 @@ export function registerUtilityFunCommands(context: PluginContext): void {
           // Also announce in group if challenge was from group
           if (foundChallenge.groupJid) {
             try {
-              await whatsapp.sendText(foundChallenge.groupJid, resultMsg, {
+              await whatsapp.sendText(foundChallenge.groupJid, framedResultMsg, {
                 mentions: resultMentions,
               })
             } catch (err) {
@@ -592,7 +594,7 @@ export function registerUtilityFunCommands(context: PluginContext): void {
             try {
               await whatsapp.sendText(
                 notifyTarget,
-                `⚠️ Gagal mengirim hasil Suit PvP via DM ke ${tags}.`,
+                funError(`⚠️ Gagal mengirim hasil Suit PvP via DM ke ${tags}.`),
                 { mentions: failedDmJids },
               )
             } catch (err) {
@@ -615,10 +617,10 @@ export function registerUtilityFunCommands(context: PluginContext): void {
       const rawQuestion = boundText(commandContext.args.join(' '), 120)
       const question = rawQuestion ? sanitizeMarkdownInline(rawQuestion) : undefined
       if (!question) {
-        await commandContext.reply(usage(commandContext, '8ball', '<pertanyaan>') + `\nContoh: \`${prefix}8ball apakah hari ini cerah?\``)
+        await commandContext.reply(funError(usage(commandContext, '8ball', '<pertanyaan>') + `\nContoh: \`${prefix}8ball apakah hari ini cerah?\``))
         return
       }
-      await commandContext.reply(`🎱 *${question}*\n${randomChoice(EIGHT_BALL_ANSWERS)}`)
+      await commandContext.reply(frameFun('Bola Delapan', `★ 🎱 *${question}*\n★ ${randomChoice(EIGHT_BALL_ANSWERS)}`))
     },
   })
 
@@ -632,14 +634,14 @@ export function registerUtilityFunCommands(context: PluginContext): void {
       const whatsapp = commandContext.whatsapp
       // Jangan ekstrak metodenya (this hilang) — panggil sebagai metode.
       if (!whatsapp.sendMedia) {
-        await commandContext.reply('Maaf, aku lagi nggak bisa kirim foto sekarang.')
+        await commandContext.reply(funError('Maaf, aku lagi nggak bisa kirim foto sekarang.', 'Potret'))
         return
       }
       try {
         const picker = await getChlonaPortraitPicker()
         const portrait = picker.next()
         if (!portrait) {
-          await commandContext.reply('Maaf, potretku lagi nggak ketemu. Coba lagi nanti, ya.')
+          await commandContext.reply(funError('Maaf, potretku lagi nggak ketemu. Coba lagi nanti, ya.', 'Potret'))
           return
         }
         const photo = await loadChlonaPortrait(portrait)
@@ -651,7 +653,7 @@ export function registerUtilityFunCommands(context: PluginContext): void {
         })
       } catch (err) {
         commandContext.logger?.warn?.({ err }, 'Gagal mengirim potret Chlona')
-        await commandContext.reply('Maaf, potretku gagal kekirim. Coba lagi sebentar, ya.')
+        await commandContext.reply(funError('Maaf, potretku gagal kekirim. Coba lagi sebentar, ya.', 'Potret'))
       }
     },
   })

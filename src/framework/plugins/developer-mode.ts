@@ -5,6 +5,7 @@ import {
   normalizeDeveloperJid,
   type DeveloperModeActivation,
 } from '../../services/developer-mode-service.js'
+import { developerError, frameDeveloper } from '../../services/output-templates-fun-developer-system.js'
 
 function formatUptime(seconds: number): string {
   const totalSeconds = Math.max(0, Math.floor(seconds))
@@ -58,7 +59,7 @@ function formatActivation(activation: DeveloperModeActivation, revealTarget: boo
 }
 
 function helpText(): string {
-  return [
+  return frameDeveloper('Developer Command Suite', [
     '*DEV // COMMAND SUITE*',
     '',
     '*Unified Diagnostics*',
@@ -91,7 +92,7 @@ function helpText(): string {
     '• `!dev disable <activation-id>`',
     '• `!dev kill` / `!dev resume`',
     '• `!dev status`',
-  ].join('\n')
+  ].join('\n'), { footer: true })
 }
 
 function parseMinutes(value: string | undefined): number {
@@ -134,7 +135,7 @@ export const developerModePlugin: Plugin = {
         // 1. !dev db
         if (subcommand === 'db') {
           if (!owner) {
-            await commandContext.reply('Maaf, hanya Owner yang dapat mengakses inspeksi database.')
+            await commandContext.reply(developerError('Maaf, hanya Owner yang dapat mengakses inspeksi database.', 'Developer Mode'))
             return
           }
           let redisClient: any
@@ -171,14 +172,14 @@ export const developerModePlugin: Plugin = {
                 ].join('\n')
               : `• Status     : ${matrix.redis?.error ? `Offline (${matrix.redis.error})` : 'Not configured'}`,
           ]
-          await commandContext.reply(lines.join('\n'))
+          await commandContext.reply(frameDeveloper('Storage Matrix', lines.join('\n')))
           return
         }
 
         // 2. !dev ai
         if (subcommand === 'ai') {
           if (!owner) {
-            await commandContext.reply('Maaf, hanya Owner yang dapat memeriksa sidecar AI.')
+            await commandContext.reply(developerError('Maaf, hanya Owner yang dapat memeriksa sidecar AI.', 'Developer Mode'))
             return
           }
           const aiStatus = await developerMode.pingAiSidecar()
@@ -191,14 +192,14 @@ export const developerModePlugin: Plugin = {
             `• Models     : ${aiStatus.modelCount !== undefined ? `${aiStatus.modelCount} registered` : 'N/A'}`,
             `• Health     : ${aiStatus.error ? `Error (${aiStatus.error})` : 'Nominal (unlimited_token proxy)'}`,
           ]
-          await commandContext.reply(lines.join('\n'))
+          await commandContext.reply(frameDeveloper('AI Sidecar', lines.join('\n')))
           return
         }
 
         // 3. !dev logs [n]
         if (subcommand === 'logs') {
           if (!owner) {
-            await commandContext.reply('Maaf, hanya Owner yang dapat membaca log sistem.')
+            await commandContext.reply(developerError('Maaf, hanya Owner yang dapat membaca log sistem.', 'Developer Mode'))
             return
           }
           const count = Number(args[0]) || 10
@@ -210,7 +211,7 @@ export const developerModePlugin: Plugin = {
             '',
             '_Sensitive secrets & PII are automatically redacted._',
           ].join('\n')
-          await commandContext.reply(text)
+          await commandContext.reply(frameDeveloper('System Logs', text, { raw: true }))
           return
         }
 
@@ -228,19 +229,19 @@ export const developerModePlugin: Plugin = {
             '',
             '_Gunakan `!dev gc` untuk memicu manual garbage collection._',
           ]
-          await commandContext.reply(lines.join('\n'))
+          await commandContext.reply(frameDeveloper('Memory Footprint', lines.join('\n')))
           return
         }
 
         // 5. !dev gc
         if (subcommand === 'gc') {
           if (!owner) {
-            await commandContext.reply('Maaf, hanya Owner yang dapat memicu Garbage Collection.')
+            await commandContext.reply(developerError('Maaf, hanya Owner yang dapat memicu Garbage Collection.', 'Developer Mode'))
             return
           }
           const mem = developerMode.collectMemoryAndOptionalGc(true)
           if (!mem.gcExecuted) {
-            await commandContext.reply('`global.gc()` tidak aktif pada runtime Node.js ini (butuh flag `--expose-gc`).')
+            await commandContext.reply(developerError('`global.gc()` tidak aktif pada runtime Node.js ini (butuh flag `--expose-gc`).', 'Garbage Collection'))
             return
           }
           const lines = [
@@ -252,7 +253,7 @@ export const developerModePlugin: Plugin = {
             '',
             '_V8 memory sweep selesai._',
           ]
-          await commandContext.reply(lines.join('\n'))
+          await commandContext.reply(frameDeveloper('Garbage Collection', lines.join('\n')))
           return
         }
 
@@ -266,18 +267,18 @@ export const developerModePlugin: Plugin = {
             `• Architecture    : Ports & Adapters (Hexagonal)`,
             `• Gatekeeper Mode : Walled-Garden Active`,
           ]
-          await commandContext.reply(lines.join('\n'))
+          await commandContext.reply(frameDeveloper('Framework Overview', lines.join('\n')))
           return
         }
 
         if (subcommand === 'enable') {
           if (!owner) {
-            await commandContext.reply('Maaf, hanya Owner yang dapat mengaktifkan Developer Mode.')
+            await commandContext.reply(developerError('Maaf, hanya Owner yang dapat mengaktifkan Developer Mode.', 'Developer Mode'))
             return
           }
           const [target, scope, minutes, ...reasonParts] = args
           if (!target || (scope !== 'observer' && scope !== 'operator') || !minutes || reasonParts.length === 0) {
-            await commandContext.reply('Usage: `!dev enable <international-phone-or-jid> <observer|operator> <minutes> <reason>`')
+            await commandContext.reply(developerError('Usage: `!dev enable <international-phone-or-jid> <observer|operator> <minutes> <reason>`', 'Developer Mode'))
             return
           }
           try {
@@ -288,61 +289,61 @@ export const developerModePlugin: Plugin = {
               parseMinutes(minutes) * 60_000,
               reasonParts.join(' '),
             )
-            await commandContext.reply([
+            await commandContext.reply(frameDeveloper('Developer Mode', [
               '*DEV // Developer Mode berhasil diaktifkan.*',
               '',
               formatActivation(activation, true),
               '• Mode: Owner-controlled activation',
-            ].join('\n'))
+            ].join('\n')))
           } catch (error) {
-            await commandContext.reply(`Developer Mode tidak diaktifkan: ${safeError(error)}`)
+            await commandContext.reply(developerError(`Developer Mode tidak diaktifkan: ${safeError(error)}`, 'Developer Mode'))
           }
           return
         }
 
         if (subcommand === 'disable') {
           if (!owner) {
-            await commandContext.reply('Maaf, hanya Owner yang dapat mencabut Developer Mode.')
+            await commandContext.reply(developerError('Maaf, hanya Owner yang dapat mencabut Developer Mode.', 'Developer Mode'))
             return
           }
           const activationId = args[0]
           if (!activationId || !/^dm_[a-f0-9]{20}$/.test(activationId)) {
-            await commandContext.reply('Usage: `!dev disable <activation-id>`')
+            await commandContext.reply(developerError('Usage: `!dev disable <activation-id>`', 'Developer Mode'))
             return
           }
           const revoked = developerMode.revoke(commandContext.config.botOwnerJid ?? commandContext.message.senderJid ?? '', activationId)
-          await commandContext.reply(revoked ? 'Developer Mode activation berhasil dicabut.' : 'Activation tidak ditemukan atau sudah tidak aktif.')
+          await commandContext.reply(revoked ? frameDeveloper('Developer Mode', '» Developer Mode activation berhasil dicabut.') : developerError('Activation tidak ditemukan atau sudah tidak aktif.', 'Developer Mode'))
           return
         }
 
         if (subcommand === 'kill' || subcommand === 'resume') {
           if (!owner) {
-            await commandContext.reply('Maaf, hanya Owner yang dapat mengubah global Developer Mode state.')
+            await commandContext.reply(developerError('Maaf, hanya Owner yang dapat mengubah global Developer Mode state.', 'Developer Mode'))
             return
           }
           developerMode.setGlobalEnabled(commandContext.config.botOwnerJid ?? commandContext.message.senderJid ?? '', subcommand === 'resume')
-          await commandContext.reply(subcommand === 'kill'
-            ? 'Developer Mode dinonaktifkan secara global. Activation tidak dihapus dan tetap memerlukan resume Owner.'
-            : 'Developer Mode global diaktifkan kembali. Activation yang sudah revoke/expired tidak dipulihkan.')
+          await commandContext.reply(frameDeveloper('Developer Mode', subcommand === 'kill'
+            ? '» Developer Mode dinonaktifkan secara global. Activation tidak dihapus dan tetap memerlukan resume Owner.'
+            : '» Developer Mode global diaktifkan kembali. Activation yang sudah revoke/expired tidak dipulihkan.'))
           return
         }
 
         if (subcommand === 'status') {
           const activations = developerMode.listVisibleActivations(commandContext.message.senderJid ?? '', owner)
           const global = developerMode.isGloballyEnabled() ? 'enabled' : 'disabled'
-          await commandContext.reply([
+          await commandContext.reply(frameDeveloper('Developer Mode Status', [
             `*DEV // STATUS: ${global.toUpperCase()}*`,
             '',
             activations.length === 0
               ? '• Tidak ada activation aktif untuk scope ini.'
               : activations.map((activation) => formatActivation(activation, owner)).join('\n\n'),
-          ].join('\n'))
+          ].join('\n')))
           return
         }
 
         if (subcommand === 'runtime') {
           const memory = process.memoryUsage()
-          await commandContext.reply([
+          await commandContext.reply(frameDeveloper('Developer Runtime', [
             '*DEV // Developer Runtime Snapshot*',
             '',
             `• Node        : ${process.versions.node}`,
@@ -353,23 +354,23 @@ export const developerModePlugin: Plugin = {
             `• Connection  : ${connectionStatus(commandContext)}`,
             '',
             '_Credentials/session/database/raw logs: redacted_',
-          ].join('\n'))
+          ].join('\n')))
           return
         }
 
         if (subcommand === 'connection') {
-          await commandContext.reply([
+          await commandContext.reply(frameDeveloper('Connection Snapshot', [
             '*DEV // CONNECTION SNAPSHOT*',
             '',
             `• Status   : ${connectionStatus(commandContext)}`,
             `• Linked   : ${commandContext.whatsapp.isConnected ? 'yes' : 'no'}`,
             '',
             '_Account identity & pairing session material: redacted_',
-          ].join('\n'))
+          ].join('\n')))
           return
         }
 
-        await commandContext.reply('Subcommand Developer Mode tidak dikenal. Gunakan `!dev help`.')
+        await commandContext.reply(developerError('Subcommand Developer Mode tidak dikenal. Gunakan `!dev help`.', 'Developer Mode'))
       },
     })
   },
