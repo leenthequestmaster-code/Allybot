@@ -184,12 +184,12 @@ Nama-nama ini diklaim katalog lama (terakhir diubah 2026-10-10) tetapi tidak ter
 | `!setwelcome` | Admin grup | Selalu | Set a custom welcome message for the current group | — |
 | `!spstatus` [hidden] | Admin grup | Selalu | Cek status SP (Pasal 34) & jadwal re-entry member | — |
 | `!unlock` | Admin grup | Selalu | Buka kunci grup (semua anggota dapat mengirim pesan) | Cukup ketik !unlock oleh admin grup. |
-| `!antilink` | Admin grup | Selalu | Filter link otomatis: on (admin bebas), strict (admin ikut kena), off, status | Format: !antilink on (untuk mengaktifkan) atau !antilink off (untuk mematikan). |
+| `!antilink` | Admin grup | Selalu | Filter link otomatis: on (admin bebas), strict (admin ikut kena), off, status | Format: !antilink <on\|strict\|off\|status>. |
 | `!cancelsp` (batalsp) [hidden] | Admin grup | Selalu | Batalkan jadwal auto re-entry SP atau reset level SP member | — |
 | `!clearwelcome` | Admin grup | Selalu | Clear the custom welcome message for the current group | — |
-| `!antispam` | Admin grup | Selalu | Aktifkan atau nonaktifkan filter anti-spam otomatis | Format: !antispam on atau !antispam off. |
+| `!antispam` | Admin grup | Selalu | Aktifkan atau nonaktifkan filter anti-spam otomatis | Format: !antispam <on\|off\|status>. |
 | `!setleave` | Admin grup | Selalu | Set a custom leave message for the current group | — |
-| `!antitoxic` | Admin grup | Selalu | Aktifkan atau nonaktifkan filter kata kasar otomatis | Format: !antitoxic on atau !antitoxic off. |
+| `!antitoxic` | Admin grup | Selalu | Aktifkan atau nonaktifkan filter kata kasar otomatis | Format: !antitoxic <on\|off\|status>. |
 | `!clearleave` | Admin grup | Selalu | Clear the custom leave message for the current group | — |
 | `!banstc` (antisticker, bansticker) | Admin grup | Selalu | Atur kebijakan stiker di grup (on: non-admin dilarang, strict: semua dilarang, off: bebas) | — |
 | `!setlimit` | Admin grup | Selalu | Ubah ambang batas warning sebelum auto-kick | — |
