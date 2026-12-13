@@ -148,10 +148,8 @@ export function profileText(
   return frameTools('Profil Chlona', [
     description,
     '',
-    '• Nama    : Chlona (Allybot)',
-    '• Creator : Cyrus',
-    '• Versi   : v1.0',
-    '• Pilar   : Percaya • Personal • Tidak menghakimi',
+    '• Nama  : Chlona (Allybot)',
+    '• Versi : v1.0',
   ].join('\n'), { footer: true })
 }
 

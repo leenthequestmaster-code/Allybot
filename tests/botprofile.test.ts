@@ -25,13 +25,12 @@ function fakeContext(): CommandContext {
 }
 
 test('profile text introduces Chlona in her voice', () => {
-  const text = profileText(fakeContext());
-  assert.ok(text.includes('Chlona'));
-  assert.ok(text.toLowerCase().includes('percaya'));
-  assert.ok(text.toLowerCase().includes('personal'));
-  assert.ok(text.toLowerCase().includes('tidak menghakimi'));
-  assert.ok(text.includes('Creator : Cyrus'));
-  assert.ok(text.includes('Versi   : v1.0'));
+  const text = profileText(fakeContext(), 'Deskripsi uji.');
+  assert.ok(text.includes('Deskripsi uji.'));
+  assert.ok(text.includes('Nama  : Chlona (Allybot)'));
+  assert.ok(text.includes('Versi : v1.0'));
+  assert.ok(!text.includes('Creator'), 'no Creator line in profile UI');
+  assert.ok(!text.includes('• Pilar'), 'no Pilar line in profile UI');
   assert.ok(!text.includes('Prefix'), 'no kitchen bumbu in profile UI');
   assert.ok(!text.includes('Node.js'), 'no runtime bumbu in profile UI');
   assert.ok(!text.includes('Runtime'));
@@ -70,6 +69,9 @@ test('botprofile rotating images: 32 square JPEGs, shuffle-bag no repeat', () =>
 
 test('botprofile descriptions: many variations, public-safe, rotating', () => {
   assert.ok(CHLONA_PROFILE_DESCRIPTIONS.length >= 40);
+  const usageTips = CHLONA_PROFILE_DESCRIPTIONS.filter((d) => d.includes('`!') || d.includes('panggil saja namaku'));
+  assert.ok(usageTips.length >= 20, 'sebagian deskripsi harus tips penggunaan bot');
+  assert.ok(usageTips.length <= CHLONA_PROFILE_DESCRIPTIONS.length / 2, 'tips penggunaan tidak mendominasi biodata/fakta');
   assert.equal(new Set(CHLONA_PROFILE_DESCRIPTIONS).size, CHLONA_PROFILE_DESCRIPTIONS.length);
   for (const d of CHLONA_PROFILE_DESCRIPTIONS) {
     assert.ok(!/prefix|node\.js|router|system prompt|@s\.whatsapp/i.test(d), d);
