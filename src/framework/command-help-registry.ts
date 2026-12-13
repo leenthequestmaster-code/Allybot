@@ -550,6 +550,13 @@ export const COMMAND_HELP_MAP: Readonly<Record<string, CommandHelpEntry>> = {
     examples: ['!potret'],
     type: 'N',
   },
+  stikerchlona: {
+    summary: 'Kirim stiker chibi Chlona (30 ekspresi)',
+    description: 'Kirim satu stiker chibi Chlona dari 30 ekspresi. Tanpa argumen dipilih acak; pakai nomor atau nama ekspresi untuk memilih, list untuk katalog, dan pack untuk menerima satu paket penuh yang bisa disimpan ke WhatsApp.',
+    usage: 'Format: !stikerchlona [nomor/nama/list/pack]',
+    examples: ['!stikerchlona', '!stikerchlona 8', '!stikerchlona kopi', '!stikerchlona list', '!stikerchlona pack'],
+    type: 'C',
+  },
   wordle: {
     summary: 'Tebak kata baku 5 huruf KBBI dalam 6 percobaan',
     description: 'Permainan tebak kata 5 huruf bahasa Indonesia dengan petunjuk warna hijau, kuning, dan abu-abu pada papan visual.',

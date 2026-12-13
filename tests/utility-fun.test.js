@@ -69,7 +69,7 @@ test('utility-fun registers the fun command surface with aliases and category', 
   const harness = await createHarness()
   try {
     const names = harness.app.commands.list().map((command) => command.name)
-    for (const name of ['random', 'choose', 'flip', 'roll', 'truth', 'dare', 'rps', '8ball', 'potret']) {
+    for (const name of ['random', 'choose', 'flip', 'roll', 'truth', 'dare', 'rps', '8ball', 'potret', 'stikerchlona']) {
       assert.equal(names.includes(name), true, `missing fun command ${name}`)
     }
     assert.equal(harness.app.commands.get('dice')?.name, 'roll')
