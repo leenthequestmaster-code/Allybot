@@ -671,5 +671,5 @@ test('command !reaksi: admin-only, tidak bisa di-dispatch agent, toggle opt-in',
   await handler(ctx(['off']))
   assert.equal(h.service.isGroupOptedIn(GROUP), false)
   await handler(ctx(['banana']))
-  assert.ok(replies.at(-1)?.includes('reaksi <on|off>'))
+  assert.ok(replies.at(-1)?.includes('reaksi <on|off|status>'))
 })

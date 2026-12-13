@@ -12,6 +12,8 @@ import { isGroupJid } from '../validation.js'
 import {
   moderationField,
   moderationNote,
+  moderationSinceLines,
+  renderModerationAlreadyMode,
   renderModerationFrame,
 } from '../../services/output-templates-group-moderation.js'
 
@@ -200,9 +202,21 @@ export function createGroupModerationPlugin(_whatsapp: WhatsAppPort): Plugin {
             await commandContext.reply(`Format: ${commandContext.prefix}setmodmode <off|dry-run|live>\nMode saat ini: ${service.getMode(group).mode}`)
             return
           }
+          const current = service.getMode(group)
+          if (current.mode === mode) {
+            await commandContext.reply(renderModerationAlreadyMode(
+              'Mode Moderasi Sudah Sama',
+              'Mode moderasi grup',
+              mode,
+              current.updatedAt,
+            ))
+            return
+          }
           const updated = service.setMode(group, mode, actor)
           await commandContext.reply(renderModerationFrame('Mode Moderasi Diubah', [
             `▪ Mode moderasi grup diubah menjadi *${updated.mode}*.`,
+            moderationField('Sebelumnya', `*${current.mode}*`),
+            ...moderationSinceLines(updated.updatedAt),
             moderationNote(updated.mode === 'off'
               ? `${commandContext.prefix}modaction dan ${commandContext.prefix}groupmode nonaktif.`
               : `${commandContext.prefix}modaction dan ${commandContext.prefix}groupmode aktif.`),
@@ -221,10 +235,11 @@ export function createGroupModerationPlugin(_whatsapp: WhatsAppPort): Plugin {
           const group = groupJid(commandContext.message)
           if (!group) return groupOnlyReply(commandContext)
           const service = moderationService(commandContext)
-          const mode = service.getMode(group).mode
+          const settings = service.getMode(group)
           const recent = service.listOperations(group, undefined, 5)
           await commandContext.reply(renderModerationFrame('Status Moderasi Grup', [
-            moderationField('Mode', `*${mode}*`),
+            moderationField('Mode', `*${settings.mode}*`),
+            ...moderationSinceLines(settings.updatedAt),
             moderationField('Riwayat operasi', recent.length),
           ], { footer: true }))
         },

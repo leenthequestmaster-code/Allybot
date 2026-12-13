@@ -5,6 +5,8 @@ import { GroupSafetyService, type ModerationCaseRecord, type WarningRecord } fro
 import {
   moderationField,
   moderationNote,
+  moderationSinceLines,
+  renderModerationAlreadyMode,
   renderModerationFrame,
 } from '../../services/output-templates-group-moderation.js'
 
@@ -83,6 +85,7 @@ export function createGroupSafetyPlugin(whatsapp: WhatsAppPort): Plugin {
           const settings = safetyService(commandContext).getMode(group)
           await commandContext.reply(renderModerationFrame('Status Group Safety', [
             moderationField('Mode', `*${settings.mode}*`),
+            ...moderationSinceLines(settings.updatedAt),
             moderationNote(`Aktifkan dry-run dengan: ${commandContext.prefix}setsafety dry-run`),
           ], { footer: true }))
         },
@@ -110,9 +113,21 @@ export function createGroupSafetyPlugin(whatsapp: WhatsAppPort): Plugin {
             await commandContext.reply('Identitas actor tidak tersedia; perubahan safety ditolak.')
             return
           }
+          const current = safetyService(commandContext).getMode(group)
+          if (current.mode === mode) {
+            await commandContext.reply(renderModerationAlreadyMode(
+              'Mode Group Safety Sudah Sama',
+              'Mode Group Safety',
+              mode,
+              current.updatedAt,
+            ))
+            return
+          }
           const record = safetyService(commandContext).setMode(group, mode, actor)
           await commandContext.reply(renderModerationFrame('Mode Group Safety Diubah', [
             `▪ Mode Group Safety sekarang: *${record.mode}*.`,
+            moderationField('Sebelumnya', `*${current.mode}*`),
+            ...moderationSinceLines(record.updatedAt),
           ]))
         },
       })

@@ -551,19 +551,32 @@ export class ProactiveReactionService implements Service {
 
   // --- Opt-in per grup (default mati semua) ---
 
-  isGroupOptedIn(groupJid: string): boolean {
+  getGroupOptInSettings(groupJid: string): { enabled: boolean; updatedAt: number | null } {
     try {
       const row = this.db
-        .prepare('SELECT enabled FROM group_reaction_settings WHERE group_jid = ?')
-        .get(groupJid) as { enabled: number } | undefined
-      return Boolean(row?.enabled)
+        .prepare('SELECT enabled, updated_at FROM group_reaction_settings WHERE group_jid = ?')
+        .get(groupJid) as { enabled: number; updated_at: number } | undefined
+      return { enabled: Boolean(row?.enabled), updatedAt: row?.updated_at ?? null }
     } catch {
       // Fail-closed: lookup gagal = anggap tidak opt-in.
-      return false
+      return { enabled: false, updatedAt: null }
     }
   }
 
-  setGroupOptIn(groupJid: string, enabled: boolean, updatedBy?: string): void {
+  isGroupOptedIn(groupJid: string): boolean {
+    return this.getGroupOptInSettings(groupJid).enabled
+  }
+
+  setGroupOptIn(
+    groupJid: string,
+    enabled: boolean,
+    updatedBy?: string,
+  ): { changed: boolean; previous: boolean; current: boolean; updatedAt: number | null } {
+    const current = this.getGroupOptInSettings(groupJid)
+    if (current.enabled === enabled) {
+      return { changed: false, previous: enabled, current: enabled, updatedAt: current.updatedAt }
+    }
+    const now = this.now()
     this.db
       .prepare(
         `INSERT INTO group_reaction_settings (group_jid, enabled, updated_at, updated_by)
@@ -573,7 +586,8 @@ export class ProactiveReactionService implements Service {
            updated_at = excluded.updated_at,
            updated_by = excluded.updated_by`,
       )
-      .run({ groupJid, enabled: enabled ? 1 : 0, now: this.now(), updatedBy: updatedBy ?? null })
+      .run({ groupJid, enabled: enabled ? 1 : 0, now, updatedBy: updatedBy ?? null })
+    return { changed: true, previous: current.enabled, current: enabled, updatedAt: now }
   }
 
   // --- Cap harian persisten (shadow ikut dihitung: simulasi persis) ---

@@ -530,7 +530,12 @@ test('LivingModerator enforces anti-abuse cooldown (2x false reports in 10m -> 1
 
     // Test GroupModerationSuiteService.ensureGroupDefaults auto-enables OOC automod + warnLimit 5
     env.suite.ensureGroupDefaults(env.groupJid, { antilink: true, antispam: true, antitoxic: true, warnLimit: 5 })
-    assert.deepEqual(env.suite.getAutomod(env.groupJid), { antilink: true, antilinkMode: 'on', antispam: true, antitoxic: true })
+    const automod = env.suite.getAutomod(env.groupJid)
+  assert.deepEqual(
+    { antilink: automod.antilink, antilinkMode: automod.antilinkMode, antispam: automod.antispam, antitoxic: automod.antitoxic },
+    { antilink: true, antilinkMode: 'on', antispam: true, antitoxic: true },
+  )
+  assert.ok(automod.antilinkUpdatedAt && automod.antispamUpdatedAt && automod.antitoxicUpdatedAt)
     assert.equal(env.suite.getWarnLimit(env.groupJid), 5)
 
     // Manual override must NOT be overwritten on subsequent boot

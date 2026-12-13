@@ -401,22 +401,22 @@ export const COMMAND_HELP_MAP: Readonly<Record<string, CommandHelpEntry>> = {
   antilink: {
     summary: 'Cegah pengiriman tautan berbahaya atau promosi liar',
     description: 'Nyalakan pengawas otomatis yang langsung menghapus kiriman tautan masuk grup tanpa izin.',
-    usage: 'Format: !antilink on (untuk mengaktifkan) atau !antilink off (untuk mematikan).',
-    examples: ['!antilink on', '!antilink off'],
+    usage: 'Format: !antilink <on|strict|off|status>.',
+    examples: ['!antilink on', '!antilink strict', '!antilink status'],
     type: 'C',
   },
   antispam: {
     summary: 'Batasi pesan beruntun cepat yang mengganggu obrolan',
     description: 'Lindungi kenyamanan ruang grup dari anggota yang mengirimkan banyak pesan dalam waktu sangat singkat.',
-    usage: 'Format: !antispam on atau !antispam off.',
-    examples: ['!antispam on', '!antispam off'],
+    usage: 'Format: !antispam <on|off|status>.',
+    examples: ['!antispam on', '!antispam off', '!antispam status'],
     type: 'C',
   },
   antitoxic: {
     summary: 'Tegur otomatis pesan yang memuat kata tidak pantas',
     description: 'Aktifkan pendeteksi kata kasar yang akan menegur dan menghapus kalimat yang melanggar kesopanan.',
-    usage: 'Format: !antitoxic on atau !antitoxic off.',
-    examples: ['!antitoxic on', '!antitoxic off'],
+    usage: 'Format: !antitoxic <on|off|status>.',
+    examples: ['!antitoxic on', '!antitoxic off', '!antitoxic status'],
     type: 'C',
   },
   hidetag: {
