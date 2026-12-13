@@ -104,7 +104,11 @@ test('group rules require admin access, stay isolated by group, validate input, 
     assert.match(core.sent[0].text, /Rules yang bertahan setelah restart\./)
 
     await core.emitMessage(message('admin-clear', groupA, adminJid, '!clearrules'))
-    assert.equal(core.sent[1].text, '✅ Aturan grup berhasil dihapus.')
+    assert.equal(core.sent[1].text, [
+      '【 ❖ *Aturan Grup Dihapus* ❖ 】',
+      '━━━━━━━━━━━━━━━━━━',
+      '▪ Aturan grup berhasil dihapus.',
+    ].join('\n'))
 
     await core.emitMessage(message('after-clear', groupA, memberJid, '!rules'))
     assert.match(core.sent[2].text, /Aturan grup belum dikonfigurasi/)
@@ -140,10 +144,18 @@ test('welcome and leave configuration commands are admin-only and expose active 
     assert.equal(core.sent[0].text, 'Command ini khusus admin')
 
     await core.emitMessage(message('admin-welcome', groupA, adminJid, '!setwelcome Halo {{user}} di {{group}}.'))
-    assert.equal(core.sent[1].text, '✅ Pesan welcome custom berhasil disimpan.')
+    assert.equal(core.sent[1].text, [
+      '【 ❖ *Pesan Welcome Disimpan* ❖ 】',
+      '━━━━━━━━━━━━━━━━━━',
+      '▪ Pesan welcome custom berhasil disimpan.',
+    ].join('\n'))
 
     await core.emitMessage(message('admin-leave', groupA, adminJid, '!setleave Sampai jumpa {{user}}.'))
-    assert.equal(core.sent[2].text, '✅ Pesan leave custom berhasil disimpan.')
+    assert.equal(core.sent[2].text, [
+      '【 ❖ *Pesan Leave Disimpan* ❖ 】',
+      '━━━━━━━━━━━━━━━━━━',
+      '▪ Pesan leave custom berhasil disimpan.',
+    ].join('\n'))
 
     await core.emitMessage(message('clear-welcome', groupA, adminJid, '!clearwelcome'))
     assert.match(core.sent[3].text, /Pesan welcome custom berhasil dihapus/)

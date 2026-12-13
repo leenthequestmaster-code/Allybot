@@ -199,7 +199,7 @@ test('prefix command explains override source and reset path', async () => {
     fromMe: false,
   })
   assert.match(core.sent[0].text, /Sumber.*Override grup/)
-  assert.match(core.sent[0].text, /Prefix global.*!/)
+  assert.match(core.sent[0].text, /Prefix Global.*!/)
   assert.match(core.sent[0].text, /Reset ke global: `##setprefix default`/)
 
   await core.emitMessage({
