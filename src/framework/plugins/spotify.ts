@@ -9,34 +9,12 @@ import { checkCooldown, markCall } from '../../services/music-cooldown.js'
 import { checkQuota, consumeQuota, restoreLimits, startRolloverInterval } from '../../services/music-limiter.js'
 import { runOnce, stats as queueStats } from '../../services/music-queue.js'
 import { initMusic, searchAndDownload, MusicError } from '../../services/music-service.js'
+import { parseIntent, canonicalCacheKey } from '../../services/music-search.js'
 import { withTyping } from '../typing-helper.js'
 import { formatQuotaLimitMessage, type QuotaService } from '../../services/quota-service.js'
 import { frameTools, mediaCaption, toolsError } from '../../services/category-templates.js'
 
 // ─── Helpers ──────────────────────────────────────────────────────────────────
-
-async function resolveSpotifyTrackQuery(rawQuery: string): Promise<string> {
-  const match = rawQuery.match(/spotify\.com\/track\/([a-zA-Z0-9]+)/i)
-  if (!match) return rawQuery
-  const trackId = match[1]
-  try {
-    const resp = await fetch(`https://open.spotify.com/track/${trackId}`, {
-      headers: {
-        'User-Agent': 'facebookexternalhit/1.1 (+http://www.facebook.com/externalhit_uatext.php)',
-      },
-      signal: AbortSignal.timeout(5_000),
-    })
-    if (!resp.ok) return rawQuery
-    const html = await resp.text()
-    const ogTitle = html.match(/<meta property="og:title" content="([^"]+)"/i)?.[1]
-    const ogDesc = html.match(/<meta property="og:description" content="([^"]+)"/i)?.[1]
-    if (!ogTitle) return rawQuery
-    const artist = ogDesc ? ogDesc.split(' · ')[0] : ''
-    return artist ? `${ogTitle} ${artist}` : ogTitle
-  } catch {
-    return rawQuery
-  }
-}
 
 function formatMs(ms: number): string {
   const s = Math.floor(ms / 1000)
@@ -99,17 +77,10 @@ export const spotifyPlugin: Plugin = {
       handler: async (ctx: CommandContext) => {
         config = loadConfig()
 
-        let query = ctx.args.join(' ').trim()
+        const query = ctx.args.join(' ').trim()
         if (!query) {
           await ctx.reply('Kirim judul lagunya. Contoh: !play duka last child')
           return
-        }
-
-        if (query.includes('spotify.com/track/')) {
-          const resolved = await resolveSpotifyTrackQuery(query)
-          if (resolved !== query) {
-            query = resolved
-          }
         }
 
         const remoteJid = ctx.message.remoteJid
@@ -161,12 +132,14 @@ export const spotifyPlugin: Plugin = {
             () =>
               Promise.race([
                 runOnce(
-                  `music:${query.toLowerCase()}`,
+                  `music:${canonicalCacheKey(parseIntent(query))}`,
                   () => searchAndDownload(query, tier, config),
                   config,
                 ),
+                // Pipeline budget is 85s (parallel pools + download ladder);
+                // plugin timeout stays in sync just above it.
                 new Promise<never>((_, reject) =>
-                  setTimeout(() => reject(new MusicError('DOWNLOAD_FAILED', 'Waktu unduh lagu habis (timeout 45 detik).')), 45_000),
+                  setTimeout(() => reject(new MusicError('DOWNLOAD_FAILED', 'Waktu unduh lagu habis (timeout 90 detik).')), 90_000),
                 ),
               ]),
             { type: 'recording' },
@@ -208,6 +181,10 @@ export const spotifyPlugin: Plugin = {
             `*${result.trackName}*`,
             `${result.artist} · ${result.album}${yearStr}`,
             `${formatMs(result.durationMs)}${genreStr} · ${formatMs(elapsed)} · ${quotaAfter.used + 1}/${quotaDisplay}`,
+            // Honest nearest-version note; no source/engine names leak here.
+            ...(result.confidence === 'nearest'
+              ? ['Versi terdekat yang ketemu — cek judulnya ya~']
+              : []),
           ])
 
           await ctx.reply(caption)
@@ -231,13 +208,11 @@ export const spotifyPlugin: Plugin = {
                 errMsg = `Lagu "${query}" tidak ditemukan.`
                 break
               case 'ARL_EXPIRED':
-                errMsg = 'Deezer session expired, tunggu admin update.'
+              case 'CIRCUIT_OPEN':
+                errMsg = 'Sumber lagu sedang tidak bisa diakses. Coba lagi nanti.'
                 break
               case 'REGION_LOCKED':
                 errMsg = 'Lagu ini tidak tersedia di region server.'
-                break
-              case 'CIRCUIT_OPEN':
-                errMsg = 'Deezer sedang tidak bisa diakses. Coba lagi nanti.'
                 break
               case 'DOWNLOAD_FAILED':
                 errMsg = 'Gagal download audio. Coba judul lain.'
