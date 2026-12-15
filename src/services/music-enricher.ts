@@ -12,6 +12,11 @@
  */
 
 import { spawn } from 'node:child_process'
+import {
+  parseIntent,
+  pickCanonical,
+  type MusicCandidate,
+} from './music-search.js'
 import { fileTypeFromBuffer } from 'file-type'
 import * as mm from 'music-metadata'
 import NodeID3 from 'node-id3'
@@ -74,16 +79,22 @@ export function cleanSearchQuery(raw: string): string {
   // 4. Strip pipe suffix e.g. | Sony Music
   cleaned = cleaned.replace(/\s*\|\s*.*$/g, ' ')
 
-  // 5. Remove unwanted punctuation and collapse whitespace
-  cleaned = cleaned.replace(/[^\w\s()'-]/g, ' ').replace(/\s+/g, ' ').trim()
+  // 5. Remove unwanted punctuation and collapse whitespace. Unicode-aware:
+  // letters of every script survive (ASCII \w erased non-Latin titles).
+  cleaned = cleaned
+    .normalize('NFKC')
+    .replace(/[^\p{L}\p{N}\s()'-]/gu, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
   return cleaned
 }
 
 // ─── Canonical Metadata Resolver (iTunes Search API) ──────────────────────────
 
 /**
- * Queries iTunes Search API for verified canonical metadata (Apple Music catalog).
- * Fast, global Apple CDN, zero authentication / zero API key required.
+ * Queries iTunes Search API (storefronts ID + US, larger limit) and picks
+ * the best-scoring record instead of blindly taking results[0]. Fast,
+ * global Apple CDN, zero authentication / zero API key required.
  */
 export async function resolveCanonicalMetadata(
   query: string,
@@ -108,43 +119,64 @@ export async function resolveCanonicalMetadata(
     }
   }
 
-  try {
-    const controller = new AbortController()
-    const timer = setTimeout(() => controller.abort(), timeoutMs)
-    timer.unref?.()
+  const candidates = await searchItunesMetadata(clean || query, timeoutMs)
+  if (candidates.length === 0) return fallbackMeta
 
-    const url = `https://itunes.apple.com/search?term=${encodeURIComponent(clean || query)}&entity=song&limit=3`
-    const res = await fetch(url, { signal: controller.signal })
-    clearTimeout(timer)
-
-    if (!res.ok) return fallbackMeta
-    const data: any = await res.json()
-    if (!Array.isArray(data.results) || data.results.length === 0) {
-      return fallbackMeta
-    }
-
-    const item = data.results[0]
-    let artworkUrl: string | undefined = undefined
-    if (item.artworkUrl100) {
-      // Request high-resolution 1000x1000 artwork from Apple Music CDN
-      artworkUrl = item.artworkUrl100.replace('100x100bb', '1000x1000bb')
-    }
-
-    const releaseYear = item.releaseDate ? item.releaseDate.slice(0, 4) : undefined
-
-    return {
-      title: String(item.trackName || fallbackMeta.title),
-      artist: String(item.artistName || fallbackMeta.artist),
-      album: String(item.collectionName || fallbackMeta.album),
-      year: releaseYear,
-      genre: item.primaryGenreName ? String(item.primaryGenreName) : undefined,
-      artworkUrl,
-      durationMs: typeof item.trackTimeMillis === 'number' ? item.trackTimeMillis : undefined,
-      isCanonical: true,
-    }
-  } catch {
-    return fallbackMeta
+  const intent = parseIntent(query)
+  const best = pickCanonical(intent, candidates) ?? candidates[0]!
+  return {
+    title: best.title || fallbackMeta.title,
+    artist: best.artist || fallbackMeta.artist,
+    album: best.album || fallbackMeta.album,
+    year: best.year,
+    genre: best.genre,
+    artworkUrl: best.artworkUrl,
+    durationMs: best.durationMs,
+    isCanonical: true,
   }
+}
+
+/** iTunes metadata pool: ID + US storefronts in parallel, limit 15 each. */
+export async function searchItunesMetadata(
+  query: string,
+  timeoutMs = 7_000,
+): Promise<MusicCandidate[]> {
+  const fetchStore = async (country: string): Promise<MusicCandidate[]> => {
+    try {
+      const url =
+        `https://itunes.apple.com/search?term=${encodeURIComponent(query)}` +
+        `&entity=song&limit=15&country=${country}`
+      const res = await fetch(url, { signal: AbortSignal.timeout(timeoutMs) })
+      if (!res.ok) return []
+      const data: any = await res.json()
+      if (!Array.isArray(data.results)) return []
+      return data.results
+        .filter((item: any) => item?.trackName)
+        .map((item: any): MusicCandidate => ({
+          source: 'itunes',
+          id: String(item.trackId ?? `${country}:${item.trackName}:${item.artistName}`),
+          title: String(item.trackName),
+          artist: String(item.artistName || 'Unknown Artist'),
+          album: item.collectionName ? String(item.collectionName) : undefined,
+          year: item.releaseDate ? String(item.releaseDate).slice(0, 4) : undefined,
+          genre: item.primaryGenreName ? String(item.primaryGenreName) : undefined,
+          artworkUrl: item.artworkUrl100
+            ? String(item.artworkUrl100).replace('100x100bb', '1000x1000bb')
+            : undefined,
+          durationMs:
+            typeof item.trackTimeMillis === 'number' ? item.trackTimeMillis : undefined,
+        }))
+    } catch {
+      return []
+    }
+  }
+  const [id, us] = await Promise.all([fetchStore('ID'), fetchStore('US')])
+  const seen = new Set<string>()
+  return [...id, ...us].filter((c) => {
+    if (seen.has(c.id)) return false
+    seen.add(c.id)
+    return true
+  })
 }
 
 // ─── Multi-Source Lyrics Resolver (LRCLIB) ────────────────────────────────────
@@ -339,6 +371,8 @@ export interface EnrichOptions {
   readonly canonicalHint?: Partial<CanonicalTrackMeta>
   readonly explicitLyrics?: string
   readonly explicitCoverUrl?: string
+  /** Per-request lyrics timeout so enrichment respects the caller deadline. */
+  readonly lyricsTimeoutMs?: number
 }
 
 /**
@@ -348,8 +382,25 @@ export async function enrichAudioBuffer(options: EnrichOptions): Promise<Enriche
   // 1. Ensure buffer is valid MP3
   const mp3Buffer = await ensureStandardMp3Buffer(options.rawAudio)
 
-  // 2. Resolve Canonical Metadata (iTunes API or hint)
-  const canonical = await resolveCanonicalMetadata(options.query)
+  // 2. Resolve Canonical Metadata (iTunes API or hint). When the caller
+  // already resolved a canonical record (metadata pool), skip the refetch.
+  const hintComplete = Boolean(
+    options.canonicalHint?.title &&
+      options.canonicalHint?.artist &&
+      options.canonicalHint?.artworkUrl,
+  )
+  const canonical: CanonicalTrackMeta = hintComplete
+    ? {
+        title: options.canonicalHint!.title!,
+        artist: options.canonicalHint!.artist!,
+        album: options.canonicalHint!.album || 'Single',
+        year: options.canonicalHint!.year,
+        genre: options.canonicalHint!.genre,
+        artworkUrl: options.canonicalHint!.artworkUrl,
+        durationMs: options.canonicalHint!.durationMs,
+        isCanonical: true,
+      }
+    : await resolveCanonicalMetadata(options.query)
   const title = options.canonicalHint?.title || canonical.title
   const artist = options.canonicalHint?.artist || canonical.artist
   const album = options.canonicalHint?.album || canonical.album
@@ -362,7 +413,12 @@ export async function enrichAudioBuffer(options: EnrichOptions): Promise<Enriche
   let syncedLyrics: string | undefined = undefined
 
   if (!lyrics) {
-    const lrc = await fetchLyricsEnriched(artist, title, album)
+    const lrc = await fetchLyricsEnriched(
+      artist,
+      title,
+      album,
+      options.lyricsTimeoutMs ?? 4_000,
+    )
     lyrics = lrc.plainLyrics
     syncedLyrics = lrc.syncedLyrics
   }
@@ -409,7 +465,8 @@ export async function enrichAudioBuffer(options: EnrichOptions): Promise<Enriche
   }
 
   // 7. Parse with music-metadata to obtain precise duration and verify audio integrity
-  let durationMs = canonical.durationMs ?? 180_000
+  let durationMs =
+    options.canonicalHint?.durationMs ?? canonical.durationMs ?? 180_000
   try {
     const parsed = await mm.parseBuffer(finalBuffer, { mimeType: 'audio/mpeg' })
     if (parsed.format.duration && parsed.format.duration > 0) {

@@ -48,9 +48,15 @@ const state: MetaStore = {
 // ─── Normalization ────────────────────────────────────────────────────────────
 
 export function normalizeQuery(q: string): string {
+  // NFKC + diacritic fold; letters of every script survive (an ASCII \w
+  // regex used to erase Japanese/Korean/Arabic titles from the cache key).
   return q
+    .normalize('NFKC')
     .toLowerCase()
-    .replace(/[^\w\s()'-]/g, ' ')
+    .normalize('NFD')
+    .replace(/\p{M}/gu, '')
+    .normalize('NFC')
+    .replace(/[^\p{L}\p{N}\s()'-]/gu, ' ')
     .replace(/\s+/g, ' ')
     .trim()
 }
@@ -113,6 +119,14 @@ export function setCachedTrack(rawQuery: string, track: trackType): void {
   state.queries[key] = { trackId, cachedAt: Date.now() }
 }
 
+/** Store several query aliases (raw, canonical artist|title|version, ...)
+ * pointing at the same track, so rephrased requests hit the cache. */
+export function setCachedTrackAliases(queries: string[], track: trackType): void {
+  for (const q of queries) {
+    if (q && q.trim()) setCachedTrack(q, track)
+  }
+}
+
 // ─── TrackId → { meta, lyrics, filePath }  (Layer B) ─────────────────────────
 
 export function getCachedById(
@@ -145,6 +159,24 @@ export function setCachedById(
 export function setNegative(rawQuery: string): void {
   const key = normalizeQuery(rawQuery)
   state.negative[key] = Date.now()
+}
+
+/** Negative cache read path (previously written but never checked).
+ * TTL is capped short so a transient miss cannot block a song for long. */
+export function isNegative(rawQuery: string, config: Config): boolean {
+  const key = normalizeQuery(rawQuery)
+  const ts = state.negative[key]
+  if (!ts) return false
+  const ttl = Math.min(config.cache_ttl_neg_ms || 600_000, 15 * 60_000)
+  if (Date.now() - ts > ttl) {
+    delete state.negative[key]
+    return false
+  }
+  return true
+}
+
+export function clearNegative(rawQuery: string): void {
+  delete state.negative[normalizeQuery(rawQuery)]
 }
 
 // ─── Audio file path ──────────────────────────────────────────────────────────
