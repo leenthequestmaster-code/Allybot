@@ -3418,6 +3418,18 @@ export function createArcadePlugin(
             text: rawText,
             mentionedJids: message.mentionedJids ? [...message.mentionedJids] : undefined,
           });
+          if (out.dmFailureReason) {
+            // Audit kegagalan DM Werewolf (aksi tidak tercatat) tanpa JID
+            // mentah / isi DM — cukup reason code + fase saat itu.
+            loggerRef?.warn(
+              {
+                event: 'werewolf_dm_action_unrecorded',
+                reason: out.dmFailureReason,
+                phase: prevStatus,
+              },
+              'Aksi DM Werewolf tidak tercatat',
+            );
+          }
           if (out.handled) {
             if (out.gameType === 'werewolf' && out.groupJid) {
               await handleWerewolfActionResult(

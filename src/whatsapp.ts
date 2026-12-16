@@ -403,6 +403,28 @@ export async function normalizeContactJid(
   }
 }
 
+/**
+ * Pasangan identitas LID <-> nomor telepon dari dua bentuk JID orang yang
+ * sama (mis. `participant` + `participantAlt` pada pesan grup, atau
+ * `remoteJid` + `remoteJidAlt` pada DM). Undefined bila keduanya bukan
+ * pasangan LID/nomor.
+ */
+export function identityPairFromJids(
+  a?: string | null,
+  b?: string | null,
+): { lidJid: string; phoneJid: string } | undefined {
+  if (!a || !b) return undefined
+  const na = jidNormalizedUser(a)
+  const nb = jidNormalizedUser(b)
+  if (na.endsWith('@lid') && nb.endsWith('@s.whatsapp.net')) {
+    return { lidJid: na, phoneJid: nb }
+  }
+  if (nb.endsWith('@lid') && na.endsWith('@s.whatsapp.net')) {
+    return { lidJid: nb, phoneJid: na }
+  }
+  return undefined
+}
+
 function extractQuotedText(message: WAMessage): string | undefined {
   return extractMessageText(extractContextInfo(message)?.quotedMessage)
 }
@@ -759,6 +781,19 @@ export class WhatsAppConnection implements WhatsAppPort, NativeQuickReplyTranspo
     } catch {
       // fail-soft: pemetaan identitas tidak boleh mengganggu pesan
     }
+  }
+
+  /**
+   * Rekam pasangan LID <-> nomor dari dua bentuk JID yang dibawa pesan /
+   * metadata (participant+participantAlt, remoteJid+remoteJidAlt,
+   * id+phoneNumber). Tanpa ini pasangan hanya tercatat bila transport
+   * kebetulan me-resolve LID lewat signal repository; pemain yang identitas
+   * join-nya beda bentuk dengan DM-nya lalu tidak dikenali (aksi DM
+   * Werewolf ditelan diam-diam).
+   */
+  private noteIdentityPair(a?: string | null, b?: string | null): void {
+    const pair = identityPairFromJids(a, b)
+    if (pair) this.noteIdentityMapping(pair.lidJid, pair.phoneJid)
   }
 
   get currentStatus(): CoreConnectionStatus {
@@ -1462,6 +1497,10 @@ export class WhatsAppConnection implements WhatsAppPort, NativeQuickReplyTranspo
       return phoneJid
     }
     const participants = await Promise.all(metadata.participants.map(async (participant) => {
+      // Metadata grup membawa kedua bentuk identitas peserta; catat
+      // pasangannya agar peserta dikenali juga saat DM memakai bentuk lain.
+      this.noteIdentityPair(participant.id, participant.phoneNumber)
+      this.noteIdentityPair(participant.lid, participant.phoneNumber)
       const jid = await normalizeContactJid(participant.phoneNumber ?? participant.id, resolvePnForLid)
       const role: GroupParticipantRole = participant.admin === 'superadmin'
         ? 'superadmin'
@@ -1961,6 +2000,11 @@ export class WhatsAppConnection implements WhatsAppPort, NativeQuickReplyTranspo
       const receivedAt = Date.now()
       const timestamp = normalizeMessageTimestamp(message.messageTimestamp)
       const contextInfo = extractContextInfo(message)
+      // Pasangan LID <-> nomor yang dibawa kunci pesan dicatat sebelum
+      // handler mana pun berjalan, supaya identitas pengirim dikenali di
+      // kedua bentuknya (join grup vs DM bisa beda bentuk).
+      this.noteIdentityPair(message.key.participant, message.key.participantAlt)
+      this.noteIdentityPair(remoteJid, message.key.remoteJidAlt)
       const rawSenderJid = message.key.participantAlt ?? message.key.remoteJidAlt ?? message.key.participant ?? (message.key.fromMe ? undefined : remoteJid)
       const senderJid = rawSenderJid ? await normalizeContactJid(rawSenderJid, this.resolvePnForLid) : undefined
       const mentionedJids: readonly string[] = [...new Set(await Promise.all(

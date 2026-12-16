@@ -104,6 +104,13 @@ export interface ArcadeDispatchOutput {
   readonly gameId?: string;
   /** Diisi triggerTurnTimeout: status fase sebelum timeout. */
   readonly previousStatus?: string;
+  /**
+   * Diisi dispatchDirectMessageAction bila aksi DM Werewolf tidak tercatat
+   * (sesi tidak ditemukan untuk pengirim, atau fase aksi DM sedang tidak
+   * berjalan). Plugin mencatatnya ke journal dengan reason code ini agar
+   * kegagalan DM bisa diaudit — sebelumnya jalur ini diam total.
+   */
+  readonly dmFailureReason?: 'ww_dm_no_session' | 'ww_dm_phase_closed';
 }
 
 export interface ArcadeLeaderboardEntry {
@@ -142,6 +149,25 @@ export function normalizeWhatsAppUserJid(rawJid: string): string {
   const userPart = rawUser.split(':')[0] ?? rawUser;
   return `${userPart}@${domain}`;
 }
+
+/**
+ * Pola aksi DM Werewolf yang JELAS-JELAS aksi game (kata kunci + nomor
+ * target, atau konteks `ww`/`werewolf` eksplisit). Dipakai untuk membalas
+ * jujur — bukan diam — bila aksi tidak bisa dicatat. Angka polos TANPA kata
+ * kunci sengaja tidak termasuk: itu bisa obrolan biasa ke AI dan tidak boleh
+ * dibajak, terutama bila pengirim tidak dikenal sebagai pemain game aktif.
+ */
+export const WW_DM_EXPLICIT_ACTION_RE =
+  /^(?:[!./?]?(?:ww|werewolf)\s+\S.*|(?:vote|pilih|voting|kill|bunuh|mangsa|terawang|seer|guard|lindungi|lindung|protect|shoot|tembak|track|lacak|serang|hakim|judge|double|bloodlust|amuk\s+darah|amukdarah)\s+#?\d{1,2}(?:\s+#?\d{1,2})?|peranku)$/i;
+
+/**
+ * Pola aksi DM Werewolf untuk pengirim yang SUDAH dikenal sebagai pemain
+ * sesi Werewolf aktif: angka polos pun hampir pasti percobaan aksi, jadi
+ * bila fasenya sedang tidak berjalan pemain berhak tahu aksinya tidak
+ * tercatat — bukan diam.
+ */
+export const WW_DM_PLAYER_ACTION_RE =
+  /^(?:[!./?]?(?:ww|werewolf)\s+\S.*|(?:vote|pilih|voting|kill|bunuh|mangsa|terawang|seer|cek|guard|lindungi|lindung|protect|shoot|tembak|track|lacak|sk|serang|hakim|judge|double|bloodlust|amuk\s+darah|amukdarah)\s+#?\d{1,2}(?:\s+#?\d{1,2})?|#?\d{1,2}(?:\s+#?\d{1,2})?|#?\d{1,2}\s+[a-z][a-z -]*|tanya\s+\S+|skip|lewat|abstain|kartu|peranku)$/i;
 
 function parseJsonStringArray(raw: unknown): string[] {
   if (typeof raw !== 'string' || !raw.trim()) return [];
@@ -1835,12 +1861,32 @@ export class ArcadeService implements Service {
     mentionedJids?: string[];
     renderPng?: boolean;
   }): Promise<ArcadeDispatchOutput> {
+    const clean = params.text.trim();
     const sessions = this.getActiveSessionsForPlayerDm(params.senderJid);
     if (sessions.length === 0) {
+      // Jangan diam: teks yang jelas-jelas aksi Werewolf tapi pengirim tidak
+      // dikenal sebagai pemain game aktif (mis. pasangan identitas LID/nomor
+      // belum tercatat) dibalas jujur agar pemain tahu suaranya tidak masuk.
+      // Angka polos tanpa kata kunci tetap tidak ditangani — bisa obrolan
+      // biasa ke AI.
+      if (WW_DM_EXPLICIT_ACTION_RE.test(clean)) {
+        return {
+          handled: true,
+          gameType: 'werewolf',
+          dmFailureReason: 'ww_dm_no_session',
+          result: {
+            success: false,
+            error:
+              'Aksimu tidak tercatat — aku tidak menemukan game Werewolf aktif untukmu. ' +
+              'Kalau kamu sedang ikut game, pastikan kamu sudah join di grup dan kirim aksi ' +
+              'dari nomor yang sama dengan yang dipakai join, lalu kirim ulang aksimu.',
+            state: undefined,
+            skipBoardRender: true,
+          },
+        };
+      }
       return { handled: false };
     }
-
-    const clean = params.text.trim();
     const werewolfSessions = sessions.filter((s) => s.gameType === 'werewolf');
     const isRoleCardRequest =
       /^(?:[!./?]?(?:ww|werewolf)\s+)?(?:kartu|peranku)$/i.test(clean);
@@ -2241,6 +2287,28 @@ export class ArcadeService implements Service {
           },
         });
       }
+    }
+
+    // Jangan diam: pemain sesi Werewolf aktif mengirim pola aksi tapi fase
+    // aksi DM sedang tidak berjalan (sudah lewat / belum dibuka, mis.
+    // membalas prompt fase sebelumnya). Beri tahu aksinya tidak tercatat.
+    // Teks obrolan biasa tetap tidak ditangani.
+    if (session.gameType === 'werewolf' && WW_DM_PLAYER_ACTION_RE.test(clean)) {
+      return {
+        handled: true,
+        groupJid: session.groupJid,
+        gameType: 'werewolf',
+        dmFailureReason: 'ww_dm_phase_closed',
+        result: {
+          success: false,
+          error:
+            'Aksimu tidak tercatat — fase aksi lewat DM sedang tidak berjalan ' +
+            '(mungkin sudah selesai atau belum dibuka). Tunggu pengumuman fase ' +
+            'berikutnya di grup, lalu kirim aksimu saat diminta ya.',
+          state: session.state,
+          skipBoardRender: true,
+        },
+      };
     }
 
     return { handled: false };
