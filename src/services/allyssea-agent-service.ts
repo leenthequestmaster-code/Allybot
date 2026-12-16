@@ -3644,7 +3644,7 @@ export class AllysseaAgentService implements Service {
       }),
 
       run_moderation_triage: tool({
-        description: 'Panggil tool ini KAPAN PUN user melaporkan kerusuhan, spam, toxic, pelanggaran UU OOC, atau meminta menindak/mute/warn pelaku dari riwayat chat grup (baik di grup OOC maupun lewat DM/PC), apa pun gaya bahasanya. Jangan dipanggil untuk candaan biasa. Tool ini memverifikasi bukti di log chat dan mengeksekusi sanksi resmi lewat Living Moderator.',
+        description: 'Panggil tool ini KAPAN PUN user melaporkan kerusuhan, spam, toxic, pelanggaran UU OOC, atau meminta menindak/mute/warn pelaku dari riwayat chat grup (baik di grup OOC maupun lewat DM/PC), apa pun gaya bahasanya. Jangan dipanggil untuk candaan biasa. Tool ini memverifikasi bukti di log chat dan mengeksekusi sanksi resmi lewat Living Moderator. Hasil tool membawa deleteStats {attempted, succeeded, failed}: bila failed > 0, pesan pelaku MASIH tampil di grup — sampaikan apa adanya dan minta admin hapus manual, JANGAN mengklaim pesan sudah dihapus. Klaim tindakan hanya boleh sesuai executedActions/deleteStats, bukan asumsi.',
         inputSchema: z.object({
           reportSummary: z.string().min(3).max(300).describe('Ringkasan laporan atau konteks pelanggaran yang diminta user untuk ditindak'),
         }),

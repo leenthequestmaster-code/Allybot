@@ -50,6 +50,14 @@ export interface LivingModeratorResult {
   readonly replyText: string
   readonly reason: string
   readonly mentions?: readonly string[]
+  // Fakta eksekusi hapus pesan WhatsApp. Balasan ke member dan narasi
+  // model harus tunduk pada angka ini: failed > 0 berarti pesan masih
+  // tampil di grup, tidak boleh diklaim sudah dihapus.
+  readonly deleteStats?: {
+    readonly attempted: number
+    readonly succeeded: number
+    readonly failed: number
+  }
 }
 
 export interface TranscriptMessageRecord {
@@ -1011,11 +1019,16 @@ export class LivingModeratorService implements Service {
       }
     }
 
-    // Execute delete, warn, case, mute, and escalation in parallel per finding
+    // Execute delete, warn, case, mute, and escalation in parallel per finding.
+    // Hasil delete dihitung apa adanya: kegagalan TIDAK ditelan diam-diam,
+    // karena balasan ke member disusun dari fakta ini (kejadian 16 Des 2026:
+    // 69 delete gagal tapi bot tetap mengklaim pesan sudah dihapus).
+    const deleteStats = { attempted: 0, succeeded: 0, failed: 0 }
     const parallelOps: Promise<void>[] = []
     for (const f of validAppliedFindings) {
       if (whatsapp.deleteMessage) {
         for (const msgId of f.verifiedMessageIds) {
+          deleteStats.attempted++
           parallelOps.push(
             whatsapp.deleteMessage(targetGroupJid, {
               id: msgId,
@@ -1024,9 +1037,22 @@ export class LivingModeratorService implements Service {
               participant: f.rawTargetJid,
             })
               .then(() => {
+                deleteStats.succeeded++
                 executedActions.push(`delete:${msgId}`)
               })
-              .catch(() => {}),
+              .catch((err: unknown) => {
+                deleteStats.failed++
+                executedActions.push(`delete_failed:${msgId}`)
+                this.logger?.warn(
+                  {
+                    errName: err instanceof Error ? err.name : typeof err,
+                    errMessage: err instanceof Error ? err.message : String(err),
+                    groupJid: targetGroupJid,
+                    msgId,
+                  },
+                  'living moderator deleteMessage failed',
+                )
+              }),
           )
         }
       }
@@ -1088,7 +1114,17 @@ export class LivingModeratorService implements Service {
               .then(() => {
                 executedActions.push(`escalate:${f.targetBare}`)
               })
-              .catch(() => {}),
+              .catch((err: unknown) => {
+                executedActions.push(`escalate_failed:${f.targetBare}`)
+                this.logger?.warn(
+                  {
+                    errName: err instanceof Error ? err.name : typeof err,
+                    errMessage: err instanceof Error ? err.message : String(err),
+                    groupJid: targetGroupJid,
+                  },
+                  'living moderator escalation sendText failed',
+                )
+              }),
           )
         }
       }
@@ -1133,10 +1169,20 @@ export class LivingModeratorService implements Service {
       .map((jid) => `@${jid.split('@')[0]}`)
       .join(' ')
     const baseReply = verdict.publicReply.trim()
-    const replyWithMention =
+    const replyWithMentionBase =
       targetMentions.length > 0 && !targetMentions.some((jid) => baseReply.includes(`@${jid.split('@')[0]}`))
         ? `${mentionLine} ${baseReply}`.trim()
         : baseReply
+    // publicReply ditulis model SEBELUM eksekusi, jadi klaim hapus di
+    // dalamnya belum tentu benar. Bila ada delete yang gagal, tempel
+    // koreksi faktual: pesan masih tampil, minta admin hapus manual.
+    const deleteFailureNote =
+      deleteStats.failed > 0
+        ? `Catatan jujur: ${deleteStats.failed} dari ${deleteStats.attempted} pesan belum bisa kuhapus dari grup ini (kemungkinan aku belum jadi admin di sini), jadi pesan itu masih tampil. Warn/mute tetap tercatat — mohon admin grup hapus manual pesan yang masih ada ya.`
+        : ''
+    const replyWithMention = deleteFailureNote
+      ? `${replyWithMentionBase}\n\n${deleteFailureNote}`.trim()
+      : replyWithMentionBase
 
     // If reported via DM/PC, send neutral SOP action notice to OOC group & confirm to reporter privately
     if (!isGroup) {
@@ -1159,8 +1205,11 @@ export class LivingModeratorService implements Service {
         handled: true,
         valid: true,
         executedActions,
-        replyText: `✅ Laporanmu sudah kuverifikasi dari log grup OOC dan ditindaklanjuti secara anonim (${validAppliedFindings.map((f) => f.sopId).join(', ')}).`,
+        replyText: deleteFailureNote
+          ? `Laporanmu sudah kuverifikasi dari log grup OOC dan ditindaklanjuti secara anonim (${validAppliedFindings.map((f) => f.sopId).join(', ')}). ${deleteFailureNote}`
+          : `✅ Laporanmu sudah kuverifikasi dari log grup OOC dan ditindaklanjuti secara anonim (${validAppliedFindings.map((f) => f.sopId).join(', ')}).`,
         reason: 'executed_from_pc_anonymously',
+        deleteStats,
       }
     }
 
@@ -1171,6 +1220,7 @@ export class LivingModeratorService implements Service {
       replyText: replyWithMention,
       reason: 'executed_sop',
       mentions: targetMentions,
+      deleteStats,
     }
   }
 }
