@@ -7,7 +7,6 @@ import {
   renderSmemeAnimatedSticker,
   SmemeError,
   SMEME_ANIMATED_MAX_DURATION_SEC,
-  SMEME_AUDIO_MAX_DURATION_SEC,
 } from '../../services/smeme-media.js'
 import { VisualCardService } from '../../services/visual-card-service.js'
 import {
@@ -354,7 +353,7 @@ export function createMediaPlugin(options: MediaPluginOptions = {}): Plugin {
         handler: async (commandContext) => {
           const usage =
             `Format: ${commandContext.prefix}smeme <teks atas> | <teks bawah> [ukuran%]\n` +
-            `Kirim/reply gambar, video/GIF/stiker animasi (dipotong maks ${SMEME_ANIMATED_MAX_DURATION_SEC} detik), atau audio/VN (jadi stiker bersuara berteks, audio maks ${SMEME_AUDIO_MAX_DURATION_SEC} detik), lalu ketik command-nya.\n` +
+            `Kirim/reply gambar, video/GIF/stiker animasi (dipotong maks ${SMEME_ANIMATED_MAX_DURATION_SEC} detik), atau audio/VN (jadi stiker bersuara berteks, durasi audio mengikuti aslinya), lalu ketik command-nya.\n` +
             `Contoh: ${commandContext.prefix}smeme ketika bot | berhasil diperbaiki | 70%\n(Ukuran default 50%, rentang 10-90%)`
           const selected = sourceFor(commandContext)
           if (!selected) {
@@ -394,7 +393,7 @@ export function createMediaPlugin(options: MediaPluginOptions = {}): Plugin {
             const remoteJid = commandContext.message.remoteJid
 
             // Audio/VN + teks → stiker bersuara: waveform berteks + opus
-            // maks 10 detik, dikirim lewat jalur sendSoundSticker (!saudio).
+            // berdurasi penuh, dikirim lewat jalur sendSoundSticker (!saudio).
             if (downloaded.kind === 'audio') {
               const built = await buildSmemeAudioSticker({
                 audioBuffer: Buffer.from(downloaded.data),

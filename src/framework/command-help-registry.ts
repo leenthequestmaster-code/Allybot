@@ -190,7 +190,7 @@ export const COMMAND_HELP_MAP: Readonly<Record<string, CommandHelpEntry>> = {
   },
   smeme: {
     summary: 'Buat stiker meme berteks dari gambar, video/GIF, atau audio/VN',
-    description: 'Tambahkan teks atas dan bawah ke gambar, video/GIF/stiker animasi (dipotong maks 6 detik), atau audio/VN yang jadi stiker bersuara dengan gelombang suara (audio maks 10 detik). Teks wajib; tanpa teks untuk audio pakai !saudio.',
+    description: 'Tambahkan teks atas dan bawah ke gambar, video/GIF/stiker animasi (dipotong maks 6 detik), atau audio/VN yang jadi stiker bersuara dengan gelombang suara (durasi audio mengikuti aslinya). Teks wajib; tanpa teks untuk audio pakai !saudio.',
     usage: 'Balas gambar/video/GIF/audio lalu ketik: !smeme <teks atas> | <teks bawah> [ukuran%]',
     examples: ['!smeme sabar ya | ini ujian hidup', '!smeme ketika VN | jadi stiker bersuara'],
     type: 'C',

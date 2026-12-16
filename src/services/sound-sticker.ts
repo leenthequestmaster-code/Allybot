@@ -9,7 +9,6 @@ import { analyzeImageBufferSmartCrop, analyzeVideoFileSmartCrop, explicitCropFil
 
 const execFileAsync = promisify(execFile)
 
-export const SOUND_STICKER_MAX_DURATION_SEC = 10
 export const SOUND_STICKER_MAX_WEBP_BYTES = 500 * 1024
 
 export interface SoundStickerBuildResult {
@@ -67,7 +66,6 @@ export async function buildSoundStickerAssets(input: {
     try {
       const res = await execFfmpeg([
         '-i', audioSourcePath,
-        '-t', String(SOUND_STICKER_MAX_DURATION_SEC),
         '-vn',
         '-c:a', 'libopus',
         '-b:a', '32k',
@@ -91,7 +89,7 @@ export async function buildSoundStickerAssets(input: {
     const parsedSec = lastMatch
       ? Number(lastMatch[1]) * 3600 + Number(lastMatch[2]) * 60 + Number(lastMatch[3])
       : 5
-    const durationSeconds = Math.max(1, Math.min(SOUND_STICKER_MAX_DURATION_SEC, Math.round(parsedSec || 5)))
+    const durationSeconds = Math.max(1, Math.round(parsedSec || 5))
 
     // Smart crop: analisis konten sekali, gagal/ragu → center (null).
     // Video: frame tengah file; gambar: buffer langsung. Stiker mentah

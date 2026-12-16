@@ -5,7 +5,7 @@ import { join } from 'node:path'
 import { promisify } from 'node:util'
 import { STICKER_CROP_FILTER } from '../media.js'
 import { analyzeVideoFileSmartCrop, explicitCropFilter } from './smart-crop.js'
-import { buildSoundStickerAssets, SOUND_STICKER_MAX_DURATION_SEC } from './sound-sticker.js'
+import { buildSoundStickerAssets } from './sound-sticker.js'
 import { VisualCardService } from './visual-card-service.js'
 
 const execFileAsync = promisify(execFile)
@@ -14,8 +14,6 @@ const execFileAsync = promisify(execFile)
 export const SMEME_ANIMATED_MAX_BYTES = 500 * 1024
 /** Video/GIF/stiker animasi dipotong maksimal segini untuk stiker meme. */
 export const SMEME_ANIMATED_MAX_DURATION_SEC = 6
-/** Audio/VN dipotong maksimal segini (sama dengan !saudio). */
-export const SMEME_AUDIO_MAX_DURATION_SEC = SOUND_STICKER_MAX_DURATION_SEC
 
 const ANIMATED_PRESETS = [
   { fps: 10, quality: 45 },
@@ -118,14 +116,14 @@ export async function renderSmemeAnimatedSticker(input: {
 export interface SmemeAudioStickerResult {
   /** WebP 512x512 waveform berteks atas|bawah (belum EXIF). */
   readonly stickerBuffer: Buffer
-  /** Opus OGG, maks 10 detik. */
+  /** Opus OGG, durasi mengikuti audio sumber (tanpa batas durasi). */
   readonly audioBuffer: Buffer
   readonly durationSeconds: number
 }
 
 /**
  * Stiker bersuara berteks dari audio/VN: visual = waveform di tengah kartu
- * gelap + teks atas|bawah, audio = opus maks 10 detik lewat jalur
+ * gelap + teks atas|bawah, audio = opus berdurasi penuh mengikuti sumber lewat jalur
  * buildSoundStickerAssets yang sama dengan !saudio.
  */
 export async function buildSmemeAudioSticker(input: {
@@ -142,7 +140,6 @@ export async function buildSmemeAudioSticker(input: {
     try {
       await execFfmpeg([
         '-i', audioPath,
-        '-t', String(SMEME_AUDIO_MAX_DURATION_SEC),
         '-filter_complex',
         '[0:a]aformat=channel_layouts=mono,showwavespic=s=512x256:colors=0xA78BFA:scale=sqrt[fg];' +
           'color=s=512x512:color=0x111827[bg];[bg][fg]overlay=0:128:format=auto[v]',

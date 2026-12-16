@@ -17,6 +17,8 @@ import {
   SMEME_ANIMATED_MAX_BYTES,
 } from '../dist/services/smeme-media.js'
 import { VisualCardService } from '../dist/services/visual-card-service.js'
+import { buildSoundStickerAssets } from '../dist/services/sound-sticker.js'
+import { COMMAND_HELP_MAP } from '../dist/framework/command-help-registry.js'
 
 const execFileAsync = promisify(execFile)
 const logger = pino({ level: 'silent' })
@@ -39,13 +41,13 @@ async function syntheticVideo() {
   }
 }
 
-async function syntheticAudio() {
+async function syntheticAudio(durationSec = 2) {
   const dir = await mkdtemp(join(tmpdir(), 'smeme-test-'))
   try {
     const path = join(dir, 'in.ogg')
     await execFileAsync('ffmpeg', [
       '-hide_banner', '-y',
-      '-f', 'lavfi', '-i', 'sine=frequency=440:duration=2',
+      '-f', 'lavfi', '-i', `sine=frequency=440:duration=${durationSec}`,
       '-c:a', 'libopus', '-ar', '48000', '-ac', '1',
       path,
     ])
@@ -75,7 +77,22 @@ test('smeme video rusak: SmemeError jujur, bukan fallback polos', async () => {
   )
 })
 
-test('smeme audio: stiker waveform berteks + opus maks 10 detik', async () => {
+async function probeDurationSec(buffer) {
+  const dir = await mkdtemp(join(tmpdir(), 'smeme-probe-'))
+  try {
+    const path = join(dir, 'out.ogg')
+    const { writeFile } = await import('node:fs/promises')
+    await writeFile(path, buffer)
+    const { stdout } = await execFileAsync('ffprobe', [
+      '-v', 'error', '-show_entries', 'format=duration', '-of', 'csv=p=0', path,
+    ])
+    return Number.parseFloat(stdout.trim())
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
+}
+
+test('smeme audio pendek: stiker waveform berteks + opus mengikuti durasi sumber', async () => {
   const audio = await syntheticAudio()
   const built = await buildSmemeAudioSticker({
     audioBuffer: audio,
@@ -86,7 +103,55 @@ test('smeme audio: stiker waveform berteks + opus maks 10 detik', async () => {
   assert.equal(built.stickerBuffer.toString('utf8', 0, 4), 'RIFF')
   assert.equal(built.stickerBuffer.toString('utf8', 8, 12), 'WEBP')
   assert.equal(built.audioBuffer.toString('utf8', 0, 4), 'OggS')
-  assert.ok(built.durationSeconds >= 1 && built.durationSeconds <= 10)
+  assert.equal(built.durationSeconds, 2)
+  const probed = await probeDurationSec(built.audioBuffer)
+  assert.ok(probed > 1.8 && probed < 2.3, `durasi opus pendek ${probed} detik, harusnya ~2`)
+})
+
+test('smeme audio 15 detik: tidak terpotong batas lama 10 detik', async () => {
+  const audio = await syntheticAudio(15)
+  const built = await buildSmemeAudioSticker({
+    audioBuffer: audio,
+    topText: 'ATAS',
+    bottomText: 'BAWAH',
+    sizePercent: 50,
+  })
+  assert.equal(built.audioBuffer.toString('utf8', 0, 4), 'OggS')
+  assert.ok(built.durationSeconds > 10, `durationSeconds ${built.durationSeconds} masih ter-clamp`)
+  assert.equal(built.durationSeconds, 15)
+  const probed = await probeDurationSec(built.audioBuffer)
+  assert.ok(probed > 14.5 && probed < 15.5, `durasi opus ${probed} detik, harusnya ~15 (tidak terpotong)`)
+})
+
+test('saudio audio 15 detik: tidak terpotong batas lama 10 detik', async () => {
+  const [audio, visualPng] = await Promise.all([
+    syntheticAudio(15),
+    VisualCardService.renderSmemeOverlay('ATAS', 'BAWAH', 50),
+  ])
+  const built = await buildSoundStickerAssets({
+    visualBuffer: visualPng,
+    visualKind: 'image',
+    audioBuffer: audio,
+    audioKind: 'audio',
+    autocrop: false,
+  })
+  assert.equal(built.audioBuffer.toString('utf8', 0, 4), 'OggS')
+  assert.ok(built.durationSeconds > 10, `durationSeconds ${built.durationSeconds} masih ter-clamp`)
+  assert.equal(built.durationSeconds, 15)
+  const probed = await probeDurationSec(built.audioBuffer)
+  assert.ok(probed > 14.5 && probed < 15.5, `durasi opus ${probed} detik, harusnya ~15 (tidak terpotong)`)
+})
+
+test('teks bantuan smeme tidak lagi menyebut batas audio 10 detik', async () => {
+  assert.doesNotMatch(COMMAND_HELP_MAP.smeme.description, /audio maks 10 detik/)
+  const harness = createHarness({
+    media: { kind: 'audio', mimeType: 'audio/ogg', data: new Uint8Array([1]) },
+  })
+  await harness.commands.dispatch(message('!smeme halo | dunia'))
+  const usage = harness.sent.find((entry) => entry.type === 'text')
+  assert.ok(usage, 'usage smeme harus terkirim saat tanpa media')
+  assert.doesNotMatch(usage.text, /audio maks/)
+  assert.match(usage.text, /durasi audio mengikuti aslinya/)
 })
 
 function createHarness({ media, withSoundSticker = true }) {

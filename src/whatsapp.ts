@@ -1248,7 +1248,7 @@ export class WhatsAppConnection implements WhatsAppPort, NativeQuickReplyTranspo
         waveform = await generateWaveform(audioBuffer)
       } catch {}
 
-      preparedAudio.audioMessage.seconds = Math.max(1, Math.min(10, Math.round(payload.durationSeconds || 5)))
+      preparedAudio.audioMessage.seconds = Math.max(1, Math.round(payload.durationSeconds || 5))
       preparedAudio.audioMessage.ptt = true
       preparedAudio.audioMessage.mimetype = 'audio/ogg; codecs=opus'
       if (waveform) preparedAudio.audioMessage.waveform = waveform
