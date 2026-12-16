@@ -894,3 +894,81 @@ test('G1 (P0): limit tersedia — jalur evaluator tetap jalan normal (gate terbu
     rmSync(dir, { recursive: true, force: true })
   }
 })
+
+test('LivingModerator jujur saat deleteMessage gagal: tidak mengklaim pesan terhapus', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'living-mod-delete-fail-'))
+  try {
+    const env = createTestEnv(dir)
+    // Simulasikan bot belum admin di grup: semua delete ditolak WhatsApp.
+    env.whatsapp.deleteMessage = async () => {
+      throw new Error('not-authorized: bot is not a group admin')
+    }
+    await env.chatHistory.recordMessage({
+      id: 'MSG-TOXIC-1',
+      remoteJid: env.groupJid,
+      senderJid: env.offenderJid,
+      pushName: 'Offender',
+      text: 'kata kasar satu',
+      timestamp: env.clock() - 1000,
+      fromMe: false,
+    })
+    await env.chatHistory.recordMessage({
+      id: 'MSG-TOXIC-2',
+      remoteJid: env.groupJid,
+      senderJid: env.offenderJid,
+      pushName: 'Offender',
+      text: 'kata kasar dua',
+      timestamp: env.clock() - 500,
+      fromMe: false,
+    })
+
+    const mod = new LivingModeratorService({
+      databasePath: env.dbPath,
+      whatsapp: env.whatsapp,
+      botOwnerJid: env.ownerJid,
+      clock: env.clock,
+      logger,
+      verdictEvaluator: async () => ({
+        valid: true,
+        findings: [
+          {
+            sopId: 'SOP-02',
+            targetJid: env.offenderJid,
+            messageIds: ['MSG-TOXIC-1', 'MSG-TOXIC-2'],
+            reason: 'Toxic berulang',
+          },
+        ],
+        // Teks model ditulis sebelum eksekusi dan mengklaim sukses —
+        // balasan akhir harus mengoreksinya dengan fakta eksekusi.
+        publicReply: 'Pesan toxic sudah kuhapus dan pelaku dapat peringatan.',
+      }),
+    })
+    await mod.initialize({ logger, services: env.services, commands: {}, events: {}, messageGates: {}, config: {} })
+
+    const res = await mod.handleReport({
+      message: {
+        id: 'rep-delete-fail',
+        remoteJid: env.groupJid,
+        senderJid: env.reporterJid,
+        text: 'Chlona ada yang toxic',
+        timestamp: env.clock(),
+        fromMe: false,
+      },
+      instruction: 'ada yang toxic',
+      services: env.services,
+    })
+
+    assert.equal(res.valid, true)
+    assert.deepEqual(res.deleteStats, { attempted: 2, succeeded: 0, failed: 2 })
+    assert.ok(res.executedActions.includes('delete_failed:MSG-TOXIC-1'))
+    assert.ok(res.executedActions.includes('delete_failed:MSG-TOXIC-2'))
+    assert.ok(!res.executedActions.some((a) => a.startsWith('delete:')))
+    // Balasan harus jujur: belum bisa dihapus + minta admin hapus manual.
+    assert.match(res.replyText, /belum bisa kuhapus/i)
+    assert.match(res.replyText, /admin grup hapus manual/i)
+    assert.match(res.replyText, /masih tampil/i)
+    mod.shutdown()
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
