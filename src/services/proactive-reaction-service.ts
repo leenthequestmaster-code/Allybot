@@ -35,7 +35,10 @@
 //   fire-and-forget.
 // - Log shadow/keputusan TIDAK memuat isi pesan dan tidak memuat JID
 //   mentah: hanya kategori, emoji, alasan singkat tersanitasi, dan
-//   hash grup/pesan.
+//   hash grup/pesan/user (hash user untuk memeriksa favoritisme
+//   saat evaluasi, ditambah 2026-12-16). Alasan skip tidak di-log
+//   per pesan ke journal: hanya ringkasan hitungan per alasan per
+//   jam (instrumentasi evaluasi shadow 2026-12-16).
 
 import { createHash } from 'node:crypto'
 import type { Logger } from 'pino'
@@ -184,16 +187,29 @@ const SAD_OR_CONFLICT_PATTERN =
 const LINK_OR_PROMO_PATTERN =
   /(?:https?:\/\/|www\.|wa\.me\/|t\.me\/|bit\.ly\/|chat\.whatsapp\.com\/)|\b(?:promosi|jualan|open order|ready stock|diskon besar|join grup|gabung grup|klik link|cek link|link di bio)\b/i
 
+// Pelonggaran ringan 2026-12-16 (evaluasi shadow: saringan terlalu
+// sempit, 45 kandidat dari 1.849 pesan replay): "selamat" polos
+// lolos good_news, tetapi sapaan rutin (selamat pagi/siang/datang/
+// jalan dst.) tetap bukan momen — lookahead di bawah menahannya
+// supaya penilai tidak dibakar untuk sapaan harian.
 const GOOD_NEWS_PATTERN =
-  /\b(?:lulus|wisuda|sidang skripsi|diterima|keterima|lolos|menang|juara|berhasil|naik jabatan|promosi jabatan|dapat kerja|diterima kerja|peringkat|rekor|anniversary|ulang tahun|ultah|selamat ya|selamat atas|congrats|congratulations|akhirnya bisa|akhirnya selesai|akhirnya jadi)\b/i
+  /\b(?:lulus|wisuda|sidang skripsi|diterima|keterima|lolos|menang|juara|berhasil|naik jabatan|promosi jabatan|dapat kerja|diterima kerja|peringkat|rekor|anniversary|ulang tahun|ultah|selamat(?!\s+(?:pagi|siang|sore|malam|datang|jalan|tinggal|makan|tidur|beristirahat|bekerja|beraktivitas)\b)|congrats|congratulations|akhirnya bisa|akhirnya selesai|akhirnya jadi)\b/i
 
+// Warmth tidak lagi wajib frasa berat ("keren banget"/"semangat
+// ya"): kata dasarnya (keren/hebat/semangat/bangga) sudah membuka
+// kandidat; penilai tetap yang memutuskan momennya layak atau
+// tidak. "sayang" polos sengaja tidak ditambah (ambigu dengan
+// "sayang sekali" = penyesalan).
 const WARMTH_PATTERN =
-  /\b(?:terima kasih|makasih|thank you|thanks banget|sayang banget|bangga banget|bangga sama|keren banget|hebat banget|semangat ya|semangat terus|sehat selalu|panjang umur|doa terbaik|peluk jauh|support system|selalu ada buat)\b/i
+  /\b(?:terima kasih|makasih|thank you|thanks banget|sayang banget|bangga|keren|hebat|semangat|sehat selalu|panjang umur|doa terbaik|peluk jauh|support system|selalu ada buat)\b/i
 
 const WORK_PATTERN =
   /\b(?:karyaku|karya saya|gambaranku|lukisanku|hasil gambar|hasil edit|hasil karyaku|fanart|cosplay|desainku|tulisanku|ceritaku|puisiku|laguku|cover lagu|baru selesai gambar|baru jadi|oc ku|oc-ku|karakterku|renderanku|editanku|fotoku hasil)\b/i
 
-const LAUGH_PATTERN = /(?:wk){3,}|(?:ha){3,}|(?:he){3,}|\bngakak\b|\bketawa banget\b|😂{2,}|🤣{2,}|😂🤣|🤣😂/i
+// Tawa dilonggarkan ringan 2026-12-16: "wkwk" (wk×2) dan 😂
+// tunggal sudah membuka kandidat funny; penilai yang memutuskan
+// apakah tawanya momen atau tawa biasa. ha/he tetap ×3.
+const LAUGH_PATTERN = /(?:wk){2,}|(?:ha){3,}|(?:he){3,}|\bngakak\b|\bketawa banget\b|😂|🤣{2,}/i
 
 export interface ProactiveReactionScreenInput {
   readonly text?: string
@@ -202,11 +218,13 @@ export interface ProactiveReactionScreenInput {
 
 /**
  * Tentukan apakah pesan layak jadi kandidat reaksi. Mengembalikan
- * null untuk obrolan biasa, kategori sedih (ditahan fase 1),
- * link/promosi, dan tawa tunggal tanpa konteks ("wkwk" saja bukan
- * momen). Media tanpa keterangan teks tidak jadi kandidat fase 1:
- * penilai hanya membaca teks, jadi foto tanpa caption tidak bisa
- * dibedakan dari meme/screenshot secara jujur.
+ * null untuk obrolan biasa, kategori sedih (ditahan fase 1), dan
+ * link/promosi. Sejak pelonggaran 2026-12-16 tawa ringan ("wkwk",
+ * 😂 tunggal) ikut jadi kandidat — penilai yang menolak tawa biasa
+ * tanpa konteks, bukan saringan. Media tanpa keterangan teks tidak
+ * jadi kandidat fase 1: penilai hanya membaca teks, jadi foto
+ * tanpa caption tidak bisa dibedakan dari meme/screenshot secara
+ * jujur.
  */
 export function screenProactiveReactionCandidate(
   input: ProactiveReactionScreenInput,
@@ -468,6 +486,8 @@ export interface ProactiveReactionConsiderOptions {
 
 const DEDUPE_TTL_MS = 10 * 60_000
 const WIB_OFFSET_MS = 7 * 60 * 60 * 1000
+/** Jendela ringkasan agregat alasan skip (instrumentasi shadow). */
+const SKIP_SUMMARY_WINDOW_MS = 60 * 60_000
 
 function wibDateString(nowMs: number): string {
   return new Date(nowMs + WIB_OFFSET_MS).toISOString().slice(0, 10)
@@ -495,6 +515,14 @@ export class ProactiveReactionService implements Service {
   private readonly seenMessageIds = new Map<string, number>()
   private readonly groupCooldownUntil = new Map<string, number>()
   private readonly userCooldownUntil = new Map<string, number>()
+
+  // Agregat alasan skip untuk ringkasan per jam: hitungan saja,
+  // tanpa JID/isi pesan. Jendela dimulai dari skip pertama dan
+  // di-flush malas (lazy) pada skip pertama sesudah jendela lewat,
+  // jadi tidak ada timer/lifecycle tambahan; grup sepi semalaman
+  // berarti ringkasan tertunda sampai pesan berikutnya.
+  private readonly skipCounts = new Map<ProactiveReactionSkipReason, number>()
+  private skipWindowStartMs: number | undefined
 
   constructor(options: ProactiveReactionServiceOptions = {}) {
     this.db = initSqliteDatabase(options.databasePath ?? ':memory:')
@@ -729,6 +757,9 @@ export class ProactiveReactionService implements Service {
         proactiveReaction: {
           groupHash: hashForLog(message.remoteJid),
           messageHash: hashForLog(`${message.remoteJid}::${message.id}`),
+          // Hash user (BUKAN JID mentah): cukup untuk memeriksa
+          // favoritisme antar-keputusan saat evaluasi shadow.
+          userHash: message.senderJid ? hashForLog(message.senderJid) : undefined,
           ...fields,
         },
       },
@@ -737,6 +768,7 @@ export class ProactiveReactionService implements Service {
   }
 
   private logSkip(message: CoreMessage, reason: ProactiveReactionSkipReason): void {
+    this.recordSkipForSummary(reason)
     this.logger?.debug(
       {
         proactiveReaction: {
@@ -747,6 +779,45 @@ export class ProactiveReactionService implements Service {
         },
       },
       'proactive reaction skipped',
+    )
+  }
+
+  /**
+   * Hitung skip ke agregat jendela berjalan; flush ringkasan jam
+   * sebelumnya (satu baris info: total + hitungan per alasan,
+   * tanpa JID/isi pesan) begitu jendelanya lewat.
+   */
+  private recordSkipForSummary(reason: ProactiveReactionSkipReason): void {
+    const nowMs = this.now()
+    if (this.skipWindowStartMs === undefined) {
+      this.skipWindowStartMs = nowMs
+    } else if (nowMs - this.skipWindowStartMs >= SKIP_SUMMARY_WINDOW_MS) {
+      this.flushSkipSummary(nowMs)
+    }
+    this.skipCounts.set(reason, (this.skipCounts.get(reason) ?? 0) + 1)
+  }
+
+  private flushSkipSummary(nowMs: number): void {
+    const windowStartMs = this.skipWindowStartMs ?? nowMs
+    const byReason: Partial<Record<ProactiveReactionSkipReason, number>> = {}
+    let total = 0
+    for (const [reason, count] of this.skipCounts) {
+      byReason[reason] = count
+      total += count
+    }
+    this.skipCounts.clear()
+    this.skipWindowStartMs = nowMs
+    if (total === 0) return
+    this.logger?.info(
+      {
+        proactiveReactionSkipSummary: {
+          windowStartIso: new Date(windowStartMs).toISOString(),
+          windowMs: nowMs - windowStartMs,
+          total,
+          byReason,
+        },
+      },
+      'proactive reaction skip summary',
     )
   }
 
