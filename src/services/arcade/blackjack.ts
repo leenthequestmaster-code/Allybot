@@ -12,7 +12,7 @@ import {
 } from './types.js';
 
 // ============================================================================
-// 5. BLACKJACK ENGINE (SHOE 6 DEK / 312 KARTU, DEALER STAND ON ALL 17,
+// 5. BLACKJACK ENGINE (SHOE 2 DEK / 104 KARTU, DEALER STAND ON ALL 17,
 //    BLACKJACK BAYAR 3:2, DEALER NATURAL DI-PEEK SAAT DEAL)
 // Aturan yang SENGAJA disederhanakan (keputusan desain, bukan bug):
 // - Tanpa split: satu tangan per kursi, UI chat tidak mendukung tangan ganda.
@@ -82,12 +82,20 @@ export function buildStandardDeck52(): PlayingCard[] {
   return deck;
 }
 
-// Shoe kasino standar: 6 dek (312 kartu). Satu dek 52 kartu terlalu cepat habis
-// di meja 7 kursi dan memaksa kocok ulang di tengah tangan (kartu yang sudah
-// keluar bisa muncul dua kali di tangan yang sama).
-export const BLACKJACK_SHOE_DECKS = 6;
+// Shoe 2 dek (104 kartu) — keputusan Vallen 16 Des 2026, turun dari 6 dek:
+// dengan 6 dek kartu yang sudah keluar hampir tidak mengubah komposisi sisa,
+// peluang terasa tidak bisa dikejar dan kartu identik bisa muncul 3x. Di 2 dek
+// tiap kartu keluar terasa menggeser peluang tangan berikutnya. Satu dek tetap
+// tidak dipakai: terlalu cepat habis di meja 7 kursi dan memaksa kocok ulang
+// di tengah tangan (kartu yang sudah keluar bisa muncul lagi di tangan sama).
+export const BLACKJACK_SHOE_DECKS = 2;
 // Cut-card: kocok shoe baru bila sisa di bawah jumlah ini — hanya antar tangan.
-export const BLACKJACK_SHOE_RESHUFFLE_AT = 52;
+// 40 dari 104 = penetrasi ~62% (standar double-deck kasino). Tangan dimulai
+// dengan sisa >= 40: deal pembuka meja penuh (7 kursi + dealer) memakai 16,
+// menyisakan >= 24 kartu hit untuk 8 tangan tanpa split (double = 1 kartu) —
+// kocok darurat tengah tangan praktis tidak terjangkau, tanpa mengocok terlalu
+// sering sampai efek 2 dek hilang.
+export const BLACKJACK_SHOE_RESHUFFLE_AT = 40;
 
 export function buildBlackjackShoe(): PlayingCard[] {
   const shoe: PlayingCard[] = [];
@@ -260,8 +268,9 @@ export class BlackjackEngine implements GameEngine<BlackjackState, BlackjackActi
 
   private drawCard(state: BlackjackState): PlayingCard {
     if (state.shoe.length === 0) {
-      // Pengaman terakhir saja: shoe 6 dek praktis tidak mungkin habis di tengah
-      // satu tangan. Bila terjadi (mis. shoe kustom pendek di tes), kocok baru.
+      // Pengaman terakhir saja: shoe 2 dek dengan cut-card 40 praktis tidak
+      // mungkin habis di tengah satu tangan. Bila terjadi (mis. shoe kustom
+      // pendek di tes), kocok baru.
       const reshuffled = shuffleWithSeed(buildBlackjackShoe(), state.seed);
       state.shoe = reshuffled.items;
       state.seed = reshuffled.nextSeed;
@@ -274,8 +283,9 @@ export class BlackjackEngine implements GameEngine<BlackjackState, BlackjackActi
     state.dealerCards = [];
     state.dealerHoleRevealed = false;
 
-    // Shoe dikocok ulang HANYA antar tangan (cut-card): bila sisa < 52 kartu,
-    // kocok shoe 6 dek baru sebelum deal — tidak pernah di tengah tangan, supaya
+    // Shoe dikocok ulang HANYA antar tangan (cut-card): bila sisa di bawah
+    // cut-card, kocok shoe 2 dek baru sebelum deal — tidak pernah di tengah
+    // tangan, supaya
     // kartu yang sudah keluar tidak bisa muncul dua kali di tangan yang sama.
     if (!state.shoeIsCustom && state.shoe.length < BLACKJACK_SHOE_RESHUFFLE_AT) {
       const reshuffled = shuffleWithSeed(buildBlackjackShoe(), state.seed);

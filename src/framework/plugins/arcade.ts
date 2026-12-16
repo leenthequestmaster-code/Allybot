@@ -713,7 +713,7 @@ export const ARCADE_GAME_GUIDES: Partial<Record<ArcadeGameType, (prefix: string)
     `• \`${p}bj stand\` (atau ketik \`stand\`) — Tahan kartu`,
     `• \`${p}bj double\` (atau ketik \`double\`) — Gandakan taruhan & ambil 1 kartu terakhir`,
     '',
-    'Aturan meja: shoe 6 dek, dealer peek natural, tanpa split / insurance / surrender.',
+    'Aturan meja: shoe 2 dek, dealer peek natural, tanpa split / insurance / surrender.',
   ].join('\n'), { footer: true }),
 
   uno: (p) => frameFun('Panduan Uno', [
