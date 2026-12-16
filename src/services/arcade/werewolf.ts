@@ -1443,7 +1443,7 @@ function buildRoleDistributionDms(state: WerewolfState): WerewolfDirectMessage[]
         break;
       case 'guardian':
         lines.push(
-          'Tugasmu: Lindungi 1 pemain setiap malam dari serangan mematikan (tidak bisa melindungi orang yang sama 2 malam beruntun; Wali Kota yang terungkap tidak bisa dilindungi).',
+          'Tugasmu: Lindungi 1 pemain setiap malam dari serangan mematikan (tidak bisa melindungi diri sendiri, tidak bisa melindungi orang yang sama 2 malam beruntun; Wali Kota yang terungkap tidak bisa dilindungi).',
         );
         break;
       case 'sheriff':
@@ -1582,7 +1582,7 @@ function buildNightPromptDms(
       lines.push('Balas *angka target* yang ingin kamu terawang (atau `skip`):');
       lines.push(formatCompactTargets(state.players, new Set([player.jid])));
     } else if (role === 'guardian') {
-      const excluded = new Set<string>();
+      const excluded = new Set<string>([player.jid]);
       if (state.lastProtectedJid) excluded.add(state.lastProtectedJid);
       for (const p of state.players) {
         if (p.role === 'mayor' && p.isRevealedMayor) excluded.add(p.jid);
@@ -3516,6 +3516,14 @@ export class WerewolfEngine implements GameEngine<WerewolfState, WerewolfAction>
           state.nightActions.apprenticeSeerTargetJid = target.jid;
           confirmText = `🔮 Target terawangan (warisan Penerawang) Malam ke-${state.day} tercatat: *#${target.seat} ${target.name}*. Hasil akan dikirim saat fajar.`;
         } else if (role === 'guardian') {
+          if (target.jid === actor.jid) {
+            return {
+              success: false,
+              error: 'Penjaga tidak bisa melindungi diri sendiri. Pilih pemain lain.',
+              state,
+              skipBoardRender: true,
+            };
+          }
           if (state.lastProtectedJid && target.jid === state.lastProtectedJid) {
             return {
               success: false,

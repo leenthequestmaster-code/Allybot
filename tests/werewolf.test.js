@@ -3298,3 +3298,70 @@ test('W-H3/W-H6: prolog hanya jumlah pemain + kategori umum; seed/sebab/faksi/fa
   assert.match(winLine, /Faksi pemenang: Warga Desa\./);
   assert.doesNotMatch(winLine, /VILLAGERS|WEREWOLVES|NEUTRAL/);
 });
+
+// ============================================================================
+// GUARDIAN TIDAK BISA MELINDUNGI DIRI SENDIRI
+// ============================================================================
+
+test('Guardian: melindungi diri sendiri ditolak dan prompt malam tidak mencantumkan dirinya', () => {
+  const engine = new WerewolfEngine();
+  const { state: lobbyState } = setupLobby(engine, 8, { seed: 42 });
+  const started = engine.processAction(lobbyState, {
+    type: 'START',
+    playerJid: lobbyState.hostJid,
+  });
+  assert.equal(started.success, true, started.error);
+  const dist = engine.processAction(started.state, {
+    type: 'ADVANCE_PROLOGUE',
+    playerJid: lobbyState.hostJid,
+  });
+  assert.equal(dist.success, true, dist.error);
+
+  const assigned = assignExplicitRoles(dist.state, {
+    1: 'werewolf',
+    2: 'seer',
+    3: 'guardian',
+    4: 'villager',
+    5: 'villager',
+    6: 'villager',
+    7: 'villager',
+    8: 'villager',
+  });
+  const night = engine.processAction(assigned, {
+    type: 'START_NIGHT',
+    playerJid: assigned.hostJid,
+  });
+  assert.equal(night.success, true, night.error);
+  assert.equal(night.state.status, 'night');
+
+  const guard = night.state.players.find((p) => p.role === 'guardian');
+  const villager = night.state.players.find((p) => p.seat === 4);
+  assert.ok(guard && villager);
+
+  // Prompt DM malam Guardian tidak mencantumkan dirinya sebagai pilihan target.
+  const prompt = (night.directMessages ?? []).find((dm) => dm.recipientJid === guard.jid);
+  assert.ok(prompt, 'prompt malam Guardian harus terkirim');
+  assert.doesNotMatch(prompt.text, new RegExp(`${guard.seat}\\. ${guard.name}`));
+  assert.match(prompt.text, new RegExp(`${villager.seat}\\. ${villager.name}`));
+
+  // Melindungi diri sendiri ditolak dan target tidak terpasang.
+  const selfProtect = engine.processAction(night.state, {
+    type: 'NIGHT_ACTION',
+    playerJid: guard.jid,
+    isDirectMessage: true,
+    payload: { targetNumber: guard.seat },
+  });
+  assert.equal(selfProtect.success, false);
+  assert.match(selfProtect.error, /tidak bisa melindungi diri sendiri/i);
+  assert.equal(selfProtect.state.nightActions.guardianTargetJid, undefined);
+
+  // Melindungi pemain lain tetap sah.
+  const protectOther = engine.processAction(night.state, {
+    type: 'NIGHT_ACTION',
+    playerJid: guard.jid,
+    isDirectMessage: true,
+    payload: { targetNumber: villager.seat },
+  });
+  assert.equal(protectOther.success, true, protectOther.error);
+  assert.equal(protectOther.state.nightActions.guardianTargetJid, villager.jid);
+});
