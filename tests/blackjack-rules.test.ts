@@ -86,28 +86,28 @@ test('Blackjack: pemain tidak bisa double melawan dealer natural (tangan sudah s
   assert.equal(dealt.state.seats[0].bet, 100);
 });
 
-test('Blackjack: shoe 6 dek (312 kartu), bukan 1 dek yang dikocok ulang di tengah tangan', async () => {
+test('Blackjack: shoe 2 dek (104 kartu), bukan 1 dek yang dikocok ulang di tengah tangan', async () => {
   const { buildBlackjackShoe } = await import('../src/services/arcade/blackjack.js');
   const fresh = buildBlackjackShoe();
-  assert.equal(fresh.length, 312);
+  assert.equal(fresh.length, 104);
   for (const code of new Set(fresh.map((card: PlayingCard) => card.code))) {
     assert.equal(
       fresh.filter((card: PlayingCard) => card.code === code).length,
-      6,
-      `setiap kartu muncul 6x (6 dek): ${code}`,
+      2,
+      `setiap kartu muncul tepat 2x (2 dek): ${code}`,
     );
   }
 
   const engine = new BlackjackEngine();
-  const state = engine.createInitialState({ gameId: 'bj-shoe6', groupJid: GROUP_JID, host: HOST });
+  const state = engine.createInitialState({ gameId: 'bj-shoe2', groupJid: GROUP_JID, host: HOST });
   const inPlay = [...state.dealerCards, ...state.seats.flatMap((s) => s.cards)];
-  assert.equal(state.shoe.length + inPlay.length, 312);
-  assert.equal(state.shoe.length, 308, '1 pemain: 4 kartu keluar dari 312');
+  assert.equal(state.shoe.length + inPlay.length, 104);
+  assert.equal(state.shoe.length, 100, '1 pemain: 4 kartu keluar dari 104');
   const all = [...state.shoe, ...inPlay];
   for (const code of new Set(all.map((card: PlayingCard) => card.code))) {
     assert.ok(
-      all.filter((card: PlayingCard) => card.code === code).length <= 6,
-      `tidak ada kartu muncul >6x: ${code}`,
+      all.filter((card: PlayingCard) => card.code === code).length <= 2,
+      `tidak ada kartu muncul >2x: ${code}`,
     );
   }
 });
