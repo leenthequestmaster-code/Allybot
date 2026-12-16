@@ -192,12 +192,55 @@ test('saringan: kabar baik, lucu mendarat, kehangatan, karya jadi kandidat', () 
   )
 })
 
-test('saringan: obrolan biasa dan tawa tunggal bukan kandidat', () => {
+test('saringan: obrolan biasa bukan kandidat', () => {
   assert.equal(screenProactiveReactionCandidate({ text: 'besok jadi rapat jam berapa?' }), null)
-  assert.equal(screenProactiveReactionCandidate({ text: 'wkwk' }), null)
   assert.equal(screenProactiveReactionCandidate({ text: 'oke siap' }), null)
   assert.equal(screenProactiveReactionCandidate({ text: '' }), null)
   assert.equal(screenProactiveReactionCandidate({ mediaKind: 'image' }), null)
+})
+
+test('saringan pelonggaran 2026-12-16: wkwk, 😂 tunggal, keren/semangat, selamat polos', () => {
+  // Tawa ringan membuka kandidat funny; penilai menolak tawa biasa.
+  assert.equal(screenProactiveReactionCandidate({ text: 'wkwk' })?.category, 'funny')
+  assert.equal(screenProactiveReactionCandidate({ text: 'itu lucu 😂' })?.category, 'funny')
+  assert.equal(screenProactiveReactionCandidate({ text: '😂' })?.category, 'funny')
+  // Yang tidak dilonggarkan tetap bukan kandidat.
+  assert.equal(screenProactiveReactionCandidate({ text: 'wk' }), null)
+  assert.equal(screenProactiveReactionCandidate({ text: 'haha' }), null)
+  // Warmth tanpa kata "banget".
+  assert.equal(
+    screenProactiveReactionCandidate({ text: 'keren, gambarnya detail' })?.category,
+    'warmth',
+  )
+  assert.equal(
+    screenProactiveReactionCandidate({ text: 'semangat buat besok' })?.category,
+    'warmth',
+  )
+  assert.equal(
+    screenProactiveReactionCandidate({ text: 'aku bangga sama kamu' })?.category,
+    'warmth',
+  )
+  // "selamat" polos lolos good_news, sapaan rutin tetap bukan momen.
+  assert.equal(
+    screenProactiveReactionCandidate({ text: 'selamat yaa, akhirnya!' })?.category,
+    'good_news',
+  )
+  assert.equal(
+    screenProactiveReactionCandidate({ text: 'selamat, ditunggu traktirannya' })?.category,
+    'good_news',
+  )
+  assert.equal(screenProactiveReactionCandidate({ text: 'selamat pagi semua' }), null)
+  assert.equal(screenProactiveReactionCandidate({ text: 'selamat malam, istirahat ya' }), null)
+  assert.equal(screenProactiveReactionCandidate({ text: 'selamat datang di grup' }), null)
+  // Penahan sedih tetap menang atas sinyal hasil pelonggaran.
+  assert.equal(
+    screenProactiveReactionCandidate({ text: 'keren banget, tapi aku lagi sakit' }),
+    null,
+  )
+  assert.equal(
+    screenProactiveReactionCandidate({ text: 'wkwk, padahal lagi nangis ini' }),
+    null,
+  )
 })
 
 test('saringan: kategori sedih ditahan fase 1, link/promosi bukan kandidat', () => {
@@ -672,4 +715,80 @@ test('command !reaksi: admin-only, tidak bisa di-dispatch agent, toggle opt-in',
   assert.equal(h.service.isGroupOptedIn(GROUP), false)
   await handler(ctx(['banana']))
   assert.ok(replies.at(-1)?.includes('reaksi <on|off|status>'))
+})
+
+// --- Instrumentasi evaluasi shadow (2026-12-16) ---
+
+test('instrumentasi: ringkasan agregat alasan skip per jam, tanpa JID/isi', async () => {
+  const h = harness()
+  const t0 = 1_700_000_000_000
+  const summaries = () =>
+    h.logs.filter((log) => log.message === 'proactive reaction skip summary')
+
+  // Empat skip, tiga alasan berbeda, dalam jendela pertama.
+  await h.service.consider(msg({ text: 'besok jadi rapat jam berapa?' })) // not_candidate
+  await h.service.consider(msg({ text: 'oke siap' })) // not_candidate
+  await h.service.consider(msg({ text: '!ai halo' })) // command
+  await h.service.consider(msg({ remoteJid: GROUP2 })) // not_opted_in
+  assert.equal(summaries().length, 0, 'belum ada ringkasan sebelum jendela lewat')
+
+  // Lewat satu jam: skip berikutnya mem-flush ringkasan jendela lama.
+  h.advance(61 * 60_000)
+  await h.service.consider(msg({ text: 'oke siap', timestamp: t0 + 61 * 60_000 }))
+  assert.equal(summaries().length, 1)
+  const summary = (
+    summaries()[0].obj as {
+      proactiveReactionSkipSummary: {
+        total: number
+        byReason: Record<string, number>
+        windowMs: number
+      }
+    }
+  ).proactiveReactionSkipSummary
+  assert.equal(summary.total, 4)
+  assert.deepEqual(summary.byReason, { not_candidate: 2, command: 1, not_opted_in: 1 })
+  assert.ok(summary.windowMs >= 60 * 60_000)
+  const logText = JSON.stringify(summaries())
+  assert.ok(!logText.includes(USER), 'JID pengirim tidak masuk ringkasan')
+  assert.ok(!logText.includes(GROUP), 'JID grup tidak masuk ringkasan')
+  assert.ok(!logText.includes(GROUP2), 'JID grup lain tidak masuk ringkasan')
+  assert.ok(!logText.includes('rapat'), 'isi pesan tidak masuk ringkasan')
+
+  // Jendela baru mulai dari nol: skip dalam jam yang sama tidak
+  // mem-flush ringkasan kedua.
+  await h.service.consider(msg({ text: 'oke siap', timestamp: t0 + 61 * 60_000 }))
+  assert.equal(summaries().length, 1)
+})
+
+test('instrumentasi: log keputusan memuat hash user, bukan JID mentah', async () => {
+  const decisionFields = (h: Harness) => {
+    const decisions = h.logs.filter((log) => log.message === 'proactive reaction decision')
+    assert.ok(decisions.length > 0, 'ada log keputusan')
+    assert.ok(!JSON.stringify(decisions).includes(USER), 'JID mentah tidak masuk log')
+    assert.ok(!JSON.stringify(decisions).includes(USER2), 'JID mentah tidak masuk log')
+    return decisions.map(
+      (log) =>
+        (log.obj as { proactiveReaction: Record<string, unknown> }).proactiveReaction,
+    )
+  }
+
+  const h = harness()
+  await h.service.consider(msg())
+  const first = decisionFields(h)[0]
+  assert.equal(typeof first.userHash, 'string')
+  assert.match(first.userHash as string, /^[0-9a-f]{12}$/)
+
+  // User berbeda = hash berbeda (lewat cooldown grup 20 menit).
+  h.advance(21 * 60_000)
+  await h.service.consider(
+    msg({ senderJid: USER2, timestamp: 1_700_000_000_000 + 21 * 60_000 }),
+  )
+  const second = decisionFields(h)[1]
+  assert.notEqual(second.userHash, first.userHash)
+
+  // User yang sama = hash yang sama antar-instance, supaya
+  // favoritisme bisa diperiksa lintas restart.
+  const h2 = harness()
+  await h2.service.consider(msg())
+  assert.equal(decisionFields(h2)[0].userHash, first.userHash)
 })
