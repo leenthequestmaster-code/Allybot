@@ -53,6 +53,14 @@ const MODERATION_CONTEXT_EXTRA_COMMANDS = new Set([
 const OOC_LIMITED_ALLOWED_COMMANDS = new Set([
   'ai', 'ask', 'chlona', 'chat', 'menu', 'help', 'ping', 'about', 'botprofile', 'support',
   'report', 'suggest', 'afk', 'away',
+  // Command harian dasar (keputusan Vallen 17 Des 2026): musik & suara,
+  // stiker/media ringan, info harian. Game & downloader tetap di Bot Room.
+  // Nama terdaftar, bukan alias (!play/!lagu = spotify).
+  'spotify', 'vn', 'tts',
+  'sticker', 'saudio', 'smeme', 'potret', 'stikerchlona',
+  'cuaca', 'sholat', 'doa', 'quran', 'kurs', 'time', 'date',
+  'remind', 'reminder', 'remindlist', 'reminddel',
+  'wiki', 'translate', 'google',
 ])
 
 export class CommandRegistry implements CommandRegistryLike {
@@ -268,7 +276,7 @@ export class CommandRegistry implements CommandRegistryLike {
         if (!isAllowedOoc) {
           await this.sendFrameworkText(
             message,
-            `⚠️ Grup *OOC* hanya mengizinkan AI Chlona, *${inputPrefix}menu*, *${inputPrefix}report/${inputPrefix}suggest*, *${inputPrefix}afk*, & moderasi. Untuk Game, Media & Downloader lengkap, silakan gunakan *Voice & Bot Room*.`,
+            `⚠️ Grup *OOC* mengizinkan AI Chlona, command harian (mis. *${inputPrefix}play*, *${inputPrefix}vn*, *${inputPrefix}sticker*, *${inputPrefix}cuaca*, *${inputPrefix}sholat*), *${inputPrefix}menu*, *${inputPrefix}report/${inputPrefix}suggest*, *${inputPrefix}afk*, & moderasi. Untuk Game & Downloader, silakan gunakan *Voice & Bot Room*.`,
             { category: command.category, command: command.name, prefix },
           )
           return { status: 'denied', command: command.name, reason: 'context-ooc-limited', dispatchId }
