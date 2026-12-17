@@ -258,6 +258,55 @@ test('context policy silent / moderator_only / ooc_limited -> denied', async () 
   }
 })
 
+test('ooc_limited: command harian dasar diizinkan, game/downloader tetap ditolak', async () => {
+  const gatekeeper = {
+    name: 'gatekeeper',
+    initialize() {},
+    getContextPolicy: () => 'ooc_limited',
+    getGateMode: () => 'strict',
+    getGroupKind: () => undefined,
+  }
+  const services = new ServiceRegistry(logger)
+  services.register(gatekeeper)
+  const { whatsapp, registry } = makeRegistry({ services })
+  const daily = [
+    'spotify', 'vn', 'tts', 'sticker', 'saudio', 'smeme', 'potret', 'stikerchlona',
+    'cuaca', 'sholat', 'doa', 'quran', 'kurs', 'time', 'date',
+    'remind', 'reminder', 'remindlist', 'reminddel', 'wiki', 'translate', 'google',
+  ]
+  for (const name of daily) {
+    registry.register({
+      name,
+      ...(name === 'spotify' ? { aliases: ['play', 'lagu'] } : {}),
+      handler: async (ctx) => ctx.reply(name),
+    })
+  }
+  for (const name of ['werewolf', 'arcade', 'chess', 'ytmp3', 'tik', 'dl']) {
+    registry.register({ name, handler: async (ctx) => ctx.reply(name) })
+  }
+  const groupJid = '120363012345678901@g.us'
+  let i = 0
+  for (const name of daily) {
+    const result = await registry.dispatch(msg({ id: `d${i}`, senderJid: `user${i++}@s.whatsapp.net`, remoteJid: groupJid, text: `!${name}` }))
+    assert.equal(result.status, 'ok', name)
+  }
+  // Alias !play/!lagu ikut lolos karena nama terdaftarnya (spotify) diizinkan.
+  for (const alias of ['play', 'lagu']) {
+    const result = await registry.dispatch(msg({ id: `d${i}`, senderJid: `user${i++}@s.whatsapp.net`, remoteJid: groupJid, text: `!${alias}` }))
+    assert.equal(result.status, 'ok', alias)
+    assert.equal(result.command, 'spotify', alias)
+  }
+  for (const name of ['werewolf', 'arcade', 'chess', 'ytmp3', 'tik', 'dl']) {
+    const result = await registry.dispatch(msg({ id: `d${i}`, senderJid: `user${i++}@s.whatsapp.net`, remoteJid: groupJid, text: `!${name}` }))
+    assert.equal(result.status, 'denied', name)
+    assert.equal(result.reason, 'context-ooc-limited', name)
+  }
+  // Teks penolakan menyebut command harian boleh, game/downloader ke Bot Room.
+  const denial = whatsapp.sent.at(-1).text
+  assert.match(denial, /command harian/)
+  assert.match(denial, /Voice & Bot Room/)
+})
+
 test('describeDispatchFailure memetakan hasil nyata ke pesan tool (konsumen A-M4)', () => {
   const failed = describeDispatchFailure('pin', { status: 'failed', reason: 'handler-error', dispatchId: 'd1' })
   assert.match(failed, /pin.*gagal/i)
