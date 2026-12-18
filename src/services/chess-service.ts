@@ -2960,11 +2960,21 @@ export class ChessService implements Service {
 
     const timer = setTimeout(() => {
       this.gameTimers.delete(state.chatJid)
-      const res = this.checkClockTimeout(state.chatJid, Date.now())
-      if (res.expired) {
-        for (const listener of this.timeoutListeners) {
-          Promise.resolve(listener(state.chatJid, res)).catch(() => {})
+      // A1 (audit 2026-12-18): kegagalan di callback timer (mis. SQLite
+      // saat mencatat ELO) tidak boleh menjadi uncaughtException yang
+      // mematikan seluruh bot; catat nama error saja, tanpa JID.
+      try {
+        const res = this.checkClockTimeout(state.chatJid, Date.now())
+        if (res.expired) {
+          for (const listener of this.timeoutListeners) {
+            Promise.resolve(listener(state.chatJid, res)).catch(() => {})
+          }
         }
+      } catch (err) {
+        this.logger.error(
+          { errorName: err instanceof Error ? err.name : 'UnknownError' },
+          'chess turn timer failed',
+        )
       }
     }, waitMs + 25)
 

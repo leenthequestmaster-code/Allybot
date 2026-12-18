@@ -3213,6 +3213,55 @@ describe('Werewolf v2 Wave 3 Audit Regression Tests', () => {
     }
   });
 
+  test('A5 P0: niat demote admin penonton tercatat di recovery SEBELUM aksi demote WhatsApp', async () => {
+    const spectatorAdmin = '6286660001@s.whatsapp.net';
+    let releaseDemote!: () => void;
+    let demoteStartedResolve!: () => void;
+    const demoteStarted = new Promise<void>((r) => {
+      demoteStartedResolve = r;
+    });
+    const demoteGate = () =>
+      new Promise<void>((resolve) => {
+        demoteStartedResolve();
+        releaseDemote = resolve;
+      });
+
+    const h = await createLiveHarness({
+      demoteGate,
+      participants: [
+        { jid: JID.host, role: 'member' },
+        { jid: JID.p2, role: 'member' },
+        { jid: JID.p3, role: 'member' },
+        { jid: JID.p4, role: 'member' },
+        { jid: JID.p5, role: 'member' },
+        { jid: spectatorAdmin, role: 'admin' },
+      ],
+    });
+    try {
+      await h.runCmd('!ww start', JID.host, 'Andi');
+      for (const who of ['p2', 'p3', 'p4', 'p5'] as const) {
+        await h.runCmd('!ww join', JID[who], NAMES[who]);
+      }
+      const startPromise = h.runCmd('!ww start', JID.host, 'Andi');
+      await demoteStarted;
+
+      // Demote masih tertahan di transport: daftar promote-ulang harus
+      // SUDAH tercatat, agar crash di titik ini tidak menghilangkan admin.
+      assert.ok(
+        h.service.getWerewolfRecovery(GROUP)?.demotedAdminJids.includes(spectatorAdmin),
+        'demotedAdminJids harus memuat admin penonton sebelum demote WhatsApp selesai',
+      );
+
+      releaseDemote();
+      await startPromise;
+      assert.ok(
+        h.service.getWerewolfRecovery(GROUP)?.demotedAdminJids.includes(spectatorAdmin),
+      );
+    } finally {
+      h.cleanup();
+    }
+  });
+
   test('#7: Crash recovery waits for connected event, preserves SQLite row on transient failure, prunes succeeded work, and respects wasClosedBefore=true', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'allybot-ww-w3-crash-'));
     const dbPath = join(dir, 'arcade.sqlite');

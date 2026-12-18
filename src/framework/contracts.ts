@@ -78,6 +78,37 @@ export interface WhatsAppGroupParticipantActionResult {
   readonly status: string
 }
 
+/** Status per-peserta yang berarti WhatsApp benar-benar menjalankan aksi. */
+export function isParticipantActionSuccess(status: string): boolean {
+  return status === 'ok' || status === '200'
+}
+
+/**
+ * A3 (audit 2026-12-18): WhatsApp bisa menolak aksi peserta per target
+ * (mis. 403 bot bukan admin) TANPA melempar exception — hasil per peserta
+ * membawa statusnya. Pemanggil yang mengabaikan hasil akan mengklaim sukses
+ * palsu. Helper ini mengubah penolakan (atau hasil kosong/tidak ada, yang
+ * berarti tidak terkonfirmasi) menjadi exception agar jalur catch jujur
+ * pemanggil yang berjalan. Pesan error hanya memuat aksi + status, tanpa JID.
+ */
+export function assertParticipantActionsSucceeded(
+  results: readonly WhatsAppGroupParticipantActionResult[] | undefined,
+  action: GroupModerationAction,
+): void {
+  const failed = (results ?? []).filter((r) => !isParticipantActionSuccess(r.status))
+  if (!results || results.length === 0 || failed.length > 0) {
+    const status = failed[0]?.status ?? 'no-result'
+    const error = new Error(
+      `group participant ${action} not confirmed by WhatsApp (status ${status})`,
+    ) as Error & { statusCode?: number }
+    const numericStatus = Number(status)
+    if (Number.isInteger(numericStatus) && numericStatus > 0) {
+      error.statusCode = numericStatus
+    }
+    throw error
+  }
+}
+
 export interface CoreGroupParticipantUpdate {
   readonly groupJid: string
   readonly groupName?: string

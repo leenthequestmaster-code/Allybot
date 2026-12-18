@@ -1,7 +1,13 @@
 import { randomUUID } from 'node:crypto'
 import type { Logger } from 'pino'
 import type { RedisService } from '../redis.js'
-import type { Service, ServiceContext, ServiceRegistryLike, WhatsAppPort } from '../framework/contracts.js'
+import {
+  assertParticipantActionsSucceeded,
+  type Service,
+  type ServiceContext,
+  type ServiceRegistryLike,
+  type WhatsAppPort,
+} from '../framework/contracts.js'
 import { PlatformGuardrailService } from './platform-guardrail-service.js'
 import { initSqliteDatabase, sha256, validateJid, validateGroupJid as validateGroupJidCommon, normalizeBoundedText, type DatabaseInstance } from '../storage-helpers.js'
 
@@ -43,7 +49,7 @@ export interface SpScheduleRecord {
 }
 
 export interface WarnThresholdResult {
-  readonly action: 'below_limit' | 'immune_skip' | 'kicked_sp' | 'escalated_sp3'
+  readonly action: 'below_limit' | 'immune_skip' | 'kicked_sp' | 'escalated_sp3' | 'kick_failed'
   readonly activeCount: number
   readonly limit: number
   readonly spLevel?: number
@@ -571,8 +577,45 @@ export class GroupSafetyService implements Service {
         .run(scheduleId, params.groupJid, bare, params.targetJid, nextSp, params.reason.slice(0, 240), now, reentryAt)
     })
 
-    if (wa?.groupParticipantsUpdate) {
-      await wa.groupParticipantsUpdate(params.groupJid, [params.targetJid], 'remove')
+    // A3: jadwal/level di atas baru niat. SP hanya berlaku bila kick
+    // terkonfirmasi WhatsApp (status per peserta ok/200); penolakan tanpa
+    // exception maupun exception transport membatalkan niat itu.
+    let kickConfirmed = false
+    try {
+      if (!wa?.groupParticipantsUpdate) {
+        throw new Error('group participant remove capability unavailable')
+      }
+      assertParticipantActionsSucceeded(
+        await wa.groupParticipantsUpdate(params.groupJid, [params.targetJid], 'remove'),
+        'remove',
+      )
+      kickConfirmed = true
+    } catch (err) {
+      this.logger.warn(
+        { errorName: err instanceof Error ? err.name : 'UnknownError' },
+        'SP kick not confirmed by WhatsApp; rolling back SP schedule',
+      )
+    }
+
+    if (!kickConfirmed) {
+      this.transaction(() => {
+        this.database()
+          .prepare("UPDATE group_safety_sp_schedules SET status = 'cancelled', completed_at = ?, note = 'kick_not_confirmed' WHERE id = ?")
+          .run(now, scheduleId)
+        this.database()
+          .prepare('INSERT INTO group_safety_sp_state (group_jid, target_bare_jid, sp_level, updated_at) VALUES (?, ?, ?, ?) ON CONFLICT(group_jid, target_bare_jid) DO UPDATE SET sp_level = excluded.sp_level, updated_at = excluded.updated_at')
+          .run(params.groupJid, bare, currentSp, now)
+      })
+      if (params.announceInGroup && wa) {
+        try {
+          await wa.sendText(
+            params.groupJid,
+            `⚠️ [PASAL 34] @${bare.split('@')[0]} mencapai batas ${activeCount}/${limit} peringatan, tetapi bot belum berhasil mengeluarkannya dari grup, jadi sanksi SP belum diterapkan. Admin perlu menindaklanjuti secara manual.\nAlasan: ${params.reason}`,
+            { mentions: [params.targetJid] },
+          )
+        } catch {}
+      }
+      return { action: 'kick_failed', activeCount, limit, spLevel: currentSp, scheduleId }
     }
 
     if (params.announceInGroup && wa) {

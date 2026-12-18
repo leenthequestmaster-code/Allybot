@@ -264,6 +264,16 @@ export function createGroupSafetyPlugin(whatsapp: WhatsAppPort): Plugin {
                 )
                 return
               }
+              if (thresholdRes.action === 'kick_failed') {
+                await commandContext.reply(
+                  renderModerationFrame('Batas Peringatan Tercapai', [
+                    `▪ @${target.split('@')[0]} mencapai batas ${activeCount}/${limit} peringatan, tetapi bot belum berhasil mengeluarkannya dari grup, jadi sanksi SP belum diterapkan. Admin perlu menindaklanjuti secara manual.`,
+                    moderationNote(`Alasan: ${reason}`),
+                  ], { footer: true }),
+                  { mentions: [target] },
+                )
+                return
+              }
               if (thresholdRes.action === 'escalated_sp3') {
                 await commandContext.reply(
                   renderModerationFrame('Batas Peringatan Tercapai', [

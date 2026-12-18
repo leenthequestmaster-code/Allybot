@@ -1,8 +1,9 @@
 import { jidNormalizedUser } from '@whiskeysockets/baileys'
 import { getSpackSession } from '../../services/spack-session.js'
 import { permissionNames, isSameJid } from '../../permissions.js'
-import type {
-  CommandContext,
+import {
+  assertParticipantActionsSucceeded,
+  type CommandContext,
   CoreMessage,
   Plugin,
   ServiceRegistryLike,
@@ -375,7 +376,10 @@ export function createModerationSuitePlugin(whatsapp: WhatsAppPort): Plugin {
               if (finalViolation.quarantineKick) {
                 suite.recordAudit(group, 'system:automod', 'antiraid-kick', sender, finalViolation.label)
                 if (whatsapp.groupParticipantsUpdate && !isSafetyDryRun(context.services, group)) {
-                  await whatsapp.groupParticipantsUpdate(group, [jidNormalizedUser(sender)], 'remove')
+                  assertParticipantActionsSucceeded(
+                    await whatsapp.groupParticipantsUpdate(group, [jidNormalizedUser(sender)], 'remove'),
+                    'remove',
+                  )
                   suite.removeQuarantine(group, sender)
                   await whatsapp.sendText(
                     group,
@@ -506,7 +510,10 @@ export function createModerationSuitePlugin(whatsapp: WhatsAppPort): Plugin {
           }
 
           try {
-            await commandContext.whatsapp.groupParticipantsUpdate!(group, [target], 'remove')
+            assertParticipantActionsSucceeded(
+              await commandContext.whatsapp.groupParticipantsUpdate!(group, [target], 'remove'),
+              'remove',
+            )
             const suite = getSuiteService(commandContext.services)
             suite.recordAudit(group, actor ?? 'unknown', 'kick', target)
             await commandContext.reply(renderModerationFrame('Member Dikeluarkan', [
@@ -566,7 +573,10 @@ export function createModerationSuitePlugin(whatsapp: WhatsAppPort): Plugin {
           try {
             const p = getParticipant(metadata, target)
             if (p) {
-              await commandContext.whatsapp.groupParticipantsUpdate!(group, [target], 'remove')
+              assertParticipantActionsSucceeded(
+                await commandContext.whatsapp.groupParticipantsUpdate!(group, [target], 'remove'),
+                'remove',
+              )
             }
             await commandContext.reply(renderModerationFrame('Member Di-ban', [
               `▪ @${normalizePhone(target)} dikeluarkan dan masuk daftar hitam grup.`,
@@ -723,7 +733,10 @@ export function createModerationSuitePlugin(whatsapp: WhatsAppPort): Plugin {
           }
 
           try {
-            await commandContext.whatsapp.groupParticipantsUpdate!(group, [target], 'promote')
+            assertParticipantActionsSucceeded(
+              await commandContext.whatsapp.groupParticipantsUpdate!(group, [target], 'promote'),
+              'promote',
+            )
             await commandContext.reply(renderModerationFrame('Admin Dipromosikan', [
               `▪ @${normalizePhone(target)} berhasil dipromosikan menjadi admin grup.`,
             ]), { mentions: [target] })
@@ -778,7 +791,10 @@ export function createModerationSuitePlugin(whatsapp: WhatsAppPort): Plugin {
           }
 
           try {
-            await commandContext.whatsapp.groupParticipantsUpdate!(group, [target], 'demote')
+            assertParticipantActionsSucceeded(
+              await commandContext.whatsapp.groupParticipantsUpdate!(group, [target], 'demote'),
+              'demote',
+            )
             const suite = getSuiteService(commandContext.services)
             suite.recordAudit(group, actor, 'demote', target)
             await commandContext.reply(renderModerationFrame('Status Admin Dicabut', [
@@ -1694,7 +1710,10 @@ export function createModerationSuitePlugin(whatsapp: WhatsAppPort): Plugin {
           if (suite.isBanned(event.groupJid, jid)) {
             try {
               if (whatsapp.groupParticipantsUpdate) {
-                await whatsapp.groupParticipantsUpdate(event.groupJid, [jid], 'remove')
+                assertParticipantActionsSucceeded(
+                  await whatsapp.groupParticipantsUpdate(event.groupJid, [jid], 'remove'),
+                  'remove',
+                )
               }
               const phone = normalizePhone(jid)
               await whatsapp.sendText(
