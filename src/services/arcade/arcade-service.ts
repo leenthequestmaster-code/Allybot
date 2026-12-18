@@ -25,6 +25,7 @@ import {
   parseWerewolfClaim,
   type WerewolfState,
 } from './arcade-engines.js';
+import type { Logger } from 'pino';
 import { renderArcadeGameStatePng } from './arcade-renderer.js';
 import type { Service, ServiceContext, WhatsAppPort } from '../../framework/contracts.js';
 import type { GroupModerationSuiteService } from '../group-moderation-suite-service.js';
@@ -309,7 +310,13 @@ export class ArcadeService implements Service {
   private readonly playerGroupIndex = new Map<string, Set<string>>();
   private readonly memoryStats = new Map<string, ArcadeLeaderboardEntry>();
   private readonly werewolfRecoveryMemory = new Map<string, WerewolfGroupRecoveryRecord>();
+  // A5: record memori yang persist DB-nya gagal (lebih baru dari baris DB)
+  // dan tombstone delete yang gagal — baris DB lama tidak boleh menimpa
+  // memori atau menghidupkan record yang sudah selesai dipulihkan.
+  private readonly werewolfRecoveryDirty = new Set<string>();
+  private readonly werewolfRecoveryDeleted = new Set<string>();
   private readonly inFlightWerewolfRecoveries = new Set<string>();
+  private logger?: Logger;
   private db: DatabaseInstance | null = null;
   private readonly dbPath: string;
   private readonly enableAutoTimers: boolean;
@@ -333,6 +340,7 @@ export class ArcadeService implements Service {
     onTimeoutBroadcast?: (groupJid: string, output: ArcadeDispatchOutput) => Promise<void>;
     /** Override margin watchdog W-M3 (tes); default WEREWOLF_WATCHDOG_MARGIN_MS. */
     werewolfWatchdogMarginMs?: number;
+    logger?: Logger;
   }) {
     this.dbPath = options?.dbPath ?? path.join(process.cwd(), 'data', 'allybot-arcade.sqlite');
     this.enableAutoTimers = options?.enableAutoTimers ?? false;
@@ -344,9 +352,11 @@ export class ArcadeService implements Service {
     this.whatsapp = options?.whatsapp;
     this.moderationSuite = options?.moderationSuite;
     this.onTimeoutBroadcast = options?.onTimeoutBroadcast;
+    this.logger = options?.logger;
   }
 
   public async initialize(context?: ServiceContext): Promise<void> {
+    if (!this.logger && context?.logger) this.logger = context.logger;
     this.ensureDb();
     if (!this.moderationSuite && context?.services?.has?.('group-moderation-suite')) {
       try {
@@ -452,6 +462,84 @@ export class ArcadeService implements Service {
   // WEREWOLF SQLITE CRASH RECOVERY & ADMIN RESTORATION
   // ==========================================================================
 
+  /**
+   * A5: satu jalur persist recovery (upsert seluruh record). Kegagalan
+   * tulis TIDAK ditelan diam-diam: record ditandai dirty agar salinan
+   * memori yang lebih baru tidak ditimpa baris DB lama pada pembacaan
+   * berikutnya, dan persist dicoba lagi saat record dibaca/dimutasi.
+   */
+  private persistWerewolfRecovery(record: WerewolfGroupRecoveryRecord): boolean {
+    const db = this.ensureDb();
+    if (!db) {
+      this.werewolfRecoveryDirty.add(record.groupJid);
+      return false;
+    }
+    try {
+      db.prepare(
+        `INSERT INTO werewolf_group_recovery (
+           group_jid, game_id, was_closed_before, original_admin_jids, demoted_admin_jids, created_at, updated_at, last_phase, restart_notice_sent
+         )
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT(group_jid) DO UPDATE SET
+           game_id = excluded.game_id,
+           was_closed_before = excluded.was_closed_before,
+           original_admin_jids = excluded.original_admin_jids,
+           demoted_admin_jids = excluded.demoted_admin_jids,
+           updated_at = excluded.updated_at,
+           last_phase = excluded.last_phase,
+           restart_notice_sent = excluded.restart_notice_sent`,
+      ).run(
+        record.groupJid,
+        record.gameId,
+        record.wasClosedBefore ? 1 : 0,
+        JSON.stringify(record.originalAdminJids),
+        JSON.stringify(record.demotedAdminJids),
+        record.createdAt,
+        record.updatedAt,
+        record.lastPhase ?? null,
+        record.restartNoticeSent ? 1 : 0,
+      );
+      this.werewolfRecoveryDirty.delete(record.groupJid);
+      return true;
+    } catch (err) {
+      this.werewolfRecoveryDirty.add(record.groupJid);
+      this.logger?.error(
+        { errorName: err instanceof Error ? err.name : 'UnknownError' },
+        'werewolf recovery persist failed; in-memory copy kept',
+      );
+      return false;
+    }
+  }
+
+  private mapWerewolfRecoveryRow(row: {
+    group_jid: string;
+    game_id: string;
+    was_closed_before: number;
+    original_admin_jids: string;
+    demoted_admin_jids: string;
+    created_at: number;
+    updated_at: number;
+    last_phase: string | null;
+    restart_notice_sent: number;
+  }): WerewolfGroupRecoveryRecord {
+    return {
+      groupJid: row.group_jid,
+      gameId: row.game_id,
+      wasClosedBefore: Boolean(row.was_closed_before),
+      originalAdminJids: parseJsonStringArray(row.original_admin_jids),
+      demotedAdminJids: parseJsonStringArray(row.demoted_admin_jids),
+      createdAt: Number(row.created_at),
+      updatedAt: Number(row.updated_at),
+      lastPhase: row.last_phase ?? null,
+      restartNoticeSent: Boolean(row.restart_notice_sent),
+    };
+  }
+
+  /** updatedAt monoton agar mutasi semilisekon tetap terurut sesudah baris lama. */
+  private nextRecoveryUpdatedAt(prev: WerewolfGroupRecoveryRecord): number {
+    return Math.max(Date.now(), prev.updatedAt + 1);
+  }
+
   public saveWerewolfRecovery(input: {
     groupJid: string;
     gameId: string;
@@ -474,42 +562,19 @@ export class ArcadeService implements Service {
       restartNoticeSent: input.restartNoticeSent ?? false,
     };
 
+    this.werewolfRecoveryDeleted.delete(record.groupJid);
     this.werewolfRecoveryMemory.set(record.groupJid, record);
-    const db = this.ensureDb();
-    if (db) {
-      try {
-        db.prepare(
-          `INSERT INTO werewolf_group_recovery (
-             group_jid, game_id, was_closed_before, original_admin_jids, demoted_admin_jids, created_at, updated_at, last_phase, restart_notice_sent
-           )
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-           ON CONFLICT(group_jid) DO UPDATE SET
-             game_id = excluded.game_id,
-             was_closed_before = excluded.was_closed_before,
-             original_admin_jids = excluded.original_admin_jids,
-             demoted_admin_jids = excluded.demoted_admin_jids,
-             updated_at = excluded.updated_at,
-             last_phase = excluded.last_phase,
-             restart_notice_sent = excluded.restart_notice_sent`,
-        ).run(
-          record.groupJid,
-          record.gameId,
-          record.wasClosedBefore ? 1 : 0,
-          JSON.stringify(record.originalAdminJids),
-          JSON.stringify(record.demotedAdminJids),
-          record.createdAt,
-          record.updatedAt,
-          record.lastPhase ?? null,
-          record.restartNoticeSent ? 1 : 0,
-        );
-      } catch {
-        // Keep in-memory copy as fallback.
-      }
-    }
+    this.persistWerewolfRecovery(record);
     return record;
   }
 
   public getWerewolfRecovery(groupJid: string): WerewolfGroupRecoveryRecord | undefined {
+    // Tombstone: delete DB sebelumnya gagal; baris lama tidak boleh hidup lagi.
+    if (this.werewolfRecoveryDeleted.has(groupJid)) {
+      this.deleteWerewolfRecovery(groupJid);
+      return undefined;
+    }
+    const memory = this.werewolfRecoveryMemory.get(groupJid);
     const db = this.ensureDb();
     if (db) {
       try {
@@ -519,39 +584,29 @@ export class ArcadeService implements Service {
              FROM werewolf_group_recovery
              WHERE group_jid = ?`,
           )
-          .get(groupJid) as
-          | {
-              group_jid: string;
-              game_id: string;
-              was_closed_before: number;
-              original_admin_jids: string;
-              demoted_admin_jids: string;
-              created_at: number;
-              updated_at: number;
-              last_phase: string | null;
-              restart_notice_sent: number;
-            }
-          | undefined;
+          .get(groupJid) as Parameters<ArcadeService['mapWerewolfRecoveryRow']>[0] | undefined;
         if (row) {
-          const rec: WerewolfGroupRecoveryRecord = {
-            groupJid: row.group_jid,
-            gameId: row.game_id,
-            wasClosedBefore: Boolean(row.was_closed_before),
-            originalAdminJids: parseJsonStringArray(row.original_admin_jids),
-            demotedAdminJids: parseJsonStringArray(row.demoted_admin_jids),
-            createdAt: Number(row.created_at),
-            updatedAt: Number(row.updated_at),
-            lastPhase: row.last_phase ?? null,
-            restartNoticeSent: Boolean(row.restart_notice_sent),
-          };
+          const rec = this.mapWerewolfRecoveryRow(row);
+          // A5: memori yang belum tersimpan (dirty) atau lebih baru menang
+          // atas baris DB lama; pembacaan sekaligus menyembuhkan DB.
+          if (
+            memory &&
+            (this.werewolfRecoveryDirty.has(groupJid) || memory.updatedAt > rec.updatedAt)
+          ) {
+            this.persistWerewolfRecovery(memory);
+            return memory;
+          }
           this.werewolfRecoveryMemory.set(groupJid, rec);
           return rec;
         }
       } catch {
-        // Fall through to in-memory copy.
+        // Jatuh ke salinan memori di bawah.
       }
     }
-    return this.werewolfRecoveryMemory.get(groupJid);
+    if (memory && this.werewolfRecoveryDirty.has(groupJid)) {
+      this.persistWerewolfRecovery(memory);
+    }
+    return memory;
   }
 
   public addWerewolfDemotedAdmins(
@@ -589,36 +644,51 @@ export class ArcadeService implements Service {
 
     const mergedDemoted = uniqueStrings([...existing.demotedAdminJids, ...cleaned]);
     const mergedOriginal = uniqueStrings([...existing.originalAdminJids, ...cleaned]);
-    const now = Date.now();
     const updated: WerewolfGroupRecoveryRecord = {
       ...existing,
       originalAdminJids: mergedOriginal,
       demotedAdminJids: mergedDemoted,
-      updatedAt: now,
+      updatedAt: this.nextRecoveryUpdatedAt(existing),
     };
 
     this.werewolfRecoveryMemory.set(groupJid, updated);
-    const db = this.ensureDb();
-    if (db) {
-      try {
-        db.prepare(
-          `UPDATE werewolf_group_recovery
-           SET original_admin_jids = ?, demoted_admin_jids = ?, updated_at = ?
-           WHERE group_jid = ?`,
-        ).run(
-          JSON.stringify(updated.originalAdminJids),
-          JSON.stringify(updated.demotedAdminJids),
-          now,
-          groupJid,
-        );
-      } catch {
-        // Keep in-memory copy updated.
-      }
-    }
+    this.persistWerewolfRecovery(updated);
+    return updated;
+  }
+
+  /**
+   * A5 rekonsiliasi: buang JID dari daftar promote-ulang (demote ternyata
+   * ditolak WhatsApp, atau promote-ulang darurat sudah berhasil) tanpa
+   * menghapus record — wasClosedBefore tetap dibutuhkan restore.
+   * originalAdminJids tidak diubah (catatan historis admin awal).
+   */
+  public removeWerewolfDemotedAdmins(
+    groupJid: string,
+    jids: readonly string[],
+    expectedGameId?: string,
+  ): WerewolfGroupRecoveryRecord | undefined {
+    const existing = this.getWerewolfRecovery(groupJid);
+    if (!existing) return undefined;
+    if (expectedGameId && existing.gameId !== expectedGameId) return undefined;
+    const removeSet = new Set(
+      jids.flatMap((j) => [j, normalizeWhatsAppUserJid(j)]).filter(Boolean),
+    );
+    const remaining = existing.demotedAdminJids.filter(
+      (j) => !removeSet.has(j) && !removeSet.has(normalizeWhatsAppUserJid(j)),
+    );
+    if (remaining.length === existing.demotedAdminJids.length) return existing;
+    const updated: WerewolfGroupRecoveryRecord = {
+      ...existing,
+      demotedAdminJids: remaining,
+      updatedAt: this.nextRecoveryUpdatedAt(existing),
+    };
+    this.werewolfRecoveryMemory.set(groupJid, updated);
+    this.persistWerewolfRecovery(updated);
     return updated;
   }
 
   public listWerewolfRecoveries(): WerewolfGroupRecoveryRecord[] {
+    const byGroup = new Map<string, WerewolfGroupRecoveryRecord>();
     const db = this.ensureDb();
     if (db) {
       try {
@@ -627,44 +697,51 @@ export class ArcadeService implements Service {
             `SELECT group_jid, game_id, was_closed_before, original_admin_jids, demoted_admin_jids, created_at, updated_at, last_phase, restart_notice_sent
              FROM werewolf_group_recovery`,
           )
-          .all() as Array<{
-          group_jid: string;
-          game_id: string;
-          was_closed_before: number;
-          original_admin_jids: string;
-          demoted_admin_jids: string;
-          created_at: number;
-          updated_at: number;
-          last_phase: string | null;
-          restart_notice_sent: number;
-        }>;
-        return rows.map((row) => ({
-          groupJid: row.group_jid,
-          gameId: row.game_id,
-          wasClosedBefore: Boolean(row.was_closed_before),
-          originalAdminJids: parseJsonStringArray(row.original_admin_jids),
-          demotedAdminJids: parseJsonStringArray(row.demoted_admin_jids),
-          createdAt: Number(row.created_at),
-          updatedAt: Number(row.updated_at),
-          lastPhase: row.last_phase ?? null,
-          restartNoticeSent: Boolean(row.restart_notice_sent),
-        }));
+          .all() as Array<Parameters<ArcadeService['mapWerewolfRecoveryRow']>[0]>;
+        for (const row of rows) {
+          const rec = this.mapWerewolfRecoveryRow(row);
+          byGroup.set(rec.groupJid, rec);
+        }
       } catch {
-        // Fall back to memory map.
+        // Jatuh ke gabungan memori di bawah.
       }
     }
-    return Array.from(this.werewolfRecoveryMemory.values());
+    // A5: memori dirty/lebih baru menang atas baris DB; record yang hanya
+    // ada di memori (persist gagal) tetap ikut; tombstone dikecualikan.
+    for (const [groupJid, memory] of this.werewolfRecoveryMemory) {
+      const row = byGroup.get(groupJid);
+      if (
+        !row ||
+        this.werewolfRecoveryDirty.has(groupJid) ||
+        memory.updatedAt > row.updatedAt
+      ) {
+        byGroup.set(groupJid, memory);
+      }
+    }
+    for (const groupJid of this.werewolfRecoveryDeleted) {
+      byGroup.delete(groupJid);
+    }
+    return Array.from(byGroup.values());
   }
 
   public deleteWerewolfRecovery(groupJid: string): void {
     this.werewolfRecoveryMemory.delete(groupJid);
+    this.werewolfRecoveryDirty.delete(groupJid);
     const db = this.ensureDb();
-    if (db) {
-      try {
-        db.prepare('DELETE FROM werewolf_group_recovery WHERE group_jid = ?').run(groupJid);
-      } catch {
-        // Ignore DB delete error.
-      }
+    if (!db) {
+      this.werewolfRecoveryDeleted.add(groupJid);
+      return;
+    }
+    try {
+      db.prepare('DELETE FROM werewolf_group_recovery WHERE group_jid = ?').run(groupJid);
+      this.werewolfRecoveryDeleted.delete(groupJid);
+    } catch (err) {
+      // Baris lama tidak boleh hidup lagi pada pembacaan berikutnya.
+      this.werewolfRecoveryDeleted.add(groupJid);
+      this.logger?.error(
+        { errorName: err instanceof Error ? err.name : 'UnknownError' },
+        'werewolf recovery delete failed; tombstone kept',
+      );
     }
   }
 
@@ -679,52 +756,35 @@ export class ArcadeService implements Service {
     gameId: string,
     lastPhase: string,
   ): void {
-    const now = Date.now();
     const mem = this.werewolfRecoveryMemory.get(groupJid);
-    if (mem && mem.gameId === gameId) {
-      if (mem.lastPhase === lastPhase) return;
-      this.werewolfRecoveryMemory.set(groupJid, { ...mem, lastPhase, updatedAt: now });
-    } else if (!this.db) {
-      return;
-    }
-    const db = this.ensureDb();
-    if (db) {
-      try {
-        db.prepare(
-          `UPDATE werewolf_group_recovery
-           SET last_phase = ?, updated_at = ?
-           WHERE group_jid = ? AND game_id = ?`,
-        ).run(lastPhase, now, groupJid, gameId);
-      } catch {
-        // Salinan memori tetap diperbarui di atas.
-      }
-    }
+    // Tanpa record di memori dan DB belum terbuka: no-op, jangan membuka
+    // DB baru hanya untuk update fase (perilaku lama).
+    const existing =
+      mem?.gameId === gameId ? mem : this.db ? this.getWerewolfRecovery(groupJid) : undefined;
+    if (!existing || existing.gameId !== gameId || existing.lastPhase === lastPhase) return;
+    const updated: WerewolfGroupRecoveryRecord = {
+      ...existing,
+      lastPhase,
+      updatedAt: this.nextRecoveryUpdatedAt(existing),
+    };
+    this.werewolfRecoveryMemory.set(groupJid, updated);
+    this.persistWerewolfRecovery(updated);
   }
 
   private markWerewolfRestartNoticeSent(record: WerewolfGroupRecoveryRecord): void {
-    const now = Date.now();
+    if (this.werewolfRecoveryDeleted.has(record.groupJid)) return;
     const mem = this.werewolfRecoveryMemory.get(record.groupJid);
-    if (mem && mem.gameId === record.gameId) {
-      this.werewolfRecoveryMemory.set(record.groupJid, {
-        ...mem,
-        restartNoticeSent: true,
-        updatedAt: now,
-      });
-    }
-    const db = this.ensureDb();
-    if (db) {
-      try {
-        db.prepare(
-          `UPDATE werewolf_group_recovery
-           SET restart_notice_sent = 1, updated_at = ?
-           WHERE group_jid = ? AND game_id = ?`,
-        ).run(now, record.groupJid, record.gameId);
-      } catch {
-        // Bila penanda gagal disimpan tapi restore sukses, record terhapus
-        // sehingga tidak ada pengumuman ulang; bila restore gagal, retry
-        // berikutnya mungkin mengulang pengumuman satu kali.
-      }
-    }
+    const base = mem && mem.gameId === record.gameId ? mem : record;
+    const updated: WerewolfGroupRecoveryRecord = {
+      ...base,
+      restartNoticeSent: true,
+      updatedAt: this.nextRecoveryUpdatedAt(base),
+    };
+    this.werewolfRecoveryMemory.set(record.groupJid, updated);
+    // Bila penanda gagal disimpan tapi restore sukses, record terhapus
+    // sehingga tidak ada pengumuman ulang; bila restore gagal, salinan
+    // memori dirty tetap menang atas baris lama pada pembacaan berikutnya.
+    this.persistWerewolfRecovery(updated);
   }
 
   /**
@@ -760,32 +820,14 @@ export class ArcadeService implements Service {
     record: WerewolfGroupRecoveryRecord,
     updates: { wasClosedBefore: boolean; demotedAdminJids: string[] },
   ): void {
-    const now = Date.now();
     const next: WerewolfGroupRecoveryRecord = {
       ...record,
       wasClosedBefore: updates.wasClosedBefore,
       demotedAdminJids: uniqueStrings(updates.demotedAdminJids),
-      updatedAt: now,
+      updatedAt: this.nextRecoveryUpdatedAt(record),
     };
     this.werewolfRecoveryMemory.set(record.groupJid, next);
-    const db = this.ensureDb();
-    if (db) {
-      try {
-        db.prepare(
-          `UPDATE werewolf_group_recovery
-           SET was_closed_before = ?, demoted_admin_jids = ?, updated_at = ?
-           WHERE group_jid = ? AND game_id = ?`,
-        ).run(
-          next.wasClosedBefore ? 1 : 0,
-          JSON.stringify(next.demotedAdminJids),
-          now,
-          next.groupJid,
-          next.gameId,
-        );
-      } catch {
-        // Keep in-memory copy updated.
-      }
-    }
+    this.persistWerewolfRecovery(next);
   }
 
   public async restoreWerewolfGroup(
@@ -821,9 +863,13 @@ export class ArcadeService implements Service {
         // Fail-soft: never abort restoration on mute cleanup error.
       }
 
-      // 2. Unlock group unless it was already closed (announcement) before the game
+      // 2. Unlock group unless it was already closed (announcement) before the game.
+      // A4: snapshot recovery hanya dibuat saat START. Tanpa record (mis.
+      // cancel lobi) game ini belum pernah mengubah grup, jadi pengaturan
+      // grup TIDAK boleh disentuh — membuka grup announcement yang memang
+      // terkunci dari sananya adalah perubahan tanpa izin.
       let unlockResolved = true;
-      const needsUnlock = !record || !record.wasClosedBefore;
+      const needsUnlock = Boolean(record) && !record!.wasClosedBefore;
       if (needsUnlock) {
         if (wa?.groupSettingUpdate) {
           if (opts?.isCrashRecovery && !wa.isConnected) {
@@ -863,9 +909,9 @@ export class ArcadeService implements Service {
                     .map((r) => r.participantJid),
                 );
                 remainingDemoted = remainingDemoted.filter((j) => !resolvedSet.has(j));
-              } else {
-                remainingDemoted = [];
               }
+              // Hasil kosong = tidak terkonfirmasi: remainingDemoted tetap
+              // utuh untuk retry, bukan dianggap sudah dipromote.
             } catch (batchErr) {
               if (isPermanentWhatsAppModerationError(batchErr)) {
                 remainingDemoted = [];
@@ -875,11 +921,11 @@ export class ArcadeService implements Service {
                   try {
                     const res = await wa.groupParticipantsUpdate(groupJid, [adminJid], 'promote');
                     if (
-                      Array.isArray(res) &&
-                      res.length > 0 &&
-                      res[0]?.status !== 'ok' &&
-                      res[0]?.status !== '200' &&
-                      res[0]?.status !== '404'
+                      !Array.isArray(res) ||
+                      res.length === 0 ||
+                      (res[0]?.status !== 'ok' &&
+                        res[0]?.status !== '200' &&
+                        res[0]?.status !== '404')
                     ) {
                       stillPending.push(adminJid);
                     }
@@ -1236,6 +1282,19 @@ export class ArcadeService implements Service {
    * Sengaja TIDAK digerbangi enableAutoTimers — justru itulah skenario
    * macet yang dijaga. Timer di-unref agar tidak menahan proses tetap hidup.
    */
+  /**
+   * A1: batas callback timer. Rejection dari timer game (SQLite/renderer
+   * gagal) tidak boleh menjadi unhandledRejection yang mematikan seluruh
+   * bot lewat handler lifecycle; catat nama error + tipe game saja
+   * (tanpa JID) dan biarkan sesi lain tetap jalan.
+   */
+  private logTimerError(err: unknown, gameType: ArcadeGameType): void {
+    this.logger?.error(
+      { errorName: err instanceof Error ? err.name : 'UnknownError', gameType },
+      'arcade timer callback failed',
+    );
+  }
+
   private armWerewolfWatchdog(session: ActiveArcadeSession, force = false): void {
     if (session.gameType !== 'werewolf' || !this.werewolfPacingManaged) return;
     const status = session.state?.status;
@@ -1277,9 +1336,15 @@ export class ArcadeService implements Service {
       // watchdog baru; triggerTurnTimeout di bawah membersihkannya lagi
       // dan meng-arm watchdog fase berikutnya bila berhasil maju.
       this.bumpSessionGeneration(session.groupJid);
-      const out = await this.triggerTurnTimeout(session.groupJid);
-      if (out.handled && out.result?.success && this.onTimeoutBroadcast) {
-        await this.onTimeoutBroadcast(session.groupJid, out).catch(() => undefined);
+      try {
+        const out = await this.triggerTurnTimeout(session.groupJid);
+        if (out.handled && out.result?.success && this.onTimeoutBroadcast) {
+          await this.onTimeoutBroadcast(session.groupJid, out).catch(() => undefined);
+        }
+      } catch (err) {
+        // A1: kegagalan satu fase tidak menjatuhkan proses; re-arm di
+        // bawah tetap memberi kesempatan percobaan berikutnya.
+        this.logTimerError(err, session.gameType);
       }
       // Timeout gagal memajukan fase yang sama: arm ulang untuk percobaan
       // berikutnya, tanpa menyiarkan error berulang ke grup.
@@ -1330,9 +1395,14 @@ export class ArcadeService implements Service {
     const expectedGeneration = session.generation;
     session.timer = setTimeout(async () => {
       if (!this.isSessionGenerationCurrent(session.groupJid, expectedGeneration)) return;
-      const out = await this.triggerTurnTimeout(session.groupJid);
-      if (out.handled && this.onTimeoutBroadcast) {
-        await this.onTimeoutBroadcast(session.groupJid, out).catch(() => undefined);
+      try {
+        const out = await this.triggerTurnTimeout(session.groupJid);
+        if (out.handled && this.onTimeoutBroadcast) {
+          await this.onTimeoutBroadcast(session.groupJid, out).catch(() => undefined);
+        }
+      } catch (err) {
+        // A1: lihat logTimerError — satu game gagal, bot tetap hidup.
+        this.logTimerError(err, session.gameType);
       }
     }, timeoutMs);
   }
@@ -2347,10 +2417,17 @@ export class ArcadeService implements Service {
     }
 
     const skipRender = session.gameType === 'werewolf' || res.skipBoardRender === true;
-    const boardPng =
-      !skipRender && res.success && renderPng
-        ? await renderArcadeGameStatePng(session.gameType, session.state, this.whatsapp)
-        : undefined;
+    // A1: state sudah maju/selesai di atas; kegagalan render tidak boleh
+    // membatalkan penyelesaian itu atau melempar ke callback timer.
+    let boardPng: Buffer | undefined;
+    if (!skipRender && res.success && renderPng) {
+      try {
+        boardPng = await renderArcadeGameStatePng(session.gameType, session.state, this.whatsapp);
+      } catch (err) {
+        this.logTimerError(err, session.gameType);
+        boardPng = undefined;
+      }
+    }
 
     return {
       handled: true,

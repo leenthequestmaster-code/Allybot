@@ -988,22 +988,49 @@ export function createArcadePlugin(
     return Array.from(new Set(admins));
   };
 
+  /**
+   * Promote-ulang darurat (race pembatalan). Mengembalikan JID yang GAGAL
+   * terkonfirmasi dipromote (status bukan ok/200, hasil kosong, atau
+   * exception) agar pemanggil tetap mencatatnya di recovery — bukan
+   * menganggapnya beres.
+   */
   const promoteBackImmediately = async (
     groupJid: string,
     jids: readonly string[],
     activeWhatsapp: WhatsAppPort,
-  ): Promise<void> => {
-    if (jids.length === 0 || !activeWhatsapp.groupParticipantsUpdate) return;
+  ): Promise<string[]> => {
+    if (jids.length === 0) return [];
+    if (!activeWhatsapp.groupParticipantsUpdate) return [...jids];
     try {
-      await activeWhatsapp.groupParticipantsUpdate(groupJid, jids, 'promote');
+      const results = await activeWhatsapp.groupParticipantsUpdate(groupJid, jids, 'promote');
+      if (Array.isArray(results) && results.length > 0) {
+        const okSet = new Set(
+          results
+            .filter((r) => r.status === 'ok' || r.status === '200')
+            .map((r) => r.participantJid),
+        );
+        return jids.filter(
+          (jid) => ![...okSet].some((ok) => sameUserViaAliases(ok, jid)),
+        );
+      }
+      return [...jids];
     } catch {
+      const failed: string[] = [];
       for (const jid of jids) {
         try {
-          await activeWhatsapp.groupParticipantsUpdate(groupJid, [jid], 'promote');
+          const results = await activeWhatsapp.groupParticipantsUpdate(groupJid, [jid], 'promote');
+          if (
+            !Array.isArray(results) ||
+            results.length === 0 ||
+            (results[0]?.status !== 'ok' && results[0]?.status !== '200')
+          ) {
+            failed.push(jid);
+          }
         } catch {
-          // Best-effort re-promote on cancellation race.
+          failed.push(jid);
         }
       }
+      return failed;
     }
   };
 
@@ -1032,6 +1059,13 @@ export function createArcadePlugin(
     );
     if (toDemote.length === 0 || !activeWhatsapp.groupParticipantsUpdate) return [];
 
+    // A5: persist NIAT demote sebelum aksi WhatsApp. Crash/restart di
+    // tengah demote tidak boleh menghilangkan daftar admin yang harus
+    // dipromote ulang. Bila niat tidak bisa dicatat untuk game ini,
+    // jangan demote sama sekali.
+    const intent = svc.addWerewolfDemotedAdmins(groupJid, toDemote, expectedGameId);
+    if (!intent) return [];
+
     let succeeded: string[] = [];
     try {
       const results = await activeWhatsapp.groupParticipantsUpdate(groupJid, toDemote, 'demote');
@@ -1039,19 +1073,17 @@ export function createArcadePlugin(
         succeeded = results
           .filter((r) => r.status === 'ok' || r.status === '200')
           .map((r) => r.participantJid);
-      } else {
-        succeeded = toDemote;
       }
+      // Hasil kosong = tidak terkonfirmasi, bukan sukses.
     } catch {
       for (const jid of toDemote) {
         if (!isStillActiveMatch()) break;
         try {
           const results = await activeWhatsapp.groupParticipantsUpdate(groupJid, [jid], 'demote');
           if (
-            !Array.isArray(results) ||
-            results.length === 0 ||
-            results[0]?.status === 'ok' ||
-            results[0]?.status === '200'
+            Array.isArray(results) &&
+            results.length > 0 &&
+            (results[0]?.status === 'ok' || results[0]?.status === '200')
           ) {
             succeeded.push(jid);
           }
@@ -1061,20 +1093,46 @@ export function createArcadePlugin(
       }
     }
 
+    // Rekonsiliasi niat: yang demote-nya ditolak tidak pernah kehilangan
+    // admin, jadi harus keluar dari daftar promote-ulang (restore yang
+    // mempromosikannya justru memberi admin ke member biasa).
+    const failedDemote = toDemote.filter(
+      (jid) => !succeeded.some((ok) => sameUserViaAliases(ok, jid)),
+    );
+    if (failedDemote.length > 0) {
+      svc.removeWerewolfDemotedAdmins(groupJid, failedDemote, expectedGameId);
+    }
+
     if (succeeded.length === 0) return [];
 
-    // #6: If session was cancelled/replaced while demote was in-flight, immediately re-promote
-    // and NEVER recreate a stale SQLite recovery row!
+    // #6: sesi dibatalkan/diganti saat demote in-flight: promote ulang
+    // sekarang juga. Yang gagal terkonfirmasi tetap dicatat di recovery
+    // (wasClosedBefore true agar restore berikutnya tidak membuka grup
+    // yang bukan urusan game ini) untuk retry promote; yang berhasil
+    // dibuang dari record agar tidak ada promote basi.
     if (!isStillActiveMatch()) {
-      await promoteBackImmediately(groupJid, succeeded, activeWhatsapp);
+      const failedPromote = await promoteBackImmediately(groupJid, succeeded, activeWhatsapp);
+      const currentSession = svc.getActiveSession(groupJid);
+      const currentRecord = svc.getWerewolfRecovery(groupJid);
+      if (
+        failedPromote.length > 0 &&
+        (!currentSession || currentSession.gameId === expectedGameId) &&
+        (!currentRecord || currentRecord.gameId === expectedGameId)
+      ) {
+        svc.saveWerewolfRecovery({
+          groupJid,
+          gameId: expectedGameId,
+          wasClosedBefore: true,
+          originalAdminJids: failedPromote,
+          demotedAdminJids: failedPromote,
+          lastPhase: 'cancelled',
+        });
+      } else if (failedPromote.length === 0) {
+        svc.removeWerewolfDemotedAdmins(groupJid, succeeded, expectedGameId);
+      }
       return [];
     }
 
-    const recorded = svc.addWerewolfDemotedAdmins(groupJid, succeeded, expectedGameId);
-    if (!recorded) {
-      await promoteBackImmediately(groupJid, succeeded, activeWhatsapp);
-      return [];
-    }
     return succeeded;
   };
 

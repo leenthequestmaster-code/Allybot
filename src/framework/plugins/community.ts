@@ -1,4 +1,11 @@
-import type { CommandContext, Plugin, WhatsAppPort, CoreGroupParticipantUpdate, WhatsAppGroupMetadata } from '../contracts.js'
+import {
+  assertParticipantActionsSucceeded,
+  type CommandContext,
+  type Plugin,
+  type WhatsAppPort,
+  type CoreGroupParticipantUpdate,
+  type WhatsAppGroupMetadata,
+} from '../contracts.js'
 import { permissionNames } from '../../permissions.js'
 import type { CommunityService } from '../../services/community-service.js'
 import { isGroupJid } from '../validation.js'
@@ -65,7 +72,10 @@ export function createCommunityPlugin(whatsapp: WhatsAppPort): Plugin {
             )
             try {
               if (whatsapp.groupParticipantsUpdate) {
-                await whatsapp.groupParticipantsUpdate(update.groupJid, [participant], 'remove')
+                assertParticipantActionsSucceeded(
+                  await whatsapp.groupParticipantsUpdate(update.groupJid, [participant], 'remove'),
+                  'remove',
+                )
               }
               const phone = normalizePhone(participant)
               await whatsapp.sendText(
@@ -255,7 +265,10 @@ export function createCommunityPlugin(whatsapp: WhatsAppPort): Plugin {
               }
 
               if (commandContext.whatsapp.groupParticipantsUpdate) {
-                await commandContext.whatsapp.groupParticipantsUpdate(g.jid, [target], 'remove')
+                assertParticipantActionsSucceeded(
+                  await commandContext.whatsapp.groupParticipantsUpdate(g.jid, [target], 'remove'),
+                  'remove',
+                )
                 successCount++
                 await sleep(80) // Rate pacing
               }
@@ -331,7 +344,10 @@ export function createCommunityPlugin(whatsapp: WhatsAppPort): Plugin {
               }
 
               if (commandContext.whatsapp.groupParticipantsUpdate) {
-                await commandContext.whatsapp.groupParticipantsUpdate(g.jid, [target], 'remove')
+                assertParticipantActionsSucceeded(
+                  await commandContext.whatsapp.groupParticipantsUpdate(g.jid, [target], 'remove'),
+                  'remove',
+                )
                 successCount++
                 await sleep(80)
               }
