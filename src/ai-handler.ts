@@ -4,6 +4,7 @@ import { classifyAiError, DailyUsageLimitError, formatRateLimitWait, isRateLimit
 import {
   buildMultimodalPrompt,
   describeMediaWithCookies,
+  MULTIMODAL_MAX_BYTES_EACH,
   MultimodalMediaError,
   type MultimodalMediaClass,
   type MultimodalRunner,
@@ -456,7 +457,7 @@ function isVisionGeminiPrimaryEnabled(): boolean {
 interface VisionAttemptLog {
   readonly engine: 'gemini-flash-lite' | 'vision-gateway'
   readonly outcome: 'success' | 'failed' | 'skipped'
-  readonly reason: 'fallback' | 'last-resort' | 'disabled' | 'no-key'
+  readonly reason: 'primary' | 'fallback' | 'last-resort' | 'disabled' | 'no-key'
   readonly latencyMs: number
   readonly chars?: number
   readonly error?: string
@@ -565,14 +566,63 @@ export interface DescribeMediaOptions extends DescribeImageOptions {
   readonly mediaClass: MultimodalMediaClass
 }
 
+function gatewayMediaPart({ mediaClass, buffer, mimeType, fileName }: DescribeMediaOptions) {
+  const mime = mimeType?.split(';')[0]?.trim().toLowerCase()
+  const data = buffer.toString('base64')
+  if (mediaClass === 'video') {
+    return { type: 'input_video', video_url: `data:${mime || 'video/mp4'};base64,${data}` }
+  }
+  if (mediaClass === 'audio') {
+    const subtype = mime?.split('/')[1] || fileName?.split('.').pop()?.toLowerCase() || 'mp3'
+    const format = subtype === 'mpeg' ? 'mp3' : subtype === 'mp4' ? 'm4a' : subtype.replace(/^x-/, '')
+    return { type: 'input_audio', input_audio: { data, format } }
+  }
+  const isText = mime === 'text/plain' || (!mime && fileName?.toLowerCase().endsWith('.txt'))
+  const filename = fileName || (isText ? 'document.txt' : 'document.pdf')
+  const file_data = `data:${mime || (isText ? 'text/plain' : 'application/pdf')};base64,${data}`
+  return { type: 'file', file: { filename, file_data } }
+}
+
+async function describeMediaViaGateway(prompt: string, options: DescribeMediaOptions, apiKey: string): Promise<string> {
+  const baseUrl = options.baseUrl ?? process.env.AI_BASE_URL ?? AI_BASE_URL
+  const model = options.model ?? process.env.AI_VISION_MODEL ?? 'cx/gpt-6.3-astra'
+  const fetchImpl = options.fetchImpl ?? fetch
+  const response = await fetchImpl(`${baseUrl.replace(/\/+$/, '')}/chat/completions`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${apiKey}`,
+    },
+    body: JSON.stringify({
+      model,
+      stream: false,
+      messages: [
+        { role: 'system', content: buildPersonaSystemPrompt() },
+        { role: 'user', content: [{ type: 'text', text: prompt }, gatewayMediaPart(options)] },
+      ],
+      max_tokens: options.maxTokens ?? 1_200,
+    }),
+    signal: AbortSignal.timeout(VISION_REQUEST_TIMEOUT_MS),
+  })
+  if (!response.ok) {
+    throw Object.assign(new Error(`VisionGatewayHttp${response.status}`), { status: response.status })
+  }
+
+  const payload = (await response.json()) as {
+    choices?: Array<{ message?: { content?: unknown } }>
+    usage?: { prompt_tokens?: number; completion_tokens?: number }
+  }
+  if (payload.usage) {
+    options.onUsage?.(payload.usage.prompt_tokens ?? 0, payload.usage.completion_tokens ?? 0)
+  }
+  const text = payload.choices?.[0]?.message?.content
+  if (typeof text !== 'string' || !text.trim()) throw new Error('VisionGatewayEmptyResponse')
+  return boundedOutput(text)
+}
+
 /**
- * Pemahaman media utilitas (keputusan Vallen 11 Des 2026): urutan
- * cookies multimodal (utama) → Flash-Lite (fallback, gambar saja) →
- * gateway nemotron (terakhir, gambar saja). Video/file audio/dokumen
- * tidak punya jalur fallback lama — kegagalan cookies dilempar sebagai
- * MultimodalMediaError terstruktur supaya pemanggil menjawab jujur
- * per kind (cap/disabled/no-cookies/invalid-media/limit/...).
- * Voice note tidak pernah masuk sini (routing plugin menjaga STT).
+ * Gambar tetap lewat describeImageWithAi. Video, file audio, dan dokumen
+ * mencoba gateway sebelum cookies. Voice note tetap lewat STT di plugin.
  */
 export async function describeMediaWithAi(
   prompt: string | undefined,
@@ -583,17 +633,51 @@ export async function describeMediaWithAi(
     const dataUrl = `data:${mime};base64,${options.buffer.toString('base64')}`
     return describeImageWithAi(dataUrl, prompt, options)
   }
-  const result = await describeMediaWithCookies({
-    prompt: buildMultimodalPrompt(options.mediaClass, prompt),
-    files: [{ buffer: options.buffer, mimeType: options.mimeType, fileName: options.fileName }],
-    mediaClass: options.mediaClass,
-    userKey: options.userKey,
-    runner: options.multimodalRunner,
-    cookiesPath: options.multimodalCookiesPath,
-    env: options.multimodalEnv,
-    now: options.multimodalNow,
-  })
-  return boundedOutput(result.text)
+  if (!options.buffer?.length || options.buffer.length > MULTIMODAL_MAX_BYTES_EACH) {
+    throw new MultimodalMediaError('invalid-media', 'Media file size is not supported.')
+  }
+
+  const mediaPrompt = buildMultimodalPrompt(options.mediaClass, prompt)
+  const apiKey = (options.apiKey ?? process.env.AI_API_KEY)?.trim()
+  if (apiKey) {
+    const startedAt = Date.now()
+    try {
+      const text = await describeMediaViaGateway(mediaPrompt, options, apiKey)
+      logVisionAttempt({
+        engine: 'vision-gateway',
+        outcome: 'success',
+        reason: 'primary',
+        latencyMs: Date.now() - startedAt,
+        chars: text.length,
+      })
+      return text
+    } catch (error) {
+      logVisionAttempt({
+        engine: 'vision-gateway',
+        outcome: 'failed',
+        reason: 'primary',
+        latencyMs: Date.now() - startedAt,
+        error: visionErrorLabel(error),
+      })
+    }
+  }
+
+  try {
+    const result = await describeMediaWithCookies({
+      prompt: mediaPrompt,
+      files: [{ buffer: options.buffer, mimeType: options.mimeType, fileName: options.fileName }],
+      mediaClass: options.mediaClass,
+      userKey: options.userKey,
+      runner: options.multimodalRunner,
+      cookiesPath: options.multimodalCookiesPath,
+      env: options.multimodalEnv,
+      now: options.multimodalNow,
+    })
+    return boundedOutput(result.text)
+  } catch (error) {
+    if (error instanceof MultimodalMediaError) throw error
+    throw new MultimodalMediaError('unknown', 'Multimodal media understanding failed.')
+  }
 }
 
 export { MultimodalMediaError }
