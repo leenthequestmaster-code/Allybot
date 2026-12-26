@@ -5,9 +5,12 @@ import { MinigamesService } from '../dist/services/minigames/minigames-service.j
 
 const chat = '123@g.us'
 
+class LockOnlyService extends MinigamesService {
+  initDatabase() {} // Lock tests never persist match history.
+}
+
 function createService(t, redis) {
-  t.mock.method(MinigamesService.prototype, 'initDatabase', () => {})
-  const service = new MinigamesService({ redis })
+  const service = new LockOnlyService({ redis })
   t.after(() => service.shutdown())
   return service
 }
