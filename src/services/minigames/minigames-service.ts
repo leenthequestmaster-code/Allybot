@@ -2,7 +2,7 @@
  * @file minigames-service.ts
  * @description Unified Service Layer for Allybot Minigames Suite (Connect 4, Tic-Tac-Toe, Dam/Checkers 8x8).
  * Features:
- *   - Redis 8 Concurrency Mutex (`lock:game:<chatJid>`, SET NX PX 5000) with In-Memory Fallback
+ *   - Redis Concurrency Mutex (`lock:game:<chatJid>`, SET NX EX) with In-Memory Fallback
  *   - Native WhatsApp Profile Picture (PP WA) avatar extraction & base64 embedding
  *   - Clean casual turn-based play (zero clocks, zero Elo, zero ranking fluff)
  *   - Seamless PvP Challenge Lobby & PvE Bot AI Execution
@@ -13,6 +13,7 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import Database from 'better-sqlite3';
 import type { WhatsAppPort } from '../../framework/contracts.js';
+import type { RedisService } from '../../redis.js';
 import {
   type MinigameType,
   type BotDifficulty,
@@ -55,11 +56,7 @@ export const BOT_PROFILES: Record<
   3: { level: 3, name: 'AllyBot (Master)', title: 'AI Level 3 (Sulit)' },
 };
 
-export interface RedisLikeClient {
-  get<T>(key: string): Promise<T | null>;
-  set<T>(key: string, value: T, ttlSeconds?: number): Promise<boolean>;
-  del(key: string): Promise<boolean>;
-}
+export type RedisLikeClient = Pick<RedisService, 'acquireLock' | 'releaseLock'>;
 
 export interface PendingMinigameChallenge {
   id: string;
@@ -255,11 +252,8 @@ export class MinigamesService {
       if (now - session.lastActivityAt < this.sessionTtlMs) continue;
 
       this.sessions.delete(chatJid);
-      const lockKey = `lock:game:${chatJid}`;
-      this.localLocks.delete(lockKey);
-      if (this.redis) {
-        await this.redis.del(lockKey).catch(() => false);
-      }
+      // Redis leases are released by token or TTL, never by an unconditional DEL.
+      this.localLocks.delete(`lock:game:${chatJid}`);
       expiredChatJids.push(chatJid);
 
       if (this.whatsapp) {
@@ -390,34 +384,26 @@ export class MinigamesService {
     ttlMs = this.lockTtlMs,
   ): Promise<(() => Promise<void>) | null> {
     const lockKey = `lock:game:${chatJid}`;
-    const token = crypto.randomUUID();
-    const now = Date.now();
-
-    if (this.redis) {
-      try {
-        const existing = await this.redis.get<string>(lockKey);
-        if (existing) return null;
-        const ok = await this.redis.set(lockKey, token, Math.max(1, Math.ceil(ttlMs / 1000)));
-        if (!ok) return null;
+    const redis = this.redis;
+    if (redis) {
+      const lease = await redis.acquireLock(lockKey, Math.max(1, Math.ceil(ttlMs / 1000)));
+      if (lease.available) {
+        const token = lease.token;
+        if (!lease.acquired || !token) return null;
         return async () => {
-          try {
-            const current = await this.redis!.get<string>(lockKey);
-            if (current === token) {
-              await this.redis!.del(lockKey);
-            }
-          } catch {}
+          await redis.releaseLock(lockKey, token);
         };
-      } catch {
-        // Fallback to local memory lock on Redis failure
       }
     }
 
     // In-Memory Mutex Fallback
+    const now = Date.now();
     const existing = this.localLocks.get(lockKey);
     if (existing && existing.expiresAt > now) {
       return null;
     }
 
+    const token = crypto.randomUUID();
     this.localLocks.set(lockKey, { token, expiresAt: now + ttlMs });
     return async () => {
       const cur = this.localLocks.get(lockKey);
