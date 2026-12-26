@@ -200,11 +200,7 @@ async function main(): Promise<void> {
     botOwnerJid: config.BOT_OWNER_JID,
     additionalOwnerJids: parseAdditionalOwnerJids(config.BOT_ADDITIONAL_OWNER_JIDS),
   }))
-  const chatHistoryService = new ChatHistoryService(logger, { redis, allybotMemory })
-  framework.registerService(chatHistoryService)
-  whatsapp.onMessage(async (msg) => {
-    await chatHistoryService.recordMessage(msg)
-  })
+  framework.registerService(new ChatHistoryService(logger, { redis, allybotMemory, events: framework.events }))
   // T6: direktori member — upsert saat ada yang join, tandai keluar saat leave.
   whatsapp.onGroupParticipantUpdate(async (event) => {
     if (!allybotMemory.isEnabled) return
