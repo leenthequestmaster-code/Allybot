@@ -85,9 +85,6 @@ redis.call('EXPIRE', KEYS[1], ARGV[3])
 return length
 `
 
-// Observability for fail-soft catches: log only the error class name and the
-// failing operation. Redis/ioredis error messages can embed the connection
-// URL (which may carry credentials), so the raw message must never be logged.
 export class RedisOperationTimeoutError extends Error {
   constructor(operation: string, timeoutMs: number) {
     super(`Redis operation ${operation} timed out after ${timeoutMs}ms`)
@@ -96,7 +93,11 @@ export class RedisOperationTimeoutError extends Error {
 }
 
 function safeErrorName(error: unknown): string {
-  return error instanceof Error && error.name ? error.name : 'UnknownError'
+  // Client-controlled names and messages can both include keys or connection URLs.
+  if (error instanceof RedisOperationTimeoutError) return 'RedisOperationTimeoutError'
+  if (error instanceof SyntaxError) return 'SyntaxError'
+  if (error instanceof TypeError) return 'TypeError'
+  return error instanceof Error ? 'Error' : 'UnknownError'
 }
 
 export function readRedisConfig(env: NodeJS.ProcessEnv = process.env): RedisConfig | undefined {
@@ -262,6 +263,11 @@ export class RedisService implements Service {
     return this.lastHealth
   }
 
+  private warnKeyFailure(operation: string, error: unknown, message: string): void {
+    // Namespace and prefix are also parts of the key. Never pass them to the logger.
+    this.logger?.warn({ operation, errorName: safeErrorName(error), key: '[REDACTED]' }, message)
+  }
+
   async get<T>(key: string): Promise<T | null> {
     if (!this.client) return null
     try {
@@ -269,7 +275,7 @@ export class RedisService implements Service {
       if (val === null) return null
       return JSON.parse(val) as T
     } catch (error) {
-      this.logger?.warn({ errorName: safeErrorName(error), operation: 'get', key }, 'Redis get failed')
+      this.warnKeyFailure('get', error, 'Redis get failed')
       return null
     }
   }
@@ -285,7 +291,7 @@ export class RedisService implements Service {
       }
       return true
     } catch (error) {
-      this.logger?.warn({ errorName: safeErrorName(error), operation: 'set', key }, 'Redis set failed')
+      this.warnKeyFailure('set', error, 'Redis set failed')
       return false
     }
   }
@@ -296,7 +302,7 @@ export class RedisService implements Service {
       const count = await this.withOperationTimeout('del', this.client.del(this.prefixedKey(key)))
       return count > 0
     } catch (error) {
-      this.logger?.warn({ errorName: safeErrorName(error), operation: 'del', key }, 'Redis del failed')
+      this.warnKeyFailure('del', error, 'Redis del failed')
       return false
     }
   }
@@ -323,7 +329,7 @@ export class RedisService implements Service {
         resetAt: this.clock() + Math.max(0, pttl),
       }
     } catch (error) {
-      this.logger?.warn({ errorName: safeErrorName(error), operation: 'consumeFixedWindow', namespace, key }, 'Redis rate window failed; caller must fall back to local guard')
+      this.warnKeyFailure('consumeFixedWindow', error, 'Redis rate window failed; caller must fall back to local guard')
       return undefined
     }
   }
@@ -341,7 +347,7 @@ export class RedisService implements Service {
         ...(ok === 'OK' ? { token } : {}),
       }
     } catch (error) {
-      this.logger?.warn({ errorName: safeErrorName(error), operation: 'acquireLock', key }, 'Redis lock acquisition failed')
+      this.warnKeyFailure('acquireLock', error, 'Redis lock acquisition failed')
       return { available: false, acquired: false }
     }
   }
@@ -352,7 +358,7 @@ export class RedisService implements Service {
       const result = await this.withOperationTimeout('releaseLock', this.client.eval(RELEASE_LOCK_SCRIPT, 1, this.prefixedKey(key), token))
       return Number(result) === 1
     } catch (error) {
-      this.logger?.warn({ errorName: safeErrorName(error), operation: 'releaseLock', key }, 'Redis lock release failed')
+      this.warnKeyFailure('releaseLock', error, 'Redis lock release failed')
       return false
     }
   }
@@ -363,7 +369,7 @@ export class RedisService implements Service {
       const result = await this.withOperationTimeout('increment', this.client.eval(COUNTER_SCRIPT, 1, this.prefixedKey(key), ttlSeconds.toString()))
       return Number(result) || 0
     } catch (error) {
-      this.logger?.warn({ errorName: safeErrorName(error), operation: 'increment', key }, 'Redis increment failed')
+      this.warnKeyFailure('increment', error, 'Redis increment failed')
       return 0
     }
   }
@@ -381,7 +387,7 @@ export class RedisService implements Service {
       if (!Array.isArray(raw)) return []
       return raw.map((item) => JSON.parse(item) as T)
     } catch (error) {
-      this.logger?.warn({ errorName: safeErrorName(error), operation: 'getBoundedList', key }, 'Redis getBoundedList failed')
+      this.warnKeyFailure('getBoundedList', error, 'Redis getBoundedList failed')
       return []
     }
   }
@@ -404,7 +410,7 @@ export class RedisService implements Service {
         droppedOldest: Number(length) > maxItems,
       }
     } catch (error) {
-      this.logger?.warn({ errorName: safeErrorName(error), operation: 'enqueueBounded', key }, 'Redis enqueue failed')
+      this.warnKeyFailure('enqueueBounded', error, 'Redis enqueue failed')
       return { available: false, accepted: false, droppedOldest: false }
     }
   }
@@ -416,7 +422,7 @@ export class RedisService implements Service {
       if (!raw) return undefined
       return JSON.parse(raw) as T
     } catch (error) {
-      this.logger?.warn({ errorName: safeErrorName(error), operation: 'cacheGet', namespace, key }, 'Redis cache get failed')
+      this.warnKeyFailure('cacheGet', error, 'Redis cache get failed')
       return undefined
     }
   }
@@ -428,7 +434,7 @@ export class RedisService implements Service {
       await this.withOperationTimeout('cacheSet', this.client.set(this.prefixedKey(`${namespace}:${key}`), serialized, 'EX', ttlSeconds))
       return true
     } catch (error) {
-      this.logger?.warn({ errorName: safeErrorName(error), operation: 'cacheSet', namespace, key }, 'Redis cache set failed')
+      this.warnKeyFailure('cacheSet', error, 'Redis cache set failed')
       return false
     }
   }
@@ -439,7 +445,7 @@ export class RedisService implements Service {
       const count = await this.withOperationTimeout('cacheDelete', this.client.del(this.prefixedKey(`${namespace}:${key}`)))
       return count > 0
     } catch (error) {
-      this.logger?.warn({ errorName: safeErrorName(error), operation: 'cacheDelete', namespace, key }, 'Redis cache delete failed')
+      this.warnKeyFailure('cacheDelete', error, 'Redis cache delete failed')
       return false
     }
   }
@@ -450,7 +456,7 @@ export class RedisService implements Service {
       const res = await this.withOperationTimeout('rememberOnce', this.client.set(this.prefixedKey(`${namespace}:${key}`), '1', 'EX', ttlSeconds, 'NX'))
       return res === 'OK'
     } catch (error) {
-      this.logger?.warn({ errorName: safeErrorName(error), operation: 'rememberOnce', namespace, key }, 'Redis remember-once failed')
+      this.warnKeyFailure('rememberOnce', error, 'Redis remember-once failed')
       return undefined
     }
   }

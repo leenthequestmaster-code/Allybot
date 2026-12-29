@@ -71,12 +71,12 @@ class FakeRedisClient {
   }
 }
 
-function loggerCapturing(events = []) {
+function loggerCapturing(warnings = []) {
   return {
-    info(fields, message) { events.push({ level: 'info', fields, message }) },
-    warn(fields, message) { events.push({ level: 'warn', fields, message }) },
-    debug() {},
-    error() {},
+    warn(...args) { warnings.push(args) },
+    info() { assert.fail('unexpected Redis info log') },
+    debug() { assert.fail('unexpected Redis debug log') },
+    error() { assert.fail('unexpected Redis error log') },
   }
 }
 
@@ -137,51 +137,57 @@ test('RedisService lock key and TTL are written with the NX set command', async 
   await service.shutdown()
 })
 
-test('RedisService silent catches now emit warn-level observability without leaking error messages', async () => {
-  const events = []
-  const failing = {
-    ping: async () => { throw new Error('Redis connection to redis://secret-user:secret-pass@host:6379 refused') },
-    get: async () => { throw new Error('get failed redis://secret-user:secret-pass@host:6379') },
-    set: async () => { throw new Error('set failed redis://secret-user:secret-pass@host:6379') },
-    del: async () => { throw new Error('del failed redis://secret-user:secret-pass@host:6377') },
-    eval: async () => { throw new Error('eval failed redis://secret-user:secret-pass@host:6377') },
-    quit: async () => { throw new Error('quit failed redis://secret-user:secret-pass@host:6379') },
+test('RedisService redacts identifiers and client errors from every failure warning', async () => {
+  const chatId = '123456789@g.us'
+  const key = `lock:game:${chatId}`
+  const namespace = 'private-player-98765'
+  const prefix = 'private-prefix'
+  const url = 'redis://secret-user:secret-pass@host:6379'
+  const fail = async () => {
+    const error = new Error(`refused ${url} ${prefix}:${namespace}:${key}`)
+    error.name = `ReplyError:${key}`
+    error.command = { args: [key] }
+    throw error
   }
   const service = new RedisService({
-    env: { REDIS_ENABLED: 'true', REDIS_URL: 'redis://secret-user:secret-pass@host:6379' },
-    createClient: () => failing,
+    env: { REDIS_ENABLED: 'true', REDIS_URL: url, REDIS_KEY_PREFIX: prefix },
+    createClient: () => ({ ping: fail, get: fail, set: fail, del: fail, eval: fail, quit: fail }),
   })
-  const logger = loggerCapturing(events)
-  await service.initialize({ logger })
+  const warnings = []
+  await service.initialize({ logger: loggerCapturing(warnings) })
 
-  // Every fail-soft operation still returns its safe fallback (fail-closed preserved).
-  assert.equal((await service.get('k')) === null, true)
-  assert.equal(await service.set('k', 'v'), false)
-  assert.equal(await service.del('k'), false)
-  assert.equal(await service.consumeFixedWindow('ns', 'k', 1, 1000), undefined)
-  assert.equal((await service.acquireLock('k', 10)).available, false)
-  assert.equal(await service.releaseLock('k', 't'), false)
-  assert.equal(await service.increment('k', 10), 0)
-  assert.equal((await service.enqueueBounded('k', 'i', 1, 10)).available, false)
-  assert.equal((await service.cacheGet('ns', 'k')) === undefined, true)
-  assert.equal(await service.cacheSet('ns', 'k', 'v', 10), false)
-  assert.equal(await service.cacheDelete('ns', 'k'), false)
-  assert.equal(await service.rememberOnce('ns', 'k', 10), undefined)
+  assert.equal(await service.get(key), null)
+  assert.equal(await service.set(key, 'v'), false)
+  assert.equal(await service.del(key), false)
+  assert.equal(await service.consumeFixedWindow(namespace, key, 1, 1000), undefined)
+  assert.deepEqual(await service.acquireLock(key, 10), { available: false, acquired: false })
+  assert.equal(await service.releaseLock(key, 't'), false)
+  assert.equal(await service.increment(key, 10), 0)
+  assert.deepEqual(await service.getBoundedList(key), [])
+  assert.equal((await service.enqueueBounded(key, 'i', 1, 10)).available, false)
+  assert.equal(await service.cacheGet(namespace, key), undefined)
+  assert.equal(await service.cacheSet(namespace, key, 'v', 10), false)
+  assert.equal(await service.cacheDelete(namespace, key), false)
+  assert.equal(await service.rememberOnce(namespace, key, 10), undefined)
   await service.shutdown()
 
-  // Observability: every swallowed error produced a warn with the error name and
-  // operation, and no log line leaks the raw error message (which embeds credentials).
-  const warns = events.filter((event) => event.level === 'warn')
-  assert.ok(warns.length >= 12, `expected >= 12 warns, got ${warns.length}`)
-  const operations = new Set(warns.map((event) => event.fields?.operation))
-  for (const expected of ['ping', 'get', 'set', 'del', 'consumeFixedWindow', 'acquireLock', 'releaseLock', 'increment', 'enqueueBounded', 'cacheGet', 'cacheSet', 'cacheDelete', 'rememberOnce', 'quit']) {
-    assert.ok(operations.has(expected), `missing warn for operation: ${expected}`)
-  }
-  const serialized = JSON.stringify(events)
-  assert.equal(serialized.includes('secret-user'), false)
-  assert.equal(serialized.includes('secret-pass'), false)
-  assert.equal(serialized.includes('refused'), false)
-  for (const warn of warns) {
-    assert.ok(typeof warn.fields?.errorName === 'string' && warn.fields.errorName.length > 0)
+  const operations = [
+    'ping', 'get', 'set', 'del', 'consumeFixedWindow', 'acquireLock', 'releaseLock',
+    'increment', 'getBoundedList', 'enqueueBounded', 'cacheGet', 'cacheSet',
+    'cacheDelete', 'rememberOnce', 'quit',
+  ]
+  assert.deepEqual(warnings.map(([fields]) => fields.operation), operations)
+  for (const args of warnings) {
+    const [fields, message] = args
+    const { operation } = fields
+    const expected = { operation, errorName: 'Error' }
+    if (operation !== 'ping' && operation !== 'quit') expected.key = '[REDACTED]'
+    assert.deepEqual(fields, expected)
+    assert.equal(typeof message, 'string')
+    assert.equal(args.length, 2)
+    const serialized = JSON.stringify(args)
+    for (const sensitive of [key, chatId, namespace, prefix, 'secret-user', 'secret-pass', 'refused']) {
+      assert.equal(serialized.includes(sensitive), false, `unsafe warning for ${operation}`)
+    }
   }
 })
