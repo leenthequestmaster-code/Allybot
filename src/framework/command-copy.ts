@@ -143,6 +143,8 @@ const COMMAND_COPY: Readonly<Record<string, string>> = {
   '8ball': 'Tanya bola ajaib untuk jawaban hiburan seru.',
   truth: 'Dapatkan pertanyaan kejujuran seru untuk menguji teman.',
   dare: 'Dapatkan tantangan aksi seru untuk dimainkan di grup.',
+  dnd: 'Main petualangan D&D Lonceng Kabut (1–3 pemain, dua babak, tanpa wajib AI).',
+  dm: 'Arahan DM pemilik campaign D&D melalui chat pribadi (PC).',
 }
 
 export function commandDescription(command: CommandDefinition): string {

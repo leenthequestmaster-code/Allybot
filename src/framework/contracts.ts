@@ -364,6 +364,8 @@ export interface CommandDefinition {
   readonly hidden?: boolean
   readonly permission?: string
   readonly cooldownMs?: number
+  /** Opsional: batas command per jendela 60 detik khusus command ini (terpisah dari bucket global 15/menit). */
+  readonly userRateLimitMax?: number
   readonly freshness?: FreshnessPolicy
   readonly scope?: CommandScope
   readonly validate?: (ctx: CommandContext) => string | undefined

@@ -755,6 +755,22 @@ export const COMMAND_HELP_MAP: Readonly<Record<string, CommandHelpEntry>> = {
     examples: ['!arcadelb', '!arcade', '!arcade panduan'],
     type: 'N',
   },
+  dnd: {
+    summary: 'Main petualangan D&D Lonceng Kabut bersama Chlona',
+    description: 'Campaign D&D 1–3 pemain dua babak tanpa wajib AI atau DM aktif sesudah mulai. Pemilik membuat draf di PC, pemain mengisi karakter di PC, dan semua keputusan dijalankan lewat menu atau kode keputusan.',
+    usage: 'Grup: !dnd list | !dnd start [kode] | !dnd join | !dnd mulai | !dnd status | !dnd aksi <kode> <pilihan> | !dnd jawab <kode> <pilihan> | !dnd bantu <kode> [nomor] | !dnd lewat <kode> | !dnd kembali | !dnd keluar | !dnd arsip. PC: !dnd create | !dnd karakter <kode> | !dnd pilih <kode> | !dnd edit <kode> <field> <nilai> | !dnd siap <kode> | !dnd help.',
+    examples: ['!dnd create', '!dnd join', '!dnd status', '!dnd aksi G1 1', '!dnd siap K7'],
+    note: 'Ketik tepat "jeda meja" untuk jeda kenyamanan atau "lewati bagian ini" untuk ringkasan singkat. Setelah keluar permanen, akses PC hanya untuk mengelola jeda milikmu lewat !dnd siap <kode>.',
+    type: 'C',
+  },
+  dm: {
+    summary: 'Arahan DM pemilik campaign D&D lewat chat pribadi (PC)',
+    description: 'Kendali khusus pemilik campaign terpilih melalui PC (tidak pernah dijalankan atau dikutip di grup). Padanan: !dnd dm <subperintah>.',
+    usage: 'Format PC: !dm <adegan|bisik|suasana|fokus|dialog|hadir|kejadian|kunci|buka|sulit|takeover|auto|jeda|lanjut|babak tutup|babak buka|selesai|batal>',
+    examples: ['!dm suasana tegang', '!dm sulit sulit', '!dm jeda', '!dm lanjut', '!dm selesai'],
+    note: 'Hanya berlaku di PC untuk pemilik campaign yang dipilih. Tidak bisa mencabut jeda kenyamanan pemain lain maupun milik sendiri.',
+    type: 'C',
+  },
 }
 
 /** Ganti awalan `!` bawaan pada teks bantuan dengan awalan aktif grup.

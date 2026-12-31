@@ -51,6 +51,7 @@ export const AGENT_DISPATCH_BLOCKED_COMMANDS = new Set([
   'autocrop', // ubah setting pribadi user — hanya boleh diketik manual
   'reaksi', // opt-in reaksi proaktif per grup — hanya admin manual, bukan agent
   'role', 'createrole', 'deleterole', 'tag', 'tagoptout', 'automod', // kelola role/tag massal/filter — manual saja
+  'dnd', 'dm', // D&D Lonceng Kabut — tidak boleh di-dispatch langsung oleh agent AI umum
 ])
 
 // Command yang WAJIB diketik manual user (tidak boleh di-dispatch AI maupun
@@ -74,6 +75,7 @@ export const AGENT_DISPATCH_EXCLUDED_COMMANDS = new Set([
   'appeal',
   'ai', 'ally', 'tanya',
   'vn', 'voicenote', // !vn = turn AI yang sama dengan !ai
+  'dnd', 'dm', // D&D Lonceng Kabut — interaksi pemain/DM manual
 ])
 
 // R-A03: kategori yang tidak boleh di-dispatch agent (diperiksa terhadap
