@@ -21,7 +21,7 @@ Skenario: **full** — permukaan terluas yang bisa dihidupkan produksi (semua fl
 | `MENFESS_ENABLED` | `true` |
 | `REMOVEBG_API_KEY` terset | `tidak (maka !removebg hidden)` |
 
-Total: **237 command** (169 terlihat di `!menu`, 68 hidden).
+Total: **243 command** (175 terlihat di `!menu`, 68 hidden).
 
 ## Cara baca
 
@@ -29,7 +29,7 @@ Total: **237 command** (169 terlihat di `!menu`, 68 hidden).
 - Penanda `[hidden]` = command tersembunyi dari menu utama tapi tetap bisa dipakai.
 - Kolom **Akses** diturunkan dari `permission` registry: Member = tanpa permission, Admin grup = `group.admin`, Owner = `bot.owner`, Developer = `developer.mode.*`.
 - Kolom **Kondisi** = kondisi `src/index.ts` yang menghidupkan plugin pemilik command. `Selalu` = diregistrasi tanpa kondisi.
-- Kolom **Contoh** diambil dari `COMMAND_HELP_MAP` bila ada; 154 dari 237 command belum punya entri bantuan di sana dan ditandai '—' — contoh TIDAK dikarang.
+- Kolom **Contoh** diambil dari `COMMAND_HELP_MAP` bila ada; 154 dari 243 command belum punya entri bantuan di sana dan ditandai '—' — contoh TIDAK dikarang.
 
 ## Catatan penting
 
@@ -92,11 +92,11 @@ Nama-nama ini diklaim katalog lama (terakhir diubah 2026-10-10) tetapi tidak ter
 | `!syncmembers` [hidden] | Owner | Selalu | Sinkronisasi daftar member resmi dari WhatsApp socket ke memory & DB (Owner only) | — |
 | `!vps` (hostinfo, sysinfo) [hidden] | Owner | Selalu | Snapshot performa dan resource server VPS (Owner only) | — |
 
-## fun (25)
+## fun (26)
 
 | Command | Akses | Kondisi | Fungsi | Contoh |
 |---|---|---|---|---|
-| `!catur` (chess) | Member | BOT_PROFILE=general | Main catur FIDE P2P & PvE Stockfish dengan Chess Clock, Multi-ELO Base 400 & Game Review MP4 | Format: !catur @lawan [blitz\|rapid\|bullet\|casual] atau !catur bot [1-4] |
+| `!catur` (chess) | Member | BOT_PROFILE=general | Main catur FIDE P2P & PvE Stockfish dengan Chess Clock, Multi-ELO Base 400 & Game Review MP4 | Format: !catur <username> atau !catur @lawan [blitz\|rapid\|bullet\|casual] atau !catur bot [1-4] |
 | `!review` (analisiscatur, chessreview) | Member | BOT_PROFILE=general | Analisis pertandingan catur selesai menjadi video MP4 lengkap evaluasi Stockfish 16 & 80 ECO Book | Ketik !review di grup tempat pertandingan selesai atau kirim ID match. |
 | `!leaderboardchess` (caturlb, chesslb, lbchess, rankcatur, topchess) | Member | BOT_PROFILE=general | Tampilkan klasemen Top 10 pemain catur per kategori (Blitz / Rapid / Bullet) | Format: !chesslb [blitz\|rapid\|bullet] (alias: !caturlb, !leaderboardchess) |
 | `!elochess` (chesselo, chessprofile, statscatur) | Member | BOT_PROFILE=general | Cek kartu visual Multi-ELO (Bullet, Blitz, Rapid, Puzzle), #Ranking, dan trofi Bot Slayer | Format: !elochess [@pemain] |
@@ -121,6 +121,7 @@ Nama-nama ini diklaim katalog lama (terakhir diubah 2026-10-10) tetapi tidak ter
 | `!ludo` (ludoking) | Member | BOT_PROFILE=general | Ludo 4 warna (keluar kandang dengan angka 6, makan pion lawan, menuju garis akhir) | Format: !ludo start \| !ludo join \| !ludo mulai \| !ludo roll \| !ludo pion <1-4> |
 | `!werewolf` (ww) | Member | BOT_PROFILE=general | Werewolf v2: 25 peran, 3 faksi, investigasi siang, voting rahasia DM & Upacara Penghargaan | Format: !ww start (buka/mulai) \| !ww join \| !ww reveal \| siap vote \| !ww status \| !ww stop |
 | `!arcade` (arcadelb, arcadestats) | Member | BOT_PROFILE=general | Lihat leaderboard skor dan statistik 7 Minigames Arcade | Cukup ketik !arcadelb (atau !arcade). Panduan semua game: !arcade panduan. |
+| `!puzzle` | Member | BOT_PROFILE=general | Teka-teki catur harian dari Chess.com | Format: !puzzle |
 
 ## group (14)
 
@@ -221,7 +222,7 @@ Nama-nama ini diklaim katalog lama (terakhir diubah 2026-10-10) tetapi tidak ter
 | `!menu` (bantuan, help, m) [hidden] | Member | Selalu | Tampilkan menu kategori, pencarian, atau bantuan perintah | — |
 | `!clearcache` (cacheclear) [hidden] | Owner | Selalu | Clear ephemeral runtime caches without touching auth or databases | — |
 
-## tools (88)
+## tools (93)
 
 | Command | Akses | Kondisi | Fungsi | Contoh |
 |---|---|---|---|---|
@@ -250,7 +251,7 @@ Nama-nama ini diklaim katalog lama (terakhir diubah 2026-10-10) tetapi tidak ter
 | `!usage` [hidden] | Member | DIAGNOSTICS_ENABLED=true | Show daily AI token usage (owner only) | — |
 | `!ocr` [hidden] | Member | AI_ENABLED=true | Ekstrak teks dari gambar secara presisi menggunakan AI Vision | — |
 | `!commands` (cmds) [hidden] | Member | Selalu | Lihat daftar command yang aktif | — |
-| `!spotify` (lagu, play) | Member | BOT_PROFILE=general | Download lagu MP3 + lirik. Contoh: !play duka last child | Format: !spotify <judul lagu atau tautan lagu> |
+| `!spotify` (play) | Member | BOT_PROFILE=general | Download lagu MP3 + lirik. Contoh: !play duka last child | Format: !spotify <judul lagu atau tautan lagu> |
 | `!saudio` (soundsticker, stikersuara) | Member | BOT_PROFILE=general | Buat stiker bersuara dari video atau foto/stiker + audio/VN, opsional teks overlay atas\|bawah | Balas video dengan !saudio <teks atas> \| <teks bawah>, atau foto/stiker lalu VN. |
 | `!searchcmd` [hidden] | Member | Selalu | Cari command berdasarkan kata kunci | — |
 | `!sticker` (s, stiker) | Member | BOT_PROFILE=general | Ubah gambar/video/GIF menjadi stiker, opsional teks overlay atas\|bawah | Balas media dengan !s, atau !sticker <teks atas> \| <teks bawah> untuk stiker berteks. |
@@ -311,7 +312,12 @@ Nama-nama ini diklaim katalog lama (terakhir diubah 2026-10-10) tetapi tidak ter
 | `!label` (memberlabel) | Admin | Selalu | Atur label member bot di grup ini (maks 30 karakter) | — |
 | `!hd` (remini, upscale) | Member | BOT_PROFILE=general | Tingkatkan kualitas gambar menjadi HD / jernih | Kirim foto dengan keterangan !hd atau balas foto yang ingin dijernihkan dengan !hd. |
 | `!amprem` (am) [hidden] | Member | BOT_PROFILE=general | Alight Motion premium activator. | — |
+| `!buku` | Member | BOT_PROFILE=general | Cari buku di Open Library | Format: !buku <judul atau penulis> |
+| `!gempa` | Member | BOT_PROFILE=general | Gempa terkini di sekitar Indonesia | Format: !gempa |
+| `!lagu` | Member | BOT_PROFILE=general | Cari lagu di iTunes | Format: !lagu <judul atau artis> |
 | `!musicstats` [hidden] | Member | BOT_PROFILE=general | Statistik music plugin (owner only) | — |
+| `!nasihat` | Member | BOT_PROFILE=general | Nasihat acak | Format: !nasihat |
+| `!negara` | Member | BOT_PROFILE=general | Cari negara di REST Countries | Format: !negara <nama Inggris atau kode negara> |
 | `!setdonasi` (adddonatur) [hidden] | Owner | Selalu | Atur status Donator Seumur Hidup untuk pengguna | — |
 
 ## utility (9)
@@ -328,4 +334,4 @@ Nama-nama ini diklaim katalog lama (terakhir diubah 2026-10-10) tetapi tidak ter
 | `!setmenfess` (menfessquota, setkuotamenfess, setmenfes) [hidden] | Owner | MENFESS_ENABLED=true, BOT_PROFILE=general | Atur kuota harian Menfess untuk pengguna tertentu (Owner only). | — |
 | `!sholat` | Member | BOT_PROFILE=general | Cek jadwal sholat hari ini atau kelola reminder grup | Format: !sholat <nama kota> |
 
-Total: 237 command terdaftar (skenario full, profil general). Regenerasi: `node scripts/generate-command-catalog.mjs`.
+Total: 243 command terdaftar (skenario full, profil general). Regenerasi: `node scripts/generate-command-catalog.mjs`.
