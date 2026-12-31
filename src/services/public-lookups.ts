@@ -88,6 +88,8 @@ export function avatar(redis: Cache, seed: string, style: string) {
   const params = new URLSearchParams({ seed, size: '256' })
   const url = 'https://api.dicebear.com/11.x/' + style + '/png?' + params
   return cached(redis, 'dicebear', url, 7 * DAY, () => png(url))
+}
+
 import { createHash } from 'node:crypto'
 import { z } from 'zod'
 import { boundedBuffer } from './downloader/safe-fetch.js'
@@ -107,7 +109,7 @@ async function request(url: string, init: RequestInit = {}, fetchFn = fetch) {
 }
 
 const MAX_JSON_BYTES = 1024 * 1024
-async function boundedJson(response: Response) {
+async function boundedJson(response: Response): Promise<any> {
   const bytes = await boundedBuffer(response, MAX_JSON_BYTES)
   return JSON.parse(bytes.toString('utf8'))
 }
