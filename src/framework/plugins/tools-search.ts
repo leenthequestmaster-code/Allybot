@@ -597,7 +597,7 @@ export function createToolsSearchPlugin(deps: ToolsSearchDependencies = {}): Plu
             const result = await search(getOptionalRedis(ctx), query ?? '').catch(() => null)
             if (!result) {
               const notice = name === 'gempa' ? '\n' + quakeNotice : ''
-              await ctx.reply(toolsError('Data tidak ditemukan atau belum bisa diambil. Coba lagi nanti ya.' + notice))
+              await ctx.reply(toolsError('Data tidak ditemukan atau belum bisa diambil. Coba lagi nanti ya.') + notice)
               return
             }
             await ctx.reply(frameTools(help.summary, result))
