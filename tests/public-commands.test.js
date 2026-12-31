@@ -250,3 +250,9 @@ test('qr preserves prose starting with scan verbs and allows literal keywords', 
   }
   assert.deepEqual(calls.map(call => call.url.searchParams.get('data')), ['Baca panduan ini', 'read the guide', 'read'])
 })
+
+test('qr read preserves decoded whitespace and bullet markers verbatim', async t => {
+  const data = '  - Item\n• Next\n '
+  const { run } = harness(t, () => [{ symbol: [{ data, error: null }] }])
+  assert.equal(await run('qr read', { media: { kind: 'image' } }), data)
+})

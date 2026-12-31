@@ -478,7 +478,7 @@ export function registerMediaToolCommands(
                 bytes = Buffer.from(media.data)
               }
               const result = await decodeQr(redis, bytes)
-              await ctx.reply(frameTools('Hasil Pindai QR', result))
+              await ctx.reply(result)
             } catch (err) {
               await ctx.reply(err instanceof LookupMiss
                 ? 'Gambar atau kode QR yang terbaca nggak ketemu.'

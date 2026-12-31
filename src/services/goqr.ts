@@ -1,6 +1,6 @@
 import type { RedisService } from '../redis.js'
 import { boundedBuffer, safeFetch } from './downloader/safe-fetch.js'
-import { cached, isPng, json, LookupMiss, png, requiredText, TIMEOUT_MS } from './lookup-http.js'
+import { cached, isPng, json, LookupMiss, png, TIMEOUT_MS } from './lookup-http.js'
 
 const api = 'https://api.qrserver.com/v1/'
 export const QR_MAX_BYTES = 1024 * 1024 - 1
@@ -37,6 +37,9 @@ export async function decodeQr(redis: RedisService | undefined, bytes: Buffer) {
     const symbol = data[0]?.symbol[0]
     if (!symbol || /could not find|no qr code/i.test(symbol.error ?? '')) throw new LookupMiss()
     if (symbol.error) throw new Error('Scan failed')
-    return requiredText(symbol.data, 3000)
+    if (typeof symbol.data !== 'string' || !symbol.data.length || symbol.data.length > 3000) {
+      throw new Error('Invalid QR payload')
+    }
+    return symbol.data
   })
 }
