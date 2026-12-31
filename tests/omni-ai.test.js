@@ -106,7 +106,9 @@ test('OCR command requires image attachment', async () => {
   assert.match(harness.sent.at(-1)?.text ?? '', /Balas gambar lalu ketik !ocr/i)
 })
 
-test('In-process QR code command produces image media without network', async () => {
+test('QR command sends goQR image media without live network', async t => {
+  const image = Buffer.concat([Buffer.from('89504e470d0a1a0a', 'hex'), Buffer.alloc(128)])
+  t.mock.method(globalThis, 'fetch', async () => new Response(image))
   const harness = createHarness()
   await harness.commands.dispatch(message('!qr https://allyssea.com'))
   const lastSent = harness.sent.at(-1)

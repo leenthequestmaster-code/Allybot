@@ -10,7 +10,9 @@ import {
   safeMediaFailure,
   resolveAutocropEnabled,
 } from './media-common.js'
-import QRCode from 'qrcode'
+import { createQr, decodeQr, downloadQr, QR_MAX_BYTES } from '../../services/goqr.js'
+import { LookupMiss, TIMEOUT_MS } from '../../services/lookup-http.js'
+import { getOptionalRedis } from './optional-redis.js'
 import { scanQrFromImage } from '../../services/qr-scanner.js'
 import { findEmojiMix, fetchEmojiMixBuffer } from '../../services/emojimix.js'
 import { getImageDimensions, tryAcquireUpscaleSlot, upscaleImage, UPSCALE_MAX_SIDE_PX } from '../../services/upscaler.js'
@@ -442,40 +444,56 @@ export function registerMediaToolCommands(
 
       context.commands.register({
         name: 'qr',
-        description: 'Buat kode QR dari teks',
+        description: 'Buat atau baca kode QR lewat goQR',
         category: 'tools',
         menuOrder: 24,
         cooldownMs: 3_000,
-        handler: async (commandContext) => {
-          const text = commandContext.args.join(' ').trim()
-          if (!text) {
-            await commandContext.reply(`Format: ${commandContext.prefix}qr <teks>\nContoh: ${commandContext.prefix}qr https://allyssea.com`)
-            return
-          }
-          if (text.length > 500) {
-            await commandContext.reply('Teksnya kepanjangan buat QR code nih, maksimal 500 karakter ya~ ✍️')
-            return
-          }
-          try {
-            const pngBuffer = await QRCode.toBuffer(text, {
-              width: 512,
-              margin: 2,
-              errorCorrectionLevel: "M",
-            })
-            const buffer = new Uint8Array(pngBuffer)
-            if (commandContext.whatsapp.sendMedia) {
-              await commandContext.whatsapp.sendMedia(commandContext.message.remoteJid, {
-                kind: "image",
-                data: buffer,
-                mimeType: "image/png",
-                caption: mediaCaption('Kode QR', ['Kode QR berhasil dibuat.']),
-              })
-            } else {
-              await commandContext.reply("Kode QR berhasil dibuat.")
+        handler: async (ctx) => {
+          const text = ctx.args.join(' ').trim()
+          const redis = getOptionalRedis(ctx)
+          if (/^(read|baca)(?:\s|$)/i.test(text)) {
+            const url = ctx.args.slice(1).join(' ')
+            const selected = sourceFor(ctx)
+            try {
+              let bytes: Buffer
+              if (url) {
+                if (url.length > 2048 || !/^https?:\/\/\S+$/i.test(url)) {
+                  return ctx.reply('Pakai URL gambar HTTP atau HTTPS publik ya.')
+                }
+                bytes = await downloadQr(url)
+              } else {
+                if (!selected || selected.descriptor.kind !== 'image' || !ctx.whatsapp.downloadMedia) {
+                  return ctx.reply(`Kirim atau balas foto dengan ${ctx.prefix}qr read, atau tambahkan URL gambar.`)
+                }
+                if ((selected.descriptor.sizeBytes ?? 0) > QR_MAX_BYTES) {
+                  return ctx.reply('Ukuran gambar harus di bawah 1 MiB ya.')
+                }
+                const media = await ctx.whatsapp.downloadMedia(ctx.message, selected.source, {
+                  maxBytes: QR_MAX_BYTES, timeoutMs: TIMEOUT_MS,
+                })
+                if (media.kind !== 'image') return ctx.reply('Pakai gambar PNG, JPEG, atau GIF ya.')
+                bytes = Buffer.from(media.data)
+              }
+              const result = await decodeQr(redis, bytes)
+              await ctx.reply(frameTools('Hasil Pindai QR', result))
+            } catch (err) {
+              await ctx.reply(err instanceof LookupMiss
+                ? 'Gambar atau kode QR yang terbaca nggak ketemu.'
+                : 'Gagal membaca QR. Coba lagi dengan PNG, JPEG, atau GIF di bawah 1 MiB ya.')
             }
-          } catch (error) {
-            commandContext.logger.warn({ errorName: error instanceof Error ? error.name : "UnknownError" }, "qr generation failed")
-            await commandContext.reply("Gagal bikin kode QR nih, coba teks yang lebih pendek ya~ 😅")
+            return
+          }
+          if (!text) return ctx.reply(`Format: ${ctx.prefix}qr <teks> atau ${ctx.prefix}qr read [URL gambar]`)
+          if (text.length > 500) return ctx.reply('Teksnya kepanjangan buat QR, maksimal 500 karakter ya.')
+          if (!ctx.whatsapp.sendMedia) return ctx.reply('Gambar belum bisa dikirim di sini.')
+          try {
+            const image = await createQr(redis, text)
+            await ctx.whatsapp.sendMedia(ctx.message.remoteJid, {
+              kind: 'image', data: Buffer.from(image, 'base64'), mimeType: 'image/png',
+              caption: mediaCaption('Kode QR', ['Kode QR berhasil dibuat.']),
+            })
+          } catch {
+            await ctx.reply('Gagal bikin kode QR. Coba lagi sebentar lagi ya.')
           }
         },
       })
