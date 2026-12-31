@@ -1,3 +1,4 @@
+import { publicSearch, quakeNotice } from '../../services/public-search.js'
 import { getOptionalRedis } from './optional-redis.js'
 import { registerLookupCommands } from './lookups.js'
 import * as lookups from '../../services/public-lookups.js'
@@ -580,6 +581,31 @@ export function createToolsSearchPlugin(deps: ToolsSearchDependencies = {}): Plu
           },
         }
       }
+      for (const [name, search] of Object.entries(publicSearch)) {
+        const help = COMMAND_HELP_MAP[name]
+        context.commands.register({
+          name,
+          description: help.summary,
+          category: 'tools',
+          cooldownMs: SEARCH_COOLDOWN_MS,
+          handler: async (ctx) => {
+            const query = boundText(ctx.args.join(' '))
+            if (help.type === 'Q' && (!query || /[\p{Cc}\p{Cf}]/u.test(query) || !/[\p{L}\p{N}]/u.test(query))) {
+              await ctx.reply(help.usage.replace('!', ctx.prefix))
+              return
+            }
+
+            const result = await search(getOptionalRedis(ctx), query ?? '').catch(() => null)
+            if (!result) {
+              const notice = name === 'gempa' ? '\n' + quakeNotice : ''
+              await ctx.reply(toolsError('Data tidak ditemukan atau belum bisa diambil. Coba lagi nanti ya.') + notice)
+              return
+            }
+            await ctx.reply(frameTools(help.summary, result))
+          },
+        })
+      }
+
     // 1. Google Web Search (AI-Powered)
     context.commands.register({
       name: 'google',

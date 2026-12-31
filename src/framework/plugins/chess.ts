@@ -1,3 +1,5 @@
+import type { RedisService } from '../../redis.js'
+import { chessProfile, dailyPuzzle } from '../../services/chess-com.js'
 import { jidNormalizedUser } from '@whiskeysockets/baileys'
 import type {
   CommandContext,
@@ -504,6 +506,37 @@ export function createChessPlugin(whatsapp: WhatsAppPort, options?: { botDelayMs
         }
       }
 
+      const redis = context.services.has('redis') ? context.services.get<RedisService>('redis') : undefined
+      context.commands.register({
+        name: 'puzzle',
+        description: 'Teka-teki catur harian dari Chess.com',
+        category: 'fun',
+        cooldownMs: 3000,
+        handler: async (ctx) => {
+          const puzzle = await dailyPuzzle(redis).catch(() => null)
+          if (!puzzle) {
+            await ctx.reply(funError('Teka-teki Chess.com belum bisa diambil. Coba lagi nanti ya.', 'Catur'))
+            return
+          }
+          const caption = frameFun('Teka-Teki Harian Chess.com', [
+            puzzle.title,
+            puzzle.turn === 'w' ? 'Giliran putih' : 'Giliran hitam',
+            `FEN: \`${puzzle.fen}\``,
+            puzzle.url,
+          ].join('\n'))
+          if (ctx.whatsapp.sendMedia) {
+            const board = await chess.renderPuzzleBoardPng(puzzle).catch(() => null)
+            if (board) {
+              await ctx.whatsapp.sendMedia(ctx.message.remoteJid, {
+                kind: 'image', data: new Uint8Array(board), mimeType: 'image/png', caption,
+              })
+              return
+            }
+          }
+          await ctx.reply(caption)
+        },
+      })
+
       // 1. Main !catur / !chess command
       context.commands.register({
         name: 'catur',
@@ -547,6 +580,7 @@ export function createChessPlugin(whatsapp: WhatsAppPort, options?: { botDelayMs
                 `• Batalkan: \`${ctx.prefix}catur cancel\``,
                 `• Langkah: ketik notasi di chat (\`e4\`, \`Nf3\`, \`O-O\`)`,
                 `• Kontrol: \`${ctx.prefix}catur menyerah\` | \`${ctx.prefix}catur remis\` | \`${ctx.prefix}catur board\``,
+                `• Chess.com: \`${ctx.prefix}catur <username>\` | \`${ctx.prefix}puzzle\``,
                 `• Statistik: \`${ctx.prefix}catur elo\` | \`${ctx.prefix}catur rank\` | \`${ctx.prefix}catur review\``,
               ].join('\n'), { footer: true }),
             )
@@ -927,6 +961,22 @@ export function createChessPlugin(whatsapp: WhatsAppPort, options?: { botDelayMs
               return
             }
             await ctx.reply(`*PGN PERTANDINGAN (${target.matchId})*\n\n\`\`\`${chess.toPgn(target)}\`\`\``)
+            return
+          }
+
+          // Preserve game controls and move notation, even during a lookup in a busy group.
+          const control = ['board', 'papan', 'pure', 'murni', 'flip', 'putar', 'fen',
+            'menyerah', 'resign', 'nyerah', 'remis', 'draw', 'seri'].includes(sub)
+          const gameInput = active && (ctx.args.length > 1 || isChessNotationOrBoardReply(sub))
+          if (!control && !gameInput) {
+            const profile = await chessProfile(redis, ctx.args.join(' ')).catch(() => undefined)
+            if (profile === null) {
+              await ctx.reply(funError(`Format: ${ctx.prefix}catur <username Chess.com>`, 'Catur'))
+            } else if (!profile) {
+              await ctx.reply(funError('Profil atau rating Chess.com tidak ditemukan atau belum bisa diambil.', 'Catur'))
+            } else {
+              await ctx.reply(frameFun('Profil Chess.com', profile))
+            }
             return
           }
 

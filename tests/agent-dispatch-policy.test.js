@@ -350,7 +350,7 @@ test('matriks 243 command: allowed vs blocked sesuai policy (registry live)', as
       assert.equal(isBotRoomMediaCommand(cmd), true, `${name} harus room-gated di OOC`)
     }
     // Sampel command publik yang harus tetap bisa di-dispatch agent.
-    for (const name of ['pin', 'cuaca', 'wiki', 'qr', 'ayat', 'pokemon', 'series', 'arti', 'avatar', 'kuis', '8ball', 'sticker', 'img', 'quran', 'sholat', 'doa', 'exif', 'remind', 'catur', 'wordle', 'roll', 'rps', 'google', 'tts']) {
+    for (const name of ['gempa', 'buku', 'lagu', 'nasihat', 'negara', 'puzzle', 'pin', 'cuaca', 'wiki', 'qr', '8ball', 'sticker', 'img', 'quran', 'sholat', 'doa', 'exif', 'remind', 'catur', 'wordle', 'roll', 'rps', 'google', 'tts', 'ayat', 'pokemon', 'series', 'arti', 'avatar', 'kuis']) {
       const cmd = byName.get(name)
       assert.ok(cmd, `command ${name} harus terdaftar di registry`)
       assert.equal(isDispatchableByAgent(cmd), true, `${name} harus boleh di-dispatch agent`)

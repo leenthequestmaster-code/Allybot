@@ -66,10 +66,10 @@ export const spotifyPlugin: Plugin = {
     startRolloverInterval(config)
     await initMusic(config)
 
-    // ── !spotify / !play / !lagu ───────────────────────────────────────────
+    // ── !spotify / !play ───────────────────────────────────────────
     context.commands.register({
       name: 'spotify',
-      aliases: ['play', 'lagu'],
+      aliases: ['play'],
       description: 'Download lagu MP3 + lirik. Contoh: !play duka last child',
       category: 'tools',
       menuOrder: 10,
