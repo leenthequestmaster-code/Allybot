@@ -186,7 +186,7 @@ test('pokemon caches the official sprite separately', async t => {
 test('qr read posts direct and quoted images, caching by contents', async t => {
   const { run, calls } = harness(t, () => [{ symbol: [{ data: 'decoded', error: null }] }])
   for (const field of ['media', 'quotedMedia']) {
-    assert.match(await run('qr read', { [field]: { kind: 'image' } }), /decoded/)
+    assert.match(await run('qr read', { [field]: { kind: 'image' }, quotedSenderJid: 'player' }), /decoded/)
   }
   assert.equal(calls.length, 1)
   assert.equal(calls[0].init.method, 'POST')
@@ -232,4 +232,13 @@ test('sholat resolves Jogja and shares the canonical Yogyakarta cache entry', as
   assert.match(await run('sholat Yogyakarta'), /Kemenag/)
   assert.equal(calls[0].url.searchParams.get('city'), 'yogyakarta')
   assert.equal(calls.length, 1)
+})
+
+test('qr read keeps other or unattributed quoted photos off goQR', async t => {
+  const { run, calls } = harness(t, () => null)
+  for (const quotedSenderJid of ['someone-else', undefined]) {
+    const result = await run('qr read', { quotedMedia: { kind: 'image' }, quotedSenderJid })
+    assert.match(result, /!scanqr/)
+  }
+  assert.equal(calls.length, 0)
 })

@@ -465,6 +465,9 @@ export function registerMediaToolCommands(
                 if (!selected || selected.descriptor.kind !== 'image' || !ctx.whatsapp.downloadMedia) {
                   return ctx.reply(`Kirim atau balas foto dengan ${ctx.prefix}qr read, atau tambahkan URL gambar.`)
                 }
+                if (selected.source === 'quoted' && !isSameJid(ctx.message.senderJid, ctx.message.quotedSenderJid)) {
+                  return ctx.reply(`Untuk foto orang lain, pakai ${ctx.prefix}scanqr agar foto dipindai lokal tanpa dikirim ke goQR.`)
+                }
                 if ((selected.descriptor.sizeBytes ?? 0) > QR_MAX_BYTES) {
                   return ctx.reply('Ukuran gambar harus di bawah 1 MiB ya.')
                 }
