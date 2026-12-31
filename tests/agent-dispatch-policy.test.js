@@ -341,7 +341,7 @@ test('matriks 243 command: allowed vs blocked sesuai policy (registry live)', as
     const mediaGated = [
       'vid', 'tourl', 'ytmp3', 'ytmp4', 'tik', 'tik2mp3', 'vcompress', 'vtrim',
       'vspeed', 'vmute', 'vvn', 'saudio', 'tovideo', 'compress', 'emojimix',
-      'spack', 'ss', 'scanqr',
+      'spack', 'ss', 'scanqr', 'reaction', 'trace',
     ]
     for (const name of mediaGated) {
       const cmd = byName.get(name)
