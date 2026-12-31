@@ -17,6 +17,12 @@ async function request(url: string, init: RequestInit = {}, fetchFn = fetch) {
   return response
 }
 
+const MAX_JSON_BYTES = 1024 * 1024
+async function boundedJson(response: Response) {
+  const bytes = await boundedBuffer(response, MAX_JSON_BYTES)
+  return JSON.parse(bytes.toString('utf8'))
+}
+
 // Cache only validated fields. A missing or unavailable Redis never blocks a lookup.
 async function lookup<T>(url: string, schema: z.ZodType<T>, redis: RedisService | undefined, ttl: number, fetchFn = fetch) {
   const key = 'lookup:v1:' + createHash('sha256').update(url).digest('hex')
@@ -25,7 +31,7 @@ async function lookup<T>(url: string, schema: z.ZodType<T>, redis: RedisService 
     if (cached.success) return cached.data
   }
   const response = await request(url, {}, fetchFn)
-  const data = schema.parse(await response.json())
+  const data = schema.parse(await boundedJson(response))
   if (redis?.isEnabled) await redis.set(key, data, ttl).catch(() => false)
   return data
 }
@@ -57,8 +63,9 @@ export async function weather(city: string, redis?: RedisService) {
 }
 
 export async function exchangeRates(base: string, redis?: RedisService, fetchFn = fetch) {
+  if (!/^[A-Z]{3}$/.test(base)) throw new Error('Invalid currency base')
   const result = await lookup(
-    `https://api.frankfurter.dev/v2/rates?base=${base}`,
+    `https://api.frankfurter.dev/v2/rates?base=${encodeURIComponent(base)}`,
     z.array(z.object({
       base: z.literal(base), quote: text, rate: z.number().positive(),
     })).min(1), redis, 3600, fetchFn,
@@ -79,8 +86,9 @@ export async function anime(query: string, redis?: RedisService) {
 }
 
 export async function holidays(year: string, redis?: RedisService) {
+  if (!/^\d{4}$/.test(year)) throw new Error('Invalid year')
   const days = await lookup(
-    `https://date.nager.at/api/v3/PublicHolidays/${year}/ID`,
+    `https://date.nager.at/api/v3/PublicHolidays/${encodeURIComponent(year)}/ID`,
     z.array(z.object({
       date: z.iso.date().refine(date => date.startsWith(year + '-')),
       countryCode: z.literal('ID'), localName: text, types: z.array(text),
@@ -101,7 +109,7 @@ export async function joke() {
   const response = await request('https://v2.jokeapi.dev/joke/Any?safe-mode&blacklistFlags=nsfw,religious,political,racist,sexist,explicit')
   const data = z.object({
     error: z.literal(false), safe: z.literal(true), flags: z.record(z.string(), z.literal(false)),
-  }).passthrough().parse(await response.json())
+  }).passthrough().parse(await boundedJson(response))
   if (data.type === 'single') return text.parse(data.joke)
   if (data.type === 'twopart') return [text.parse(data.setup), text.parse(data.delivery)].join('\n')
   throw new Error('Unknown joke format')
@@ -111,7 +119,7 @@ export async function reaction(category: string) {
   if (!REACTIONS.includes(category)) throw new Error('Unknown reaction')
   const endpoint = `https://nekos.best/api/v2/${category}`
   const response = await request(endpoint)
-  const { results } = z.object({ results: z.array(z.object({ url: text })).min(1) }).parse(await response.json())
+  const { results } = z.object({ results: z.array(z.object({ url: text })).min(1) }).parse(await boundedJson(response))
   const url = new URL(results[0].url)
   if (!url.href.startsWith(endpoint + '/') || !url.pathname.endsWith('.gif')) throw new Error('Unexpected GIF location')
   const gif = await boundedBuffer(await request(url.href), 8 * 1024 * 1024)
@@ -133,7 +141,7 @@ export async function traceScreenshot(bytes: Uint8Array, mimeType: string) {
       episode: z.union([z.number(), text, z.array(z.number())]).nullish(),
       similarity: z.number().min(0).max(1),
     })),
-  }).parse(await response.json())
+  }).parse(await boundedJson(response))
   const match = data.result[0]
   if (!match || match.similarity < 0.9 || match.anilist.isAdult) return
   const titles = match.anilist.title
