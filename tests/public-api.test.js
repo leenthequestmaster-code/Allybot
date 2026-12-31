@@ -203,3 +203,10 @@ test('deck rejects invalid input, empty or failed operations and timeouts withou
   await assert.rejects(drawCards('abc'))
   assert.equal(requests.length, 3)
 })
+
+test('overdraw preserves the partial hand and reports failure', async t => {
+  const partial = { success: false, remaining: 0, deck_id: 'abc', cards: [card] }
+  const { requests } = await setup(t, () => Response.json(partial))
+  assert.deepEqual(await drawCards('abc', 2), partial)
+  assert.equal(requests.length, 1)
+})

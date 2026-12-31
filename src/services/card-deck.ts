@@ -10,6 +10,7 @@ const deck = z.object({
 })
 const shuffled = deck.extend({ shuffled: z.literal(true), remaining: z.literal(52) })
 const draw = deck.extend({
+  success: z.boolean(),
   cards: z.array(z.object({
     code: z.string().regex(/^[A2-90JQK][SHDC]$/),
     suit: z.enum(['SPADES', 'HEARTS', 'DIAMONDS', 'CLUBS']),
@@ -32,7 +33,13 @@ export async function shuffleDeck(id: string) {
 export async function drawCards(id: string, count = 1) {
   z.int().min(1).max(52).parse(count)
   const result = draw.parse(await requestJson(`${endpoint}/${deckId.parse(id)}/draw/?count=${count}`))
-  if (result.deck_id !== id || result.cards.length !== count || result.remaining + count > 52) {
+  // The API can deal the last cards even when it reports an overdraw.
+  // Surface those cards with success=false so callers can reconcile the hand.
+  const dealt = result.cards.length
+  const validCount = result.success
+    ? dealt === count && result.remaining + dealt <= 52
+    : dealt > 0 && dealt < count && result.remaining === 0
+  if (result.deck_id !== id || !validCount) {
     throw new Error('Invalid draw')
   }
   return result
