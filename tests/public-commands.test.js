@@ -245,10 +245,10 @@ test('qr read keeps other or unattributed quoted photos off goQR', async t => {
 
 test('qr preserves prose starting with scan verbs and allows literal keywords', async t => {
   const { run, calls } = harness(t, () => image)
-  for (const text of ['Baca panduan ini', 'read the guide', 'create read']) {
+  for (const text of ['Baca panduan ini', 'read the guide', 'create a file', '--text read']) {
     assert.deepEqual((await run('qr ' + text)).data, image)
   }
-  assert.deepEqual(calls.map(call => call.url.searchParams.get('data')), ['Baca panduan ini', 'read the guide', 'read'])
+  assert.deepEqual(calls.map(call => call.url.searchParams.get('data')), ['Baca panduan ini', 'read the guide', 'create a file', 'read'])
 })
 
 test('qr read preserves decoded whitespace and bullet markers verbatim', async t => {

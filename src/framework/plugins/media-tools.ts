@@ -486,7 +486,7 @@ export function registerMediaToolCommands(
             }
             return
           }
-          const text = input.replace(/^create\s+/i, '')
+          const text = input.replace(/^--text\s+/i, '')
           if (!text) return ctx.reply(`Format: ${ctx.prefix}qr <teks> atau ${ctx.prefix}qr read [URL gambar]`)
           if (text.length > 500) return ctx.reply('Teksnya kepanjangan buat QR, maksimal 500 karakter ya.')
           if (!ctx.whatsapp.sendMedia) return ctx.reply('Gambar belum bisa dikirim di sini.')
