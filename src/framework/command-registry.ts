@@ -55,8 +55,8 @@ const OOC_LIMITED_ALLOWED_COMMANDS = new Set([
   'report', 'suggest', 'afk', 'away',
   // Command harian dasar (keputusan Vallen 17 Des 2026): musik & suara,
   // stiker/media ringan, info harian. Game & downloader tetap di Bot Room.
-  // Nama terdaftar, bukan alias (!play/!lagu = spotify).
-  'spotify', 'vn', 'tts',
+  // Nama terdaftar, bukan alias (!play = spotify).
+  'spotify', 'lagu', 'vn', 'tts',
   'sticker', 'saudio', 'smeme', 'potret', 'stikerchlona',
   'cuaca', 'sholat', 'doa', 'quran', 'kurs', 'time', 'date',
   'remind', 'reminder', 'remindlist', 'reminddel',
