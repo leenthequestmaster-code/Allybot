@@ -289,7 +289,10 @@ export class FfmpegMediaTransformer implements MediaTransformer {
     if (target === 'image' && inputKind === 'image' && inputMimeType.startsWith('image/')) {
       return this.runner(compressImageArgs(), input, Math.min(this.maxOutputBytes, outputLimit), this.timeoutMs)
     }
-    if (target === 'gif' && inputKind === 'video' && inputMimeType.startsWith('video/')) {
+    if (target === 'gif' && (
+      (inputKind === 'video' && inputMimeType.startsWith('video/')) ||
+      (inputKind === 'image' && inputMimeType === 'image/gif')
+    )) {
       return this.runner(videoToGifArgs(), input, Math.min(this.maxOutputBytes, outputLimit), this.timeoutMs)
     }
     if (target === 'gif' && inputKind === 'sticker' && inputMimeType === 'image/webp') {

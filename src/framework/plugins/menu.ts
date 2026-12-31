@@ -640,7 +640,7 @@ const CATEGORY_SUB_GROUPS: Record<string, readonly SubCategoryDef[]> = {
       title: 'Artificial Intelligence',
       commands: [
         'ai', 'ally', 'tanya', 'translate', 'summarize', 'aidetection', 'tts', 'suara',
-        'img', 'draw', 'text2img', 'i2i', 'anime', 'logo', 'bgchange', 'restore', 'cosplay', 'remix',
+        'img', 'draw', 'text2img', 'i2i', 'animeart', 'logo', 'bgchange', 'restore', 'cosplay', 'remix',
         'img2text', 'ocr',
       ],
     },
@@ -662,7 +662,7 @@ const CATEGORY_SUB_GROUPS: Record<string, readonly SubCategoryDef[]> = {
     },
     {
       title: 'Search & Download',
-      commands: ['google', 'search', 'image', 'gambar', 'wiki', 'wikipedia', 'cuaca', 'weather', 'gempa', 'buku', 'negara', 'nasihat', 'lirik', 'lyrics', 'pin', 'pinterest', 'pixiv', 'ss', 'screenshot', 'qr', 'ytmp3', 'yta', 'ytaudio', 'yt2mp3', 'ytmp4', 'ytv', 'ytvideo', 'yt2', 'tik', 'tt', 'tiktok', 'tik2mp3', 'ttmp3', 'tiktokaudio', 'tikmp3', 'dl', 'download', 'viddl', 'multidl', 'terabox', 'tb', 'bypass', 'unshort', 'yts', 'sc', 'dlstats', 'spotify', 'play', 'lagu'],
+      commands: ['google', 'search', 'image', 'gambar', 'wiki', 'wikipedia', 'cuaca', 'weather', 'gempa', 'buku', 'negara', 'nasihat', 'lirik', 'lyrics', 'pin', 'pinterest', 'pixiv', 'ss', 'screenshot', 'qr', 'ytmp3', 'yta', 'ytaudio', 'yt2mp3', 'ytmp4', 'ytv', 'ytvideo', 'yt2', 'tik', 'tt', 'tiktok', 'tik2mp3', 'ttmp3', 'tiktokaudio', 'tikmp3', 'dl', 'download', 'viddl', 'multidl', 'terabox', 'tb', 'bypass', 'unshort', 'yts', 'sc', 'dlstats', 'spotify', 'play', 'lagu', 'pokemon', 'series', 'arti', 'avatar', 'anime', 'trace', 'reaction', 'joke', 'kurs', 'libur', 'deal'],
     },
     {
       title: 'System & Info',

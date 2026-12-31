@@ -341,7 +341,7 @@ test('matriks 243 command: allowed vs blocked sesuai policy (registry live)', as
     const mediaGated = [
       'vid', 'tourl', 'ytmp3', 'ytmp4', 'tik', 'tik2mp3', 'vcompress', 'vtrim',
       'vspeed', 'vmute', 'vvn', 'saudio', 'tovideo', 'compress', 'emojimix',
-      'spack', 'ss', 'scanqr',
+      'spack', 'ss', 'scanqr', 'reaction', 'trace',
     ]
     for (const name of mediaGated) {
       const cmd = byName.get(name)
@@ -350,7 +350,7 @@ test('matriks 243 command: allowed vs blocked sesuai policy (registry live)', as
       assert.equal(isBotRoomMediaCommand(cmd), true, `${name} harus room-gated di OOC`)
     }
     // Sampel command publik yang harus tetap bisa di-dispatch agent.
-    for (const name of ['gempa', 'buku', 'lagu', 'nasihat', 'negara', 'puzzle', 'pin', 'cuaca', 'wiki', 'qr', '8ball', 'sticker', 'img', 'quran', 'sholat', 'doa', 'exif', 'remind', 'catur', 'wordle', 'roll', 'rps', 'google', 'tts']) {
+    for (const name of ['gempa', 'buku', 'lagu', 'nasihat', 'negara', 'puzzle', 'pin', 'cuaca', 'wiki', 'qr', '8ball', 'sticker', 'img', 'quran', 'sholat', 'doa', 'exif', 'remind', 'catur', 'wordle', 'roll', 'rps', 'google', 'tts', 'ayat', 'pokemon', 'series', 'arti', 'avatar', 'kuis']) {
       const cmd = byName.get(name)
       assert.ok(cmd, `command ${name} harus terdaftar di registry`)
       assert.equal(isDispatchableByAgent(cmd), true, `${name} harus boleh di-dispatch agent`)
@@ -380,7 +380,10 @@ test('matriks 243 command: allowed vs blocked sesuai policy (registry live)', as
     t.diagnostic(`blocked: ${blockedNames.sort().join(', ')}`)
     assert.equal(allowed + blocked, 243)
     // Snapshot terukur dari registry live test-parity (243) + policy ini:
-    // 133 blocked dan 110 allowed, termasuk enam command publik baru.
+    // 133 blocked dan 110 allowed (termasuk enam command publik baru). (Catatan: +5 command moderasi/role
+    // kustom/tag/automod semua blocked, dan !role yang sebelumnya allowed
+    // kini blocked karena bisa grant/revoke role; +1 !stikerchlona fun
+    // publik allowed, sama seperti !potret.)
     // Bila angka berubah, itu drift registry/policy yang harus diputuskan
     // sadar — bukan silent pass.
     assert.equal(blocked, 133)

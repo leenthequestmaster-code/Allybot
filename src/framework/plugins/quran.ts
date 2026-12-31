@@ -1,3 +1,6 @@
+import { lookupVerse } from '../../services/islamic-lookups.js'
+import { LookupMiss } from '../../services/lookup-http.js'
+import { getOptionalRedis } from './optional-redis.js'
 import type { Plugin, PluginContext, CommandContext } from '../contracts.js'
 import { getAyat } from '../../services/quran-api.js'
 import { frameUtility, utilityError } from '../../services/category-templates.js'
@@ -7,6 +10,31 @@ export const quranPlugin: Plugin = {
   version: '1.0.0',
   
   load: (context: PluginContext) => {
+    context.commands.register({
+      name: 'ayat',
+      category: 'utility',
+      description: 'Baca ayat pilihan atau acak dengan terjemahan Kemenag RI',
+      cooldownMs: 3_000,
+      async handler(ctx) {
+        const query = ctx.args.join(' ').trim()
+        const match = /^([1-9]\d{0,2}):([1-9]\d{0,2})$/.exec(query)
+        if (query && (!match || Number(match[1]) > 114 || Number(match[2]) > 286)) {
+          return ctx.reply(`Format: ${ctx.prefix}ayat 2:255 atau ${ctx.prefix}ayat untuk ayat acak.`)
+        }
+        try {
+          const verse = await lookupVerse(getOptionalRedis(ctx), query)
+          await ctx.reply(frameUtility('Ayat Al-Quran', [
+            `• *${verse.name}* (${verse.address})`, verse.arabic, '', verse.translation,
+            '', 'AlQuran Cloud · quran-uthmani · Kemenag RI (id.indonesian)',
+          ].join('\n')))
+        } catch (err) {
+          await ctx.reply(utilityError(err instanceof LookupMiss
+            ? 'Ayatnya nggak ketemu. Periksa lagi nomor surah dan ayatnya ya.'
+            : 'Ayatnya belum bisa diambil sekarang. Coba lagi nanti ya.'))
+        }
+      },
+    })
+
     context.commands.register({
       name: 'quran',
       description: 'Baca ayat Quran beserta terjemahannya',
