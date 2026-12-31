@@ -350,7 +350,7 @@ test('matriks 243 command: allowed vs blocked sesuai policy (registry live)', as
       assert.equal(isBotRoomMediaCommand(cmd), true, `${name} harus room-gated di OOC`)
     }
     // Sampel command publik yang harus tetap bisa di-dispatch agent.
-    for (const name of ['pin', 'cuaca', 'wiki', 'qr', '8ball', 'sticker', 'img', 'quran', 'sholat', 'doa', 'exif', 'remind', 'catur', 'wordle', 'roll', 'rps', 'google', 'tts']) {
+    for (const name of ['pin', 'cuaca', 'wiki', 'qr', 'ayat', 'pokemon', 'series', 'arti', 'avatar', 'kuis', '8ball', 'sticker', 'img', 'quran', 'sholat', 'doa', 'exif', 'remind', 'catur', 'wordle', 'roll', 'rps', 'google', 'tts']) {
       const cmd = byName.get(name)
       assert.ok(cmd, `command ${name} harus terdaftar di registry`)
       assert.equal(isDispatchableByAgent(cmd), true, `${name} harus boleh di-dispatch agent`)
@@ -380,7 +380,7 @@ test('matriks 243 command: allowed vs blocked sesuai policy (registry live)', as
     t.diagnostic(`blocked: ${blockedNames.sort().join(', ')}`)
     assert.equal(allowed + blocked, 243)
     // Snapshot terukur dari registry live test-parity (243) + policy ini:
-    // 133 blocked dan 110 allowed. (Catatan: +5 command moderasi/role
+    // 133 blocked dan 110 allowed (termasuk enam command publik baru). (Catatan: +5 command moderasi/role
     // kustom/tag/automod semua blocked, dan !role yang sebelumnya allowed
     // kini blocked karena bisa grant/revoke role; +1 !stikerchlona fun
     // publik allowed, sama seperti !potret.)

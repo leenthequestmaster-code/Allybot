@@ -1,3 +1,5 @@
+import { getOptionalRedis } from './optional-redis.js'
+import { registerLookupCommands } from './lookups.js'
 import * as lookups from '../../services/public-lookups.js'
 import { FfmpegMediaTransformer, type MediaTransformer } from '../../media.js'
 import { MEDIA_INPUT_MAX_BYTES, sourceFor } from './media-common.js'
@@ -144,17 +146,6 @@ function getOptionalQuota(commandContext: CommandContext): QuotaService | undefi
   }
 }
 
-function getOptionalRedis(commandContext: CommandContext): RedisService | undefined {
-  try {
-    if (typeof commandContext.services?.has === 'function' && !commandContext.services.has('redis')) {
-      return undefined
-    }
-    return commandContext.services?.get<RedisService>('redis')
-  } catch {
-    return undefined
-  }
-}
-
 async function isOwnerOrGroupAdmin(commandContext: CommandContext): Promise<boolean> {
   const senderJid = commandContext.message.senderJid
   if (!senderJid) return false
@@ -228,6 +219,7 @@ export function createToolsSearchPlugin(deps: ToolsSearchDependencies = {}): Plu
     name: 'tools-search',
     version: '0.1.0',
     load(context) {
+      registerLookupCommands(context)
       const inFlightBatch = new Set<string>()
       const inFlightClaimedIds = new Map<string, Set<string>>()
       const globalDownloadSemaphore = new AsyncSemaphore(GLOBAL_DOWNLOAD_CONCURRENCY)

@@ -29,7 +29,7 @@ Total: **243 command** (175 terlihat di `!menu`, 68 hidden).
 - Penanda `[hidden]` = command tersembunyi dari menu utama tapi tetap bisa dipakai.
 - Kolom **Akses** diturunkan dari `permission` registry: Member = tanpa permission, Admin grup = `group.admin`, Owner = `bot.owner`, Developer = `developer.mode.*`.
 - Kolom **Kondisi** = kondisi `src/index.ts` yang menghidupkan plugin pemilik command. `Selalu` = diregistrasi tanpa kondisi.
-- Kolom **Contoh** diambil dari `COMMAND_HELP_MAP` bila ada; 153 dari 243 command belum punya entri bantuan di sana dan ditandai '—' — contoh TIDAK dikarang.
+- Kolom **Contoh** diambil dari `COMMAND_HELP_MAP` bila ada; 154 dari 243 command belum punya entri bantuan di sana dan ditandai '—' — contoh TIDAK dikarang.
 
 ## Catatan penting
 
@@ -92,7 +92,7 @@ Nama-nama ini diklaim katalog lama (terakhir diubah 2026-10-10) tetapi tidak ter
 | `!syncmembers` [hidden] | Owner | Selalu | Sinkronisasi daftar member resmi dari WhatsApp socket ke memory & DB (Owner only) | — |
 | `!vps` (hostinfo, sysinfo) [hidden] | Owner | Selalu | Snapshot performa dan resource server VPS (Owner only) | — |
 
-## fun (25)
+## fun (26)
 
 | Command | Akses | Kondisi | Fungsi | Contoh |
 |---|---|---|---|---|
@@ -121,6 +121,7 @@ Nama-nama ini diklaim katalog lama (terakhir diubah 2026-10-10) tetapi tidak ter
 | `!ludo` (ludoking) | Member | BOT_PROFILE=general | Ludo 4 warna (keluar kandang dengan angka 6, makan pion lawan, menuju garis akhir) | Format: !ludo start \| !ludo join \| !ludo mulai \| !ludo roll \| !ludo pion <1-4> |
 | `!werewolf` (ww) | Member | BOT_PROFILE=general | Werewolf v2: 25 peran, 3 faksi, investigasi siang, voting rahasia DM & Upacara Penghargaan | Format: !ww start (buka/mulai) \| !ww join \| !ww reveal \| siap vote \| !ww status \| !ww stop |
 | `!arcade` (arcadelb, arcadestats) | Member | BOT_PROFILE=general | Lihat leaderboard skor dan statistik 7 Minigames Arcade | Cukup ketik !arcadelb (atau !arcade). Panduan semua game: !arcade panduan. |
+| `!kuis` | Member | BOT_PROFILE=general | Main kuis pilihan ganda dari Open Trivia DB | Format: !kuis atau !kuis <A/B/C/D> |
 
 ## group (14)
 
@@ -221,7 +222,7 @@ Nama-nama ini diklaim katalog lama (terakhir diubah 2026-10-10) tetapi tidak ter
 | `!menu` (bantuan, help, m) [hidden] | Member | Selalu | Tampilkan menu kategori, pencarian, atau bantuan perintah | — |
 | `!clearcache` (cacheclear) [hidden] | Owner | Selalu | Clear ephemeral runtime caches without touching auth or databases | — |
 
-## tools (94)
+## tools (92)
 
 | Command | Akses | Kondisi | Fungsi | Contoh |
 |---|---|---|---|---|
@@ -289,7 +290,7 @@ Nama-nama ini diklaim katalog lama (terakhir diubah 2026-10-10) tetapi tidak ter
 | `!spack` (pack, stickerpack) | Member | BOT_PROFILE=general | Kumpulkan gambar/stiker/video (maks 10 MB) menjadi paket stiker | — |
 | `!vidmodels` (videomodels) | Member | BOT_PROFILE=general | Daftar perintah pengolahan video | — |
 | `!iqcs` (fakechatsticker, iosqcs, iqcsticker) | Member | BOT_PROFILE=general | Buat stiker fake chat aesthetic bergaya WhatsApp iOS context menu | — |
-| `!qr` | Member | BOT_PROFILE=general | Buat kode QR dari teks | Format: !qr <teks> |
+| `!qr` | Member | BOT_PROFILE=general | Buat atau baca kode QR lewat goQR | Format: !qr <teks> atau !qr read [URL gambar] |
 | `!scanqr` (cekqr, qrread, readqr) | Member | BOT_PROFILE=general | Pindai dan baca teks dari gambar kode QR (kirim atau balas foto QR) | — |
 | `!remind` (ingatkan, ingetin, pengingat) | Member | Selalu | Atur pengingat dengan bahasa santai. Contoh: !remind besok jam 7 pagi sahur | — |
 | `!tourl` | Member | BOT_PROFILE=general | Unggah media ke penyimpanan publik dan dapatkan link | — |
@@ -317,10 +318,14 @@ Nama-nama ini diklaim katalog lama (terakhir diubah 2026-10-10) tetapi tidak ter
 | `!reaction` | Member | BOT_PROFILE=general | Kirim GIF reaksi dari NekosBest | Format: !reaction <kategori> |
 | `!trace` | Member | BOT_PROFILE=general | Kenali anime dari tangkapan layar | Balas gambar dengan !trace |
 | `!amprem` (am) [hidden] | Member | BOT_PROFILE=general | Alight Motion premium activator. | — |
+| `!arti` | Member | BOT_PROFILE=general | Cari definisi kata bahasa Inggris | Format: !arti <kata bahasa Inggris> |
+| `!avatar` | Member | BOT_PROFILE=general | Buat avatar DiceBear dari nama | Format: !avatar <nama> \| <gaya opsional> |
 | `!musicstats` [hidden] | Member | BOT_PROFILE=general | Statistik music plugin (owner only) | — |
+| `!pokemon` | Member | BOT_PROFILE=general | Cari tipe, kemampuan, dan statistik Pokémon | Format: !pokemon <nama atau nomor> |
+| `!series` | Member | BOT_PROFILE=general | Cari info serial TV dari TVmaze | Format: !series <judul> |
 | `!setdonasi` (adddonatur) [hidden] | Owner | Selalu | Atur status Donator Seumur Hidup untuk pengguna | — |
 
-## utility (9)
+## utility (10)
 
 | Command | Akses | Kondisi | Fungsi | Contoh |
 |---|---|---|---|---|
@@ -329,6 +334,7 @@ Nama-nama ini diklaim katalog lama (terakhir diubah 2026-10-10) tetapi tidak ter
 | `!blockmenfess` (blockmf) | Member | MENFESS_ENABLED=true, BOT_PROFILE=general | Blokir pengirim Menfess aktif agar tidak dapat mengirim pesan lagi. | — |
 | `!offmenfess` (menfesoff, menfessoff, offmenfes) | Member | MENFESS_ENABLED=true, BOT_PROFILE=general | Nonaktifkan penerimaan pesan rahasia (Menfess) dari siapapun (Do Not Disturb). | — |
 | `!onmenfess` (menfeson, menfesson, onmenfes) | Member | MENFESS_ENABLED=true, BOT_PROFILE=general | Aktifkan kembali penerimaan pesan rahasia (Menfess). | — |
+| `!ayat` | Member | BOT_PROFILE=general | Baca ayat pilihan atau acak dengan terjemahan Kemenag RI | Format: !ayat [surah:ayat] |
 | `!doa` | Member | BOT_PROFILE=general | Baca doa harian berdasarkan kategori | Format: !doa <nama doa> |
 | `!quran` | Member | BOT_PROFILE=general | Baca ayat Quran beserta terjemahannya | Format: !quran <nama atau nomor surah> |
 | `!setmenfess` (menfessquota, setkuotamenfess, setmenfes) [hidden] | Owner | MENFESS_ENABLED=true, BOT_PROFILE=general | Atur kuota harian Menfess untuk pengguna tertentu (Owner only). | — |
