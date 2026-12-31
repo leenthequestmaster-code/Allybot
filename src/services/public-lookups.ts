@@ -58,13 +58,14 @@ export async function weather(city: string, redis?: RedisService) {
 
 export async function exchangeRates(base: string, redis?: RedisService, fetchFn = fetch) {
   const result = await lookup(
-    `https://api.frankfurter.dev/v1/latest?base=${base}`,
-    z.object({
-      base: z.literal(base),
-      rates: z.record(z.string(), z.number().positive()).refine(rates => Object.keys(rates).length > 0),
-    }), redis, 3600, fetchFn,
+    `https://api.frankfurter.dev/v2/rates?base=${base}`,
+    z.array(z.object({
+      base: z.literal(base), quote: text, rate: z.number().positive(),
+    })).min(1), redis, 3600, fetchFn,
   )
-  return { ...result.rates, [base]: 1 }
+  const rates = Object.fromEntries(result.map(row => [row.quote, row.rate]))
+  rates[base] = 1
+  return rates
 }
 
 export async function anime(query: string, redis?: RedisService) {

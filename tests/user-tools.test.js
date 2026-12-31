@@ -65,7 +65,7 @@ test('!kurs converts shorthand amounts, uses cache, and fetches Frankfurter rate
   const mockFetch = async (url) => {
     calls += 1
     const base = new URL(url).searchParams.get('base')
-    return Response.json({ base, rates: { IDR: base === 'USD' ? 16000 : 17000 } })
+    return Response.json([{ base, quote: 'IDR', rate: base === 'USD' ? 16000 : 17000 }])
   }
 
   const { whatsapp, registry, cleanup } = setupHarness({ fetchFn: mockFetch })

@@ -56,7 +56,7 @@ const cases = [
     { current_weather: { temperature: 29, weathercode: 0, windspeed: 6, time: '2026-01-01T12:00' } },
   ], /29°C/, [86400, 600]],
   ['anime Frieren', 'api.jikan.moe', [{ data: [{ title: 'Frieren', episodes: 28 }] }], /Episode: 28/, [3600]],
-  ['kurs 2 USD IDR', 'api.frankfurter.dev', [{ base: 'USD', rates: { IDR: 16000 } }], /32\.000 IDR/, [3600]],
+  ['kurs 2 USD AED', 'api.frankfurter.dev', [[{ base: 'USD', quote: 'AED', rate: 3.67 }]], /7,34 AED/, [3600]],
   ['libur 2026', 'date.nager.at', [[{ date: '2026-01-01', countryCode: 'ID', localName: 'Tahun Baru', types: ['Public'] }]], /Tahun Baru/, [86400]],
   ['deal Portal', 'www.cheapshark.com', [[{ title: 'Portal', salePrice: '1.99', dealID: 'id%2B' }]], /Portal · USD 1\.99/, [900]],
 ]
