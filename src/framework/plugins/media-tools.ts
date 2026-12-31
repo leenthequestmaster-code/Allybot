@@ -451,8 +451,10 @@ export function registerMediaToolCommands(
         handler: async (ctx) => {
           const input = ctx.args.join(' ').trim()
           const redis = getOptionalRedis(ctx)
-          if (/^(read|baca)(?:$|\s+[a-z][a-z0-9+.-]*:\/\/)/i.test(input)) {
-            const url = ctx.args.slice(1).join(' ')
+          const scan = /^(?:read|baca)(?:\s+(.*))?$/i.exec(input)
+          const url = scan?.[1] ?? ''
+          const urlLike = /^[a-z][a-z0-9+.-]*:\/\//i.test(url) || /^[^\s/]+\.[^\s]+$/.test(url)
+          if (scan && (!url || urlLike)) {
             const selected = sourceFor(ctx)
             try {
               let bytes: Buffer

@@ -219,9 +219,10 @@ test('qr read reports an image with no symbol', async t => {
 test('invalid inputs and oversized images never reach providers', async t => {
   const { run, calls } = harness(t, () => null)
   for (const command of ['ayat 115:1', 'sholat 123', 'kuis E', 'pokemon ../25', 'avatar A | unknown',
-    'arti a/b', 'series', 'qr ' + 'x'.repeat(501), 'qr read file:///example', 'qr read http://127.0.0.1/a']) {
+    'arti a/b', 'series', 'qr ' + 'x'.repeat(501), 'qr read file:///example', 'qr read www.example.org/qr.png', 'qr read http://127.0.0.1/a']) {
     assert.ok(await run(command))
   }
+  assert.match(await run('qr read www.example.org/qr.png'), /URL gambar HTTP/)
   assert.match(await run('qr read', { media: { kind: 'image', sizeBytes: 1024 * 1024 } }), /1 MiB/)
   assert.equal(calls.length, 0)
 })
