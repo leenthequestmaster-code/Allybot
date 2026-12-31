@@ -63,7 +63,7 @@ export const COMMAND_HELP_MAP: Readonly<Record<string, CommandHelpEntry>> = {
     summary: 'Buat atau pindai kode QR',
     description: 'Buat QR dari teks atau pindai gambar dari URL publik, kiriman, atau balasan lewat goQR.',
     usage: 'Format: !qr <teks> atau !qr read [URL gambar]',
-    examples: ['!qr https://google.com', '!qr read'],
+    examples: ['!qr https://google.com', '!qr read', '!qr create read'],
     note: 'Teks atau gambar dikirim ke goQR. Maksimal 500 karakter atau gambar PNG, JPEG, GIF di bawah 1 MiB.',
     type: 'C',
   },

@@ -449,9 +449,9 @@ export function registerMediaToolCommands(
         menuOrder: 24,
         cooldownMs: 3_000,
         handler: async (ctx) => {
-          const text = ctx.args.join(' ').trim()
+          const input = ctx.args.join(' ').trim()
           const redis = getOptionalRedis(ctx)
-          if (/^(read|baca)(?:\s|$)/i.test(text)) {
+          if (/^(read|baca)(?:$|\s+[a-z][a-z0-9+.-]*:\/\/)/i.test(input)) {
             const url = ctx.args.slice(1).join(' ')
             const selected = sourceFor(ctx)
             try {
@@ -486,6 +486,7 @@ export function registerMediaToolCommands(
             }
             return
           }
+          const text = input.replace(/^create\s+/i, '')
           if (!text) return ctx.reply(`Format: ${ctx.prefix}qr <teks> atau ${ctx.prefix}qr read [URL gambar]`)
           if (text.length > 500) return ctx.reply('Teksnya kepanjangan buat QR, maksimal 500 karakter ya.')
           if (!ctx.whatsapp.sendMedia) return ctx.reply('Gambar belum bisa dikirim di sini.')
