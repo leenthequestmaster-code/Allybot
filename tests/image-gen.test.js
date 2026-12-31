@@ -139,7 +139,7 @@ test('4. AI Plugin registers image commands without leaking model names', () => 
   const plugin = createAiPlugin({ whatsapp })
   plugin.load?.({ logger, config, events, commands: registry, services })
 
-  const registeredImageCmds = ['img', 'text2img', 'anime', 'logo', 'i2i', 'bgchange', 'restore', 'cosplay', 'remix']
+  const registeredImageCmds = ['img', 'text2img', 'animeart', 'logo', 'i2i', 'bgchange', 'restore', 'cosplay', 'remix']
   for (const cmd of registeredImageCmds) {
     const def = registry.get(cmd)
     assert.ok(def, `Command !${cmd} must be registered`)
@@ -161,8 +161,8 @@ test('5. Image commands enforce standardized Status response on missing inputs',
   assert.match(whatsapp.sent[0].text, /❌ Belum berhasil/)
   assert.match(whatsapp.sent[0].text, /!img <deskripsi>/i)
 
-  // 2. !anime alias with empty prompt
-  await registry.dispatch(message('m-2', '1203630123@g.us', '!anime', { senderJid: '6282@s.whatsapp.net' }))
+  // 2. !animeart alias with empty prompt
+  await registry.dispatch(message('m-2', '1203630123@g.us', '!animeart', { senderJid: '6282@s.whatsapp.net' }))
   assert.match(whatsapp.sent[1].text, /❌ Belum berhasil/)
 
   // 3. !logo alias with empty prompt

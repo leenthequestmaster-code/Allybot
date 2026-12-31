@@ -2332,7 +2332,7 @@ export function createAiPlugin(options: AiPluginOptions = {}): Plugin {
         name: 'img',
         aliases: [
           'text2img', 'draw', 'buatgambar', 't2i',
-          'anime', 'animeart', 'logo', 'vectorlogo',
+          'animeart', 'logo', 'vectorlogo',
           'i2i', 'editgambar', 'bgchange', 'gantibg',
           'restore', 'jernihkan', 'cosplay', 'charedit',
           'remix', 'blendimage',
@@ -2494,7 +2494,7 @@ export function createAiPlugin(options: AiPluginOptions = {}): Plugin {
 
           if (agentImage) {
             // Prompt agent sudah final (lihat catatan agentImage di atas).
-          } else if (invoked === 'anime' || invoked === 'animeart') {
+          } else if (invoked === 'animeart') {
             const w = buildAnimePrompt(raw)
             finalPrompt = w.prompt
             negativePrompt = w.negativePrompt
