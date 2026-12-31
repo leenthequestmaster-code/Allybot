@@ -7,7 +7,12 @@ export const LOOKUP_TIMEOUT_MS = 5_000
 export const REACTIONS = ['hug', 'wave', 'pat', 'smile', 'laugh', 'cry', 'dance', 'highfive']
 
 async function request(url: string, init: RequestInit = {}, fetchFn = fetch) {
-  const response = await fetchFn(url, { ...init, redirect: 'error', signal: AbortSignal.timeout(LOOKUP_TIMEOUT_MS) })
+  const response = await fetchFn(url, {
+    ...init,
+    headers: { 'User-Agent': 'Allybot/0.1 (WhatsApp bot)', ...init.headers },
+    redirect: 'error',
+    signal: AbortSignal.timeout(LOOKUP_TIMEOUT_MS),
+  })
   if (!response.ok) throw new Error('Lookup failed')
   return response
 }

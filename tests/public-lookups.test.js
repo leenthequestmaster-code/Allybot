@@ -69,6 +69,7 @@ for (const [input, host, fixtures, expected, ttls] of cases) {
     assert.equal(requests[0].url.hostname, host)
     assert.equal(requests.length, fixtures.length)
     assert.deepEqual([...cache.values()].map(entry => entry.ttl), ttls)
+    if (host === 'www.cheapshark.com') assert.match(requests[0].options.headers['User-Agent'], /^Allybot\//)
     if (host === 'date.nager.at') assert.equal(requests[0].url.pathname, '/api/v3/PublicHolidays/2026/ID')
     if (host === 'api.jikan.moe') assert.equal(requests[0].url.searchParams.get('sfw'), 'true')
   })
