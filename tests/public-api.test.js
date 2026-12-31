@@ -132,12 +132,26 @@ for (const { name, args, ttl, host, data, empty, expected } of cases) {
       throw new DOMException('timed out', 'TimeoutError')
     })
     for (let i = 0; i < 4; i++) {
-      assert.match(await run(name, args), /tidak ditemukan|belum bisa diambil/i)
+      const reply = await run(name, args)
+      assert.match(reply, /tidak ditemukan|belum bisa diambil/i)
+      if (name === 'gempa') assert.match(reply, /USGS.*BMKG.*tsunami/)
     }
     assert.equal(requests.length, 4)
     assert.deepEqual(ttls, [])
   })
 }
+
+test('active chess game controls and move notation stay local', async t => {
+  const { run, requests, chess } = await setup(t, () => Response.error())
+  chess.getActiveGame = () => ({ turn: 'w', whiteJid: '123@s.whatsapp.net', whiteName: 'Player' })
+  chess.executeMove = (_, move) => ({ error: 'Checked ' + move })
+  for (const move of ['e4', 'e2e4', 'kuda ke f3', 'rokade pendek']) {
+    assert.ok((await run('catur', move.split(' '))).includes('Checked ' + move))
+  }
+  chess.getActiveGame = () => undefined
+  assert.match(await run('catur', ['board']), /Belum ada pertandingan/)
+  assert.equal(requests.length, 0)
+})
 
 test('invalid searches and usernames do not reach providers', async t => {
   const { run, requests } = await setup(t, () => Response.error())

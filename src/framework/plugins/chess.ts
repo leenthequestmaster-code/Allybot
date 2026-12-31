@@ -967,7 +967,8 @@ export function createChessPlugin(whatsapp: WhatsAppPort, options?: { botDelayMs
           // Preserve game controls and move notation, even during a lookup in a busy group.
           const control = ['board', 'papan', 'pure', 'murni', 'flip', 'putar', 'fen',
             'menyerah', 'resign', 'nyerah', 'remis', 'draw', 'seri'].includes(sub)
-          if (!control && !(active && isChessNotationOrBoardReply(ctx.args.join(' ')))) {
+          const gameInput = active && (ctx.args.length > 1 || isChessNotationOrBoardReply(sub))
+          if (!control && !gameInput) {
             const profile = await chessProfile(redis, ctx.args.join(' ')).catch(() => undefined)
             if (profile === null) {
               await ctx.reply(funError(`Format: ${ctx.prefix}catur <username Chess.com>`, 'Catur'))
