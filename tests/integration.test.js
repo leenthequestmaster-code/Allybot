@@ -2,6 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import pino from 'pino'
 import { ApplicationFramework } from '../dist/framework/application.js'
+import { ChatHistoryService } from '../dist/services/chat-history-service.js'
 import { diagnosticsPlugin } from '../dist/framework/plugins/diagnostics.js'
 import { technicalPlugin } from '../dist/framework/plugins/technical.js'
 import { groupPlugin } from '../dist/framework/plugins/group.js'
@@ -42,6 +43,40 @@ class FakeCore {
     await Promise.all([...this.messages].map((listener) => listener(message)))
   }
 }
+
+test('only messages allowed by the gates reach chat history, Redis and the archive', async (t) => {
+  const core = new FakeCore()
+  const app = new ApplicationFramework(config, logger, core)
+  const queued = []
+  const archived = []
+  const history = new ChatHistoryService(logger, {
+    events: app.events,
+    redis: {
+      isEnabled: true,
+      async enqueueBounded(_key, entry) { queued.push(entry.messageId) },
+      async getBoundedList() { return [] }, // Read the local buffer independently.
+    },
+    allybotMemory: {
+      isEnabled: true,
+      async recordGroupArchiveMessage(entry) { archived.push(entry.messageId) },
+    },
+  })
+  app.registerService(history)
+  app.messageGates.register('test-policy', (message) => {
+    if (message.id === 'error') throw new Error('gate unavailable')
+    return message.id === 'blocked' ? { allowed: false, reason: 'muted' } : { allowed: true }
+  })
+  await app.start()
+  t.after(() => app.stop())
+  const remoteJid = '123@g.us'
+  for (const id of ['blocked', 'error', 'allowed']) {
+    await core.emitMessage({ id, remoteJid, text: id, timestamp: Date.now(), fromMe: false })
+  }
+  const entries = await history.getRecentMessages(remoteJid)
+  assert.deepEqual(entries.map(entry => entry.messageId), ['allowed'])
+  assert.deepEqual(queued, ['allowed'])
+  assert.deepEqual(archived, ['allowed'])
+})
 
 test('ApplicationFramework owns lifecycle and dispatches through WhatsAppPort', async () => {
   const core = new FakeCore()

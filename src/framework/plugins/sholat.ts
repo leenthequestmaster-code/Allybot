@@ -1,11 +1,12 @@
+import { todaysPrayers } from '../../services/islamic-lookups.js'
+import { LookupMiss } from '../../services/lookup-http.js'
+import { getOptionalRedis } from './optional-redis.js'
 import type { Plugin, PluginContext, CommandContext } from '../contracts.js'
-import { getJadwal } from '../../services/sholat-api.js'
 import { subscribe, unsubscribe, setKota, getStatus } from '../../services/sholat-subs.js'
 import { frameUtility } from '../../services/category-templates.js'
 
 function friendlyKotaError(err: unknown): string {
-  const raw = err instanceof Error ? err.message : ''
-  if (/tidak ditemukan|nggak ketemu/i.test(raw)) {
+  if (err instanceof LookupMiss) {
     return 'Kotanya belum ketemu. Coba nama kota lain, misalnya Jakarta, Bandung, atau Surabaya.'
   }
   return 'Jadwal sholatnya belum bisa diambil sekarang. Coba lagi sebentar lagi ya.'
@@ -83,7 +84,7 @@ export const sholatPlugin: Plugin = {
 
           // Validasi kota dengan mencoba fetch jadwal (melempar error jika invalid)
           try {
-             await getJadwal(kota)
+             await todaysPrayers(getOptionalRedis(ctx), kota)
           } catch (e: any) {
              ctx.logger.warn({ err: e }, 'sholat kota validation failed')
              await ctx.reply(friendlyKotaError(e))
@@ -115,7 +116,7 @@ export const sholatPlugin: Plugin = {
           }
 
           try {
-             await getJadwal(kota) // Validate
+             await todaysPrayers(getOptionalRedis(ctx), kota) // Validate
              await setKota(groupJid, kota)
              await ctx.reply(frameUtility('Reminder Sholat', `• ✅ Kota reminder sholat udah diganti ke: ${kota.toUpperCase()}`))
           } catch (e: any) {
@@ -167,21 +168,14 @@ export const sholatPlugin: Plugin = {
         }
 
         try {
-          const jadwal = await getJadwal(query)
-          const now = new Date()
-          const tgl = now.toLocaleDateString('id-ID', { weekday: 'long', year: 'numeric', month: 'long', day: 'numeric' })
-          
+          const { date, zone, times } = await todaysPrayers(getOptionalRedis(ctx), query)
+          const labels = ['Imsak', 'Subuh', 'Dzuhur', 'Ashar', 'Maghrib', 'Isya']
           const message = frameUtility('Jadwal Sholat', [
             `• *Kota* : ${query.toUpperCase()}`,
-            `◦ *Hari* : ${tgl}`,
-            `• *Imsak*   : ${jadwal.imsak}`,
-            `• *Subuh*   : ${jadwal.subuh}`,
-            `• *Dzuhur*  : ${jadwal.dzuhur}`,
-            `• *Ashar*   : ${jadwal.ashar}`,
-            `• *Maghrib* : ${jadwal.maghrib}`,
-            `• *Isya*    : ${jadwal.isya}`,
+            `◦ *Hari ini* : ${date} (${zone})`,
+            ...labels.map((label, i) => `• *${label}* : ${times[i]}`),
+            'AlAdhan · Kemenag RI (20)',
           ].join('\n'), { footer: true })
-                          
           await ctx.reply(message)
         } catch (err: any) {
           ctx.logger.warn({ err }, 'sholat jadwal lookup failed')

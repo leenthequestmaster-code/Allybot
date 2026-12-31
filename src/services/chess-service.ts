@@ -1241,7 +1241,7 @@ export function computeMaterialAndCaptured(board: BoardGrid): {
 }
 
 export function parseFlexibleMove(
-  state: ChessGameState,
+  state: Pick<ChessGameState, 'board' | 'turn' | 'castling' | 'epTarget'>,
   rawInput: string,
 ): { move: ChessMove } | { error: string } {
   let cleaned = rawInput.trim()
@@ -3814,7 +3814,7 @@ export class ChessService implements Service {
   // --------------------------------------------------------------------------
   // SATORI + RESVG PUZZLE BOARD IMAGE RENDERER (!catur puzzle)
   // --------------------------------------------------------------------------
-  async renderPuzzleBoardPng(puzzle: TacticalPuzzleSpec): Promise<Buffer> {
+  async renderPuzzleBoardPng(puzzle: Pick<TacticalPuzzleSpec, 'fen'>): Promise<Buffer> {
     const fonts = loadSatoriFonts()
     const parsed = parseFen(puzzle.fen)
     const board = 'error' in parsed ? createInitialBoard() : parsed.board

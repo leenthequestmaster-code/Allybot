@@ -1,5 +1,5 @@
 import type { Logger } from 'pino'
-import type { Service, ServiceContext, CoreMessage } from '../framework/contracts.js'
+import type { Service, ServiceContext, CoreMessage, EventBusLike } from '../framework/contracts.js'
 import { isGroupJid } from '../framework/validation.js'
 import type { RedisService } from '../redis.js'
 import type { AllybotMemoryService } from './allybot-memory-service.js'
@@ -14,6 +14,7 @@ export interface ChatHistoryEntry {
 }
 
 export interface ChatHistoryServiceOptions {
+  readonly events?: EventBusLike
   readonly redis?: RedisService
   readonly allybotMemory?: AllybotMemoryService
   readonly maxItems?: number
@@ -64,6 +65,8 @@ export class ChatHistoryService implements Service {
   readonly id = 'chat-history'
 
   private logger?: Logger
+  private readonly events?: EventBusLike
+  private unsubscribe?: () => void
   private redis?: RedisService
   private allybotMemory?: AllybotMemoryService
   private readonly maxItems: number
@@ -72,6 +75,7 @@ export class ChatHistoryService implements Service {
 
   constructor(logger?: Logger, options: ChatHistoryServiceOptions = {}) {
     this.logger = logger
+    this.events = options.events
     this.redis = options.redis
     this.allybotMemory = options.allybotMemory
     this.maxItems = options.maxItems ?? DEFAULT_MAX_ITEMS
@@ -86,9 +90,13 @@ export class ChatHistoryService implements Service {
     if (!this.allybotMemory && context.services.has('allybot-memory')) {
       this.allybotMemory = context.services.get<AllybotMemoryService>('allybot-memory')
     }
+    // The framework emits this event only after all message gates allow the message.
+    this.unsubscribe ??= this.events?.on('message.received', (message) => this.recordMessage(message))
   }
 
   async shutdown(): Promise<void> {
+    this.unsubscribe?.()
+    this.unsubscribe = undefined
     this.memoryBuffer.clear()
   }
 

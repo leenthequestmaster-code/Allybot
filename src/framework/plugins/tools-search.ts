@@ -1,3 +1,10 @@
+import { publicSearch, quakeNotice } from '../../services/public-search.js'
+import { getOptionalRedis } from './optional-redis.js'
+import { registerLookupCommands } from './lookups.js'
+import * as lookups from '../../services/public-lookups.js'
+import { FfmpegMediaTransformer, type MediaTransformer } from '../../media.js'
+import { MEDIA_INPUT_MAX_BYTES, sourceFor } from './media-common.js'
+import { COMMAND_HELP_MAP } from '../command-help-registry.js'
 import type { CommandContext, Plugin, WhatsAppMediaPayload } from '../contracts.js'
 import { isGroupJid } from '../validation.js'
 import { isSameJid } from '../../permissions.js'
@@ -54,6 +61,7 @@ export interface ToolsSearchDependencies {
   readonly fetchPinBuffer?: typeof fetchBuffer
   readonly searchPixivIllust?: typeof searchIllust
   readonly fetchPixivImage?: typeof fetchImage
+  readonly transformer?: MediaTransformer
   readonly clock?: () => number
 }
 
@@ -139,17 +147,6 @@ function getOptionalQuota(commandContext: CommandContext): QuotaService | undefi
   }
 }
 
-function getOptionalRedis(commandContext: CommandContext): RedisService | undefined {
-  try {
-    if (typeof commandContext.services?.has === 'function' && !commandContext.services.has('redis')) {
-      return undefined
-    }
-    return commandContext.services?.get<RedisService>('redis')
-  } catch {
-    return undefined
-  }
-}
-
 async function isOwnerOrGroupAdmin(commandContext: CommandContext): Promise<boolean> {
   const senderJid = commandContext.message.senderJid
   if (!senderJid) return false
@@ -180,6 +177,11 @@ function boundText(value: string, max = MAX_QUERY_LENGTH): string | undefined {
   return trimmed && trimmed.length <= max ? trimmed : undefined
 }
 
+async function unavailable(ctx: CommandContext, provider: string) {
+  ctx.logger.warn({ provider }, 'public lookup failed')
+  await ctx.reply(toolsError(`Layanan ${provider} sedang tidak tersedia. Coba lagi nanti.`))
+}
+
 function describeWeatherCode(code: number): string {
   switch (code) {
     case 0: return 'Cerah ☀️'
@@ -203,7 +205,7 @@ function describeWeatherCode(code: number): string {
     case 95:
     case 96:
     case 99: return 'Badai Petir ⚡'
-    default: return 'Normal'
+    default: return 'Tidak diketahui'
   }
 }
 
@@ -218,6 +220,7 @@ export function createToolsSearchPlugin(deps: ToolsSearchDependencies = {}): Plu
     name: 'tools-search',
     version: '0.1.0',
     load(context) {
+      registerLookupCommands(context)
       const inFlightBatch = new Set<string>()
       const inFlightClaimedIds = new Map<string, Set<string>>()
       const globalDownloadSemaphore = new AsyncSemaphore(GLOBAL_DOWNLOAD_CONCURRENCY)
@@ -578,6 +581,31 @@ export function createToolsSearchPlugin(deps: ToolsSearchDependencies = {}): Plu
           },
         }
       }
+      for (const [name, search] of Object.entries(publicSearch)) {
+        const help = COMMAND_HELP_MAP[name]
+        context.commands.register({
+          name,
+          description: help.summary,
+          category: 'tools',
+          cooldownMs: SEARCH_COOLDOWN_MS,
+          handler: async (ctx) => {
+            const query = boundText(ctx.args.join(' '))
+            if (help.type === 'Q' && (!query || /[\p{Cc}\p{Cf}]/u.test(query) || !/[\p{L}\p{N}]/u.test(query))) {
+              await ctx.reply(help.usage.replace('!', ctx.prefix))
+              return
+            }
+
+            const result = await search(getOptionalRedis(ctx), query ?? '').catch(() => null)
+            if (!result) {
+              const notice = name === 'gempa' ? '\n' + quakeNotice : ''
+              await ctx.reply(toolsError('Data tidak ditemukan atau belum bisa diambil. Coba lagi nanti ya.') + notice)
+              return
+            }
+            await ctx.reply(frameTools(help.summary, result))
+          },
+        })
+      }
+
     // 1. Google Web Search (AI-Powered)
     context.commands.register({
       name: 'google',
@@ -767,22 +795,12 @@ export function createToolsSearchPlugin(deps: ToolsSearchDependencies = {}): Plu
           return
         }
         try {
-          const geoRes = await fetch(`https://geocoding-api.open-meteo.com/v1/search?name=${encodeURIComponent(city)}&count=1&language=id&format=json`, {
-            signal: AbortSignal.timeout(10_000),
-          })
-          const geoData = (await geoRes.json()) as any
-          const loc = geoData?.results?.[0]
-          if (!loc) {
+          const report = await lookups.weather(city, getOptionalRedis(commandContext))
+          if (!report) {
             await commandContext.reply(`Kota "${city}" nggak ketemu nih, coba cek lagi ejaannya ya~ 🌤️`)
             return
           }
-          const weatherRes = await fetch(`https://api.open-meteo.com/v1/forecast?latitude=${loc.latitude}&longitude=${loc.longitude}&current_weather=true`, {
-            signal: AbortSignal.timeout(10_000),
-          })
-          const weatherData = (await weatherRes.json()) as any
-          const cur = weatherData?.current_weather
-          if (!cur) throw new Error('weather data unavailable')
-
+          const { loc, cur } = report
           await commandContext.reply(frameTools('Weather Report', [
             `▹ *Wilayah*  : ${loc.name}, ${loc.country || ''}`,
             `· *Kondisi*  : ${describeWeatherCode(cur.weathercode)}`,
@@ -790,11 +808,101 @@ export function createToolsSearchPlugin(deps: ToolsSearchDependencies = {}): Plu
             `· *Angin*    : ${cur.windspeed} km/h`,
             `· *Pantauan* : ${cur.time}`,
           ].join('\n'), { footer: true }))
-        } catch (error) {
-          commandContext.logger.warn({ error }, 'weather command failed')
-          await commandContext.reply('Info cuacanya belum bisa dicek nih, coba sebentar lagi ya~ 🌦️')
+        } catch {
+          await unavailable(commandContext, 'Open-Meteo')
         }
       },
+    })
+
+    function registerLookup(name: string, provider: string, run: (ctx: CommandContext) => Promise<void>) {
+      context.commands.register({
+        name,
+        description: COMMAND_HELP_MAP[name].summary,
+        category: 'tools',
+        menuOrder: 33,
+        cooldownMs: SEARCH_COOLDOWN_MS,
+        handler: async ctx => {
+          try {
+            await run(ctx)
+          } catch {
+            await unavailable(ctx, provider)
+          }
+        },
+      })
+    }
+
+    registerLookup('anime', 'Jikan', async ctx => {
+      const query = boundText(ctx.args.join(' '))
+      if (!query) return ctx.reply(usage(ctx, 'anime', '<judul>'))
+      const item = await lookups.anime(query, getOptionalRedis(ctx))
+      if (!item) return ctx.reply('Anime tidak ditemukan.')
+      await ctx.reply(frameTools('Anime · Jikan', [
+        item.title,
+        `Episode: ${item.episodes ?? '—'}`,
+        `Status: ${item.status ?? '—'}`,
+        `Skor: ${item.score ?? '—'}`,
+      ].join('\n')))
+    })
+
+    registerLookup('reaction', 'NekosBest', async ctx => {
+      const category = ctx.args.join(' ').toLowerCase()
+      if (!lookups.REACTIONS.includes(category)) {
+        return ctx.reply(usage(ctx, 'reaction', '<kategori>') + '\n' + lookups.REACTIONS.join(', '))
+      }
+      if (!ctx.whatsapp.sendMedia) return ctx.reply('Pengiriman media sedang tidak tersedia.')
+      const gif = await lookups.reaction(category)
+      const transformer = deps.transformer ?? new FfmpegMediaTransformer()
+      const data = await transformer.transform(gif, 'image/gif', 'image', 'gif')
+      await ctx.whatsapp.sendMedia(ctx.message.remoteJid, {
+        kind: 'video', mimeType: 'video/mp4', data, gifPlayback: true,
+      })
+    })
+
+    registerLookup('joke', 'JokeAPI', async ctx => {
+      await ctx.reply(frameTools('Joke', await lookups.joke()))
+    })
+
+    registerLookup('trace', 'trace.moe', async ctx => {
+      const selected = sourceFor(ctx)
+      if (selected?.descriptor.kind !== 'image') {
+        return ctx.reply(`Kirim atau balas tangkapan layar dengan ${ctx.prefix}trace untuk mencarinya di trace.moe.`)
+      }
+      if ((selected.descriptor.sizeBytes ?? 0) > MEDIA_INPUT_MAX_BYTES) return ctx.reply('Maksimal 3 MB.')
+      if (!ctx.whatsapp.downloadMedia) return ctx.reply('Unduhan media sedang tidak tersedia.')
+      const image = await ctx.whatsapp.downloadMedia(ctx.message, selected.source, {
+        maxBytes: MEDIA_INPUT_MAX_BYTES, timeoutMs: lookups.LOOKUP_TIMEOUT_MS,
+      })
+      if (image.kind !== 'image' || !/^image\/(jpeg|png|webp)$/.test(image.mimeType) ||
+          !image.data.byteLength || image.data.byteLength > MEDIA_INPUT_MAX_BYTES) {
+        return ctx.reply('Gunakan gambar JPEG, PNG, atau WebP maksimal 3 MB.')
+      }
+      const match = await lookups.traceScreenshot(image.data, image.mimeType)
+      if (!match) return ctx.reply('Tidak ada kecocokan yang cukup meyakinkan.')
+      await ctx.reply(frameTools('trace.moe', [
+        match.title,
+        `Episode: ${match.episode ?? '—'}`,
+        `Kemiripan: ${(match.similarity * 100).toFixed(1)}%`,
+      ].join('\n')))
+    })
+
+    registerLookup('libur', 'Nager.Date', async ctx => {
+      const year = ctx.args.length ? ctx.args.join(' ') : new Intl.DateTimeFormat('id-ID', {
+        year: 'numeric', timeZone: 'Asia/Jakarta',
+      }).format(clock())
+      if (!/^[1-9]\d{3}$/.test(year)) return ctx.reply(usage(ctx, 'libur', '[tahun]'))
+      const days = await lookups.holidays(year, getOptionalRedis(ctx))
+      if (!days.length) return ctx.reply('Data hari libur tidak ditemukan.')
+      await ctx.reply(frameTools(`Libur Indonesia ${year}`, days.map(day => `${day.date} · ${day.localName}`).join('\n')))
+    })
+
+    registerLookup('deal', 'CheapShark', async ctx => {
+      const query = ctx.args.join(' ').trim()
+      if (query.length > MAX_QUERY_LENGTH) return ctx.reply(usage(ctx, 'deal', '[judul game]'))
+      const items = await lookups.deals(query, getOptionalRedis(ctx))
+      if (!items.length) return ctx.reply('Diskon game tidak ditemukan.')
+      await ctx.reply(frameTools('Diskon game · CheapShark', items.slice(0, 5).map(item =>
+        `${item.title} · USD ${item.salePrice}\nhttps://www.cheapshark.com/redirect?dealID=${item.dealID}`
+      ).join('\n\n')))
     })
 
     // 6. Pinterest
