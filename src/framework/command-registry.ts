@@ -461,6 +461,7 @@ export class CommandRegistry implements CommandRegistryLike {
         await this.events.emit('command.failed', { command: command.name, context, error, dispatchId })
         return { status: 'denied', command: command.name, reason: error.reason, dispatchId }
       }
+      if (error instanceof Error && error.message === 'TX_ABORTED') throw error
       context.logger.error({ err: error }, 'command execution failed')
       if (!replyDelivered) {
         try {

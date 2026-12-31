@@ -108,6 +108,12 @@ const envSchema = z.object({
   // evaluator role baru dengan legacy tanpa mengubah keputusan; enforce
   // hanya lewat config eksplisit sesudah evaluasi shadow.
   ROLE_PERMISSION_MODE: z.enum(['legacy', 'shadow', 'enforce']).default('shadow'),
+  // D&D Lonceng Kabut (v0.3.2): default OFF untuk rollout bertahap per grup uji.
+  DND_ENABLED: booleanFromEnv.default(true),
+  DND_ALLOWED_GROUP_JIDS: z.string().optional(),
+  DND_ABANDONED_TIMEOUT_MS: positiveInt.optional(),
+  DND_AI_PARSER_ENABLED: booleanFromEnv.default(false),
+  DND_AI_NARRATOR_ENABLED: booleanFromEnv.default(false),
 })
 
 export type AppConfig = z.infer<typeof envSchema>
@@ -196,5 +202,8 @@ export function publicConfig(config: AppConfig) {
     sentryEnvironment: config.SENTRY_ENVIRONMENT,
     sentryReleaseConfigured: Boolean(config.SENTRY_RELEASE),
     sentryTracesSampleRate: config.SENTRY_TRACES_SAMPLE_RATE,
+    dndEnabled: config.DND_ENABLED,
+    dndAiParserEnabled: config.DND_AI_PARSER_ENABLED,
+    dndAiNarratorEnabled: config.DND_AI_NARRATOR_ENABLED,
   }
 }

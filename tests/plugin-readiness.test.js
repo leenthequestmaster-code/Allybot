@@ -33,6 +33,7 @@ import { createRekapPlugin } from '../dist/framework/plugins/rekap.js'
 import { createChessPlugin } from '../dist/framework/plugins/chess.js'
 import { createMinigamesPlugin } from '../dist/framework/plugins/minigames.js'
 import { createArcadePlugin } from '../dist/framework/plugins/arcade.js'
+import { createDndPlugin } from '../dist/framework/plugins/dnd.js'
 import { reminderPlugin } from '../dist/framework/plugins/reminder.js'
 import { certificatePlugin } from '../dist/framework/plugins/certificate.js'
 import { exifPlugin } from '../dist/framework/plugins/exif.js'
@@ -90,6 +91,7 @@ const SERVICE_NAMES = [
   'chess',
   'minigames',
   'arcade',
+  'dnd',
   'reminder',
   'note',
   'menfess',
@@ -199,6 +201,7 @@ test('every active production plugin reaches ready without network or production
   framework.registerPlugin(createChessPlugin(whatsapp))
   framework.registerPlugin(createMinigamesPlugin(whatsapp))
   framework.registerPlugin(createArcadePlugin(whatsapp, { service: stubService('arcade') }))
+  framework.registerPlugin(createDndPlugin(whatsapp, { service: stubService('dnd') }))
   framework.registerPlugin(exifPlugin)
   framework.registerPlugin(createMediaPlugin({ whatsapp }))
   framework.registerPlugin(downloaderPlugin)

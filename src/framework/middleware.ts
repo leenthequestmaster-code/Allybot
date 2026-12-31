@@ -170,10 +170,12 @@ export function createUserRateLimitMiddleware(
       }
     }
 
+    const limit = command.userRateLimitMax ?? maxCommands
+    const bucketKey = command.userRateLimitMax !== undefined ? `${command.name}:${sender}` : sender
     const current = now()
-    const history = (userTimestamps.get(sender) ?? []).filter((t) => current - t <= windowMs)
+    const history = (userTimestamps.get(bucketKey) ?? []).filter((t) => current - t <= windowMs)
     history.push(current)
-    userTimestamps.set(sender, history)
+    userTimestamps.set(bucketKey, history)
 
     if (userTimestamps.size > 2000) {
       for (const [key, tsList] of userTimestamps) {
@@ -181,7 +183,7 @@ export function createUserRateLimitMiddleware(
       }
     }
 
-    if (history.length > maxCommands) {
+    if (history.length > limit) {
       context.logger.warn({ sender, command: command.name }, 'user rate limit exceeded')
       const prevNotice = lastNotice.get(sender) ?? 0
       if (current - prevNotice >= 15_000) {

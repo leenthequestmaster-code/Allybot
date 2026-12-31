@@ -64,6 +64,9 @@ import { createMinigamesPlugin } from './framework/plugins/minigames.js'
 import { MinigamesService } from './services/minigames/index.js'
 import { createArcadePlugin } from './framework/plugins/arcade.js'
 import { ArcadeService } from './services/arcade/arcade-service.js'
+import { createDndPlugin } from './framework/plugins/dnd.js'
+import { DndService } from './services/dnd/service.js'
+import { createOpenAiCompatibleDndAdapters } from './services/dnd/ai-adapter.js'
 import { AiMemoryService } from './services/ai-memory-service.js'
 import { AllybotMemoryService } from './services/allybot-memory-service.js'
 import { AllysseaRpBridgeService } from './services/allyssea-rp-bridge.js'
@@ -193,6 +196,20 @@ async function main(): Promise<void> {
     moderationSuite: moderationSuiteService,
   })
   framework.registerService(arcadeService)
+  const dndAllowedGroupJids = config.DND_ALLOWED_GROUP_JIDS
+    ? config.DND_ALLOWED_GROUP_JIDS.split(',').map((s) => s.trim()).filter(Boolean)
+    : undefined
+  const dndAiAdapters =
+    config.DND_AI_PARSER_ENABLED || config.DND_AI_NARRATOR_ENABLED
+      ? createOpenAiCompatibleDndAdapters({
+          parserEnabled: config.DND_AI_PARSER_ENABLED,
+          narratorEnabled: config.DND_AI_NARRATOR_ENABLED,
+          apiKey: process.env.AI_API_KEY,
+          baseUrl: config.AI_BASE_URL,
+          model: config.AI_MODEL,
+        })
+      : { parserEnabled: false, narratorEnabled: false }
+  let dndService: DndService | undefined
   framework.registerService(new DownloaderService())
   framework.registerService(quotaService)
   // Roles & moderation fase 1-2: fondasi role + permission shadow.
@@ -225,6 +242,19 @@ async function main(): Promise<void> {
     additionalOwnerJids: parseAdditionalOwnerJids(config.BOT_ADDITIONAL_OWNER_JIDS),
   })
   framework.registerService(gatekeeperService)
+  if (config.DND_ENABLED) {
+    dndService = new DndService({
+      databasePath: config.DATABASE_PATH,
+      botAccountId: config.AUTH_ACCOUNT_ID,
+      logger,
+      whatsapp,
+      aiAdapters: dndAiAdapters,
+      allowedGroupJids: dndAllowedGroupJids,
+      abandonedTimeoutMs: config.DND_ABANDONED_TIMEOUT_MS,
+      resolveAliases: (jid) => gatekeeperService.getIdentityAliases(jid),
+    })
+    framework.registerService(dndService)
+  }
   // T7: rekam pemetaan LID -> nomor telepon setiap kali transport memetakannya.
   whatsapp.onIdentityResolved = (lidJid, phoneJid) => {
     gatekeeperService.recordIdentity(lidJid, phoneJid)
@@ -308,6 +338,9 @@ async function main(): Promise<void> {
       service: arcadeService,
       moderationSuite: moderationSuiteService,
     }))
+    if (dndService) {
+      framework.registerPlugin(createDndPlugin(whatsapp, { service: dndService }))
+    }
     framework.registerPlugin(exifPlugin)
     framework.registerPlugin(createMediaPlugin({ whatsapp }))
     framework.registerPlugin(downloaderPlugin)
@@ -344,6 +377,9 @@ async function main(): Promise<void> {
       autoEnforceWarnings: true,
     })
     void arcadeService.recoverCrashedWerewolfGroups().catch(() => undefined)
+    if (dndService) {
+      void dndService.recover().catch(() => undefined)
+    }
   } catch (error) {
     sentry.captureError('lifecycle:start', error)
     await sentry.close()
