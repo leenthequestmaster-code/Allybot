@@ -60,30 +60,12 @@ function setupHarness({ fetchFn } = {}) {
   return { whatsapp, registry, noteService, cleanup }
 }
 
-test('!kurs converts shorthand amounts, uses cache, and falls back to frankfurter', async () => {
+test('!kurs converts shorthand amounts, uses cache, and fetches Frankfurter rates', async () => {
   let calls = 0
   const mockFetch = async (url) => {
     calls += 1
-    if (String(url).includes('open.er-api.com/v6/latest/USD')) {
-      return {
-        ok: true,
-        async json() {
-          return { result: 'success', rates: { IDR: 16000, JPY: 150 } }
-        },
-      }
-    }
-    if (String(url).includes('open.er-api.com/v6/latest/EUR')) {
-      throw new Error('primary timeout')
-    }
-    if (String(url).includes('api.frankfurter.app/latest?from=EUR')) {
-      return {
-        ok: true,
-        async json() {
-          return { rates: { IDR: 17000, USD: 1.08 } }
-        },
-      }
-    }
-    return { ok: false, async json() { return {} } }
+    const base = new URL(url).searchParams.get('base')
+    return Response.json([{ base, quote: 'IDR', rate: base === 'USD' ? 16000 : 17000 }])
   }
 
   const { whatsapp, registry, cleanup } = setupHarness({ fetchFn: mockFetch })
@@ -99,10 +81,10 @@ test('!kurs converts shorthand amounts, uses cache, and falls back to frankfurte
     assert.match(whatsapp.sent[1].text, /32\.000 IDR/)
     assert.equal(calls, 1)
 
-    // Fallback provider when primary fails
+    // Different base needs another request
     await registry.dispatch(message(3, '!kurs 10 eur idr'))
     assert.match(whatsapp.sent[2].text, /170\.000 IDR/)
-    assert.match(whatsapp.sent[2].text, /frankfurter\.app/)
+    assert.match(whatsapp.sent[2].text, /Frankfurter/)
   } finally {
     cleanup()
   }

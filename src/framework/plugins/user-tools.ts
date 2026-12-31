@@ -1,7 +1,7 @@
 /**
  * @module plugins/user-tools
  * User-friendly daily utility commands for Allybot:
- * - !kurs  : Real-time currency converter with in-memory cache
+ * - !kurs  : Frankfurter currency converter
  * - !note  : Personal SQLite bookmarks/notes (supports reply-to-save)
  * - !tz    : Timezone converter (WIB/WITA/WIT/SGT/JST/UTC/EST/etc.)
  * - !clean : URL tracking-parameter cleaner
@@ -11,13 +11,14 @@ import type { CommandContext, Plugin, PluginContext } from '../contracts.js'
 import type { NoteService } from '../../services/note-service.js'
 import { frameTools, toolsError } from '../../services/category-templates.js'
 
+import { exchangeRates } from '../../services/public-lookups.js'
+import type { RedisService } from '../../redis.js'
+
 const KURS_CACHE_TTL_MS = 60 * 60 * 1_000
-const KURS_FETCH_TIMEOUT_MS = 8_000
 
 interface KursCacheEntry {
   rates: Record<string, number>
   fetchedAt: number
-  source: string
 }
 
 export interface UserToolsPluginOptions {
@@ -148,6 +149,9 @@ function parseShorthandAmount(raw: string): number | undefined {
 
 function formatCurrencyAmount(value: number, currency: string): string {
   const maxFraction = currency === 'IDR' || currency === 'JPY' || currency === 'KRW' ? 2 : 4
+  if (value !== 0 && Math.abs(value) < 10 ** -maxFraction) {
+    return new Intl.NumberFormat('id-ID', { maximumSignificantDigits: 5 }).format(value)
+  }
   return new Intl.NumberFormat('id-ID', {
     minimumFractionDigits: 0,
     maximumFractionDigits: value >= 100 ? 2 : maxFraction,
@@ -288,58 +292,17 @@ export function extractUrlsFromText(text: string): string[] {
 }
 
 export function createUserToolsPlugin(options: UserToolsPluginOptions = {}): Plugin {
-  const fetchFn = options.fetchFn ?? fetch
   const kursCache = new Map<string, KursCacheEntry>()
 
-  async function getExchangeRates(base: string): Promise<KursCacheEntry> {
-    const now = Date.now()
+  async function getExchangeRates(ctx: CommandContext, base: string) {
+    const redis = ctx.services.has('redis') ? ctx.services.get<RedisService>('redis') : undefined
+    if (redis?.isEnabled) return exchangeRates(base, redis, options.fetchFn)
+
     const cached = kursCache.get(base)
-    if (cached && now - cached.fetchedAt < KURS_CACHE_TTL_MS) {
-      return cached
-    }
-
-    const controller = new AbortController()
-    const timer = setTimeout(() => controller.abort(), KURS_FETCH_TIMEOUT_MS)
-
-    try {
-      const res = await fetchFn(`https://open.er-api.com/v6/latest/${encodeURIComponent(base)}`, {
-        signal: controller.signal,
-      })
-      if (res.ok) {
-        const data = (await res.json()) as { result?: string; rates?: Record<string, number> }
-        if (data.result === 'success' && data.rates && typeof data.rates === 'object') {
-          const entry: KursCacheEntry = { rates: data.rates, fetchedAt: now, source: 'open.er-api.com' }
-          kursCache.set(base, entry)
-          return entry
-        }
-      }
-    } catch {
-      // Fall through to secondary provider
-    } finally {
-      clearTimeout(timer)
-    }
-
-    const fallbackController = new AbortController()
-    const fallbackTimer = setTimeout(() => fallbackController.abort(), KURS_FETCH_TIMEOUT_MS)
-    try {
-      const fallbackRes = await fetchFn(
-        `https://api.frankfurter.app/latest?from=${encodeURIComponent(base)}`,
-        { signal: fallbackController.signal },
-      )
-      if (!fallbackRes.ok) {
-        throw new Error(`Kode mata uang "${base}" tidak ditemukan atau layanan kurs sedang sibuk.`)
-      }
-      const fallbackData = (await fallbackRes.json()) as { rates?: Record<string, number> }
-      if (!fallbackData.rates || typeof fallbackData.rates !== 'object') {
-        throw new Error(`Data kurs untuk "${base}" tidak tersedia.`)
-      }
-      const rates = { ...fallbackData.rates, [base]: 1 }
-      const entry: KursCacheEntry = { rates, fetchedAt: now, source: 'frankfurter.app' }
-      kursCache.set(base, entry)
-      return entry
-    } finally {
-      clearTimeout(fallbackTimer)
-    }
+    if (cached && Date.now() - cached.fetchedAt < KURS_CACHE_TTL_MS) return cached.rates
+    const rates = await exchangeRates(base, undefined, options.fetchFn)
+    kursCache.set(base, { rates, fetchedAt: Date.now() })
+    return rates
   }
 
   return {
@@ -351,7 +314,7 @@ export function createUserToolsPlugin(options: UserToolsPluginOptions = {}): Plu
       context.commands.register({
         name: 'kurs',
         aliases: ['currency', 'fx', 'rate'],
-        description: 'Konversi kurs mata uang real-time (contoh: !kurs 100 usd idr)',
+        description: 'Konversi mata uang via Frankfurter (contoh: !kurs 100 usd idr)',
         category: 'tools',
         menuOrder: 20,
         cooldownMs: options.cooldownMs ?? 2_000,
@@ -396,8 +359,8 @@ export function createUserToolsPlugin(options: UserToolsPluginOptions = {}): Plu
           }
 
           try {
-            const entry = await getExchangeRates(fromRaw)
-            const rate = entry.rates[toRaw]
+            const rates = await getExchangeRates(ctx, fromRaw)
+            const rate = rates[toRaw]
             if (typeof rate !== 'number' || !Number.isFinite(rate)) {
               await ctx.reply(`Mata uang tujuan *${toRaw}* tidak ditemukan.`)
               return
@@ -409,11 +372,11 @@ export function createUserToolsPlugin(options: UserToolsPluginOptions = {}): Plu
               '',
               `• *${formatCurrencyAmount(amount, fromRaw)} ${fromRaw}* = *${formatCurrencyAmount(converted, toRaw)} ${toRaw}*`,
               `• Rate: 1 ${fromRaw} = ${formatCurrencyAmount(rate, toRaw)} ${toRaw}`,
-              `_Sumber: ${entry.source}_`,
+              '_Sumber: Frankfurter_',
             ].join('\n')))
-          } catch (error) {
-            const msg = error instanceof Error ? error.message : 'Gagal mengambil data kurs.'
-            await ctx.reply(toolsError(msg))
+          } catch {
+            ctx.logger.warn('Frankfurter lookup failed')
+            await ctx.reply(toolsError('Layanan Frankfurter sedang tidak tersedia. Coba lagi nanti.'))
           }
         },
       })
