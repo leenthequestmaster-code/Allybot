@@ -1,3 +1,4 @@
+import { CITY_ALIASES } from './sholat-offline.js'
 import { randomInt } from 'node:crypto'
 import type { RedisService } from '../redis.js'
 import { cached, DAY, json, LookupMiss, requiredText } from './lookup-http.js'
@@ -47,6 +48,8 @@ function dateInZone(now: Date, timeZone: string) {
 
 export async function todaysPrayers(redis: RedisService | undefined, city: string, now = new Date()) {
   if (city.length > 80 || !/^[\p{L}][\p{L} .,'-]*$/u.test(city)) throw new LookupMiss()
+  const alias = city.toLowerCase().replace(/^(?:kota|kabupaten|kab\.?)\s+/, '').trim()
+  if (Object.hasOwn(CITY_ALIASES, alias)) city = CITY_ALIASES[alias]
   const localDate = (zone: string) => dateInZone(now, zone)
   // Indonesia spans three zones. Split cache entries whenever any zone crosses midnight.
   const dates = ['Asia/Jakarta', 'Asia/Makassar', 'Asia/Jayapura'].map(localDate)

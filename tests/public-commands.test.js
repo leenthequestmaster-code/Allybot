@@ -225,3 +225,11 @@ test('invalid inputs and oversized images never reach providers', async t => {
   assert.match(await run('qr read', { media: { kind: 'image', sizeBytes: 1024 * 1024 } }), /1 MiB/)
   assert.equal(calls.length, 0)
 })
+
+test('sholat resolves Jogja and shares the canonical Yogyakarta cache entry', async t => {
+  const { run, calls } = harness(t, url => schedule(url))
+  assert.match(await run('sholat Jogja'), /Kemenag/)
+  assert.match(await run('sholat Yogyakarta'), /Kemenag/)
+  assert.equal(calls[0].url.searchParams.get('city'), 'yogyakarta')
+  assert.equal(calls.length, 1)
+})
