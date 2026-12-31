@@ -168,7 +168,9 @@ test('missing country and empty Chess.com ratings are explicit', async t => {
     return Response.json(url.endsWith('/stats') ? {} : { username: 'hikaru' })
   })
   assert.match(await run('negara', ['Atlantis']), /tidak ditemukan/)
-  assert.match(await run('catur', ['hikaru']), /tidak ditemukan/)
+  const profile = await run('catur', ['hikaru'])
+  assert.match(profile, /chess.com\/member\/hikaru/)
+  assert.match(profile, /Rating .*tidak ditemukan/)
 })
 
 const deck = { success: true, shuffled: true, deck_id: 'abc', remaining: 52 }

@@ -11,7 +11,9 @@ const stats = z.object({
   chess_blitz: rating.optional(),
   chess_bullet: rating.optional(),
   chess_daily: rating.optional(),
-}).refine(data => Object.keys(data).length > 0)
+  error: z.never().optional(),
+  code: z.never().optional(),
+})
 
 export async function chessProfile(redis: RedisService | undefined, username: string) {
   if (!usernamePattern.test(username)) return null
@@ -27,6 +29,7 @@ export async function chessProfile(redis: RedisService | undefined, username: st
   if (ratings.chess_blitz) lines.push(`Blitz: ${ratings.chess_blitz.last.rating}`)
   if (ratings.chess_bullet) lines.push(`Bullet: ${ratings.chess_bullet.last.rating}`)
   if (ratings.chess_daily) lines.push(`Daily: ${ratings.chess_daily.last.rating}`)
+  if (lines.length === 1) lines.push('Rating rapid, blitz, bullet, dan daily tidak ditemukan.')
   lines.push(`https://www.chess.com/member/${player.username}`)
   return lines.join('\n')
 }
