@@ -131,3 +131,10 @@ test('!anime distinguishes empty results from provider errors when Redis fails',
   assert.match(await run('anime Frieren'), /tidak tersedia/)
   assert.match(await run('anime Frieren'), /tidak ditemukan/)
 })
+
+test('!kurs retains significant digits for tiny rates and amounts', async t => {
+  const { run } = harness(t, [{ base: 'IDR', quote: 'BTC', rate: 0.0000000011113 }])
+  const reply = await run('kurs 10k IDR BTC')
+  assert.match(reply, /0,000011113 BTC/)
+  assert.match(reply, /1 IDR = 0,0000000011113 BTC/)
+})

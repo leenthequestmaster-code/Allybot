@@ -149,6 +149,9 @@ function parseShorthandAmount(raw: string): number | undefined {
 
 function formatCurrencyAmount(value: number, currency: string): string {
   const maxFraction = currency === 'IDR' || currency === 'JPY' || currency === 'KRW' ? 2 : 4
+  if (value !== 0 && Math.abs(value) < 10 ** -maxFraction) {
+    return new Intl.NumberFormat('id-ID', { maximumSignificantDigits: 5 }).format(value)
+  }
   return new Intl.NumberFormat('id-ID', {
     minimumFractionDigits: 0,
     maximumFractionDigits: value >= 100 ? 2 : maxFraction,
