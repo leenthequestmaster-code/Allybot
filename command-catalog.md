@@ -21,7 +21,7 @@ Skenario: **full** — permukaan terluas yang bisa dihidupkan produksi (semua fl
 | `MENFESS_ENABLED` | `true` |
 | `REMOVEBG_API_KEY` terset | `tidak (maka !removebg hidden)` |
 
-Total: **237 command** (169 terlihat di `!menu`, 68 hidden).
+Total: **243 command** (175 terlihat di `!menu`, 68 hidden).
 
 ## Cara baca
 
@@ -29,7 +29,7 @@ Total: **237 command** (169 terlihat di `!menu`, 68 hidden).
 - Penanda `[hidden]` = command tersembunyi dari menu utama tapi tetap bisa dipakai.
 - Kolom **Akses** diturunkan dari `permission` registry: Member = tanpa permission, Admin grup = `group.admin`, Owner = `bot.owner`, Developer = `developer.mode.*`.
 - Kolom **Kondisi** = kondisi `src/index.ts` yang menghidupkan plugin pemilik command. `Selalu` = diregistrasi tanpa kondisi.
-- Kolom **Contoh** diambil dari `COMMAND_HELP_MAP` bila ada; 154 dari 237 command belum punya entri bantuan di sana dan ditandai '—' — contoh TIDAK dikarang.
+- Kolom **Contoh** diambil dari `COMMAND_HELP_MAP` bila ada; 153 dari 243 command belum punya entri bantuan di sana dan ditandai '—' — contoh TIDAK dikarang.
 
 ## Catatan penting
 
@@ -221,7 +221,7 @@ Nama-nama ini diklaim katalog lama (terakhir diubah 2026-10-10) tetapi tidak ter
 | `!menu` (bantuan, help, m) [hidden] | Member | Selalu | Tampilkan menu kategori, pencarian, atau bantuan perintah | — |
 | `!clearcache` (cacheclear) [hidden] | Owner | Selalu | Clear ephemeral runtime caches without touching auth or databases | — |
 
-## tools (88)
+## tools (94)
 
 | Command | Akses | Kondisi | Fungsi | Contoh |
 |---|---|---|---|---|
@@ -236,13 +236,13 @@ Nama-nama ini diklaim katalog lama (terakhir diubah 2026-10-10) tetapi tidak ter
 | `!aidetection` (aidetect, deteksiai) [hidden] | Member | AI_ENABLED=true | Deteksi teks AI via reply message atau teks input | — |
 | `!botprofile` (bprofile) | Member | Selalu | Show the Chlona profile with GFX poster | Cukup ketik !botprofile. |
 | `!wiki` (wikipedia) | Member | BOT_PROFILE=general | Ringkasan artikel dari Wikipedia | Format: !wiki <topik atau istilah> |
-| `!cuaca` (weather) | Member | BOT_PROFILE=general | Informasi prakiraan cuaca suatu kota | Format: !cuaca <nama kota> (atau cukup ketik !cuaca untuk kota default) |
+| `!cuaca` (weather) | Member | BOT_PROFILE=general | Informasi prakiraan cuaca suatu kota | Format: !cuaca <nama kota> |
 | `!donasi` (donate, donatur) | Member | Selalu | Dukung operasional Allybot & unlock fitur eksklusif seumur hidup | — |
 | `!health` [hidden] | Member | DIAGNOSTICS_ENABLED=true | Cek Allybot aktif, koneksi, dan kecepatan respons | — |
 | `!owner` [hidden] | Member | Selalu | Show the safe public Owner profile and control-plane status | — |
 | `!tts` (suara) | Member | AI_ENABLED=true | Ubah teks menjadi pesan suara alami Chlona | Format: !tts <kalimat yang ingin disuarakan> |
 | `!diag` | Member | DIAGNOSTICS_ENABLED=true | Cek kondisi Allybot dan kecepatan responsnya | Cukup ketik !diag. |
-| `!img` (anime, animeart, bgchange, blendimage, buatgambar, charedit, cosplay, draw, editgambar, gantibg, i2i, jernihkan, logo, remix, restore, t2i, text2img, vectorlogo) | Member | AI_ENABLED=true | Membuat atau mengedit gambar dari teks maupun hingga 4 foto referensi | Format: !img <kalimat penggambaran objek> |
+| `!img` (animeart, bgchange, blendimage, buatgambar, charedit, cosplay, draw, editgambar, gantibg, i2i, jernihkan, logo, remix, restore, t2i, text2img, vectorlogo) | Member | AI_ENABLED=true | Membuat atau mengedit gambar dari teks maupun hingga 4 foto referensi | Format: !img <kalimat penggambaran objek> |
 | `!listdonatur` | Member | Selalu | Lihat Hall of Fame para donatur Allyssea | — |
 | `!pin` (pinterest) | Member | BOT_PROFILE=general | Cari gambar acak di Pinterest (hingga 10 gambar) | Format: !pin <kata kunci> [1-10] (gunakan tanda kutip jika kata kunci berakhir angka) |
 | `!img2text` (deskripsigambar) [hidden] | Member | AI_ENABLED=true | Deskripsikan isi gambar menggunakan AI | — |
@@ -273,7 +273,7 @@ Nama-nama ini diklaim katalog lama (terakhir diubah 2026-10-10) tetapi tidak ter
 | `!compress` (kecilkan, kompres) | Member | BOT_PROFILE=general | Perkecil ukuran gambar atau video (opsional: !compress 1-90%) | — |
 | `!vspeed` (vtempo) | Member | BOT_PROFILE=general | Mengubah kecepatan pemutaran video | — |
 | `!emojimix` (mixemoji) | Member | BOT_PROFILE=general | Gabungkan dua emoji menjadi satu stiker | — |
-| `!kurs` (currency, fx, rate) | Member | Selalu | Konversi kurs mata uang real-time (contoh: !kurs 100 usd idr) | — |
+| `!kurs` (currency, fx, rate) | Member | Selalu | Konversi mata uang via Frankfurter (contoh: !kurs 100 usd idr) | Format: !kurs [jumlah] <asal> [tujuan] |
 | `!vmute` (vsilence) | Member | BOT_PROFILE=general | Menghilangkan audio dari video | — |
 | `!note` (bm, bookmark, catatan, notes) | Member | Selalu | Simpan & buka catatan pribadi (reply pesan: !note <judul>) | — |
 | `!removebg` (nobg) [hidden] | Member | BOT_PROFILE=general | Hapus latar belakang gambar | Kirim foto dengan keterangan !removebg atau balas foto dengan !removebg. |
@@ -310,6 +310,12 @@ Nama-nama ini diklaim katalog lama (terakhir diubah 2026-10-10) tetapi tidak ter
 | `!tik2mp3` (tikmp3, tiktokaudio, ttmp3) | Member | BOT_PROFILE=general | Unduh audio/musik dari TikTok | Format: !tik2mp3 <tautan video TikTok> |
 | `!label` (memberlabel) | Admin | Selalu | Atur label member bot di grup ini (maks 30 karakter) | — |
 | `!hd` (remini, upscale) | Member | BOT_PROFILE=general | Tingkatkan kualitas gambar menjadi HD / jernih | Kirim foto dengan keterangan !hd atau balas foto yang ingin dijernihkan dengan !hd. |
+| `!anime` | Member | BOT_PROFILE=general | Cari anime berdasarkan judul | Format: !anime <judul> |
+| `!deal` | Member | BOT_PROFILE=general | Cari diskon game di CheapShark | Format: !deal [judul game] |
+| `!joke` | Member | BOT_PROFILE=general | Baca lelucon acak dari JokeAPI | Format: !joke |
+| `!libur` | Member | BOT_PROFILE=general | Lihat hari libur nasional Indonesia | Format: !libur [tahun] |
+| `!reaction` | Member | BOT_PROFILE=general | Kirim GIF reaksi dari NekosBest | Format: !reaction <kategori> |
+| `!trace` | Member | BOT_PROFILE=general | Kenali anime dari tangkapan layar | Balas gambar dengan !trace |
 | `!amprem` (am) [hidden] | Member | BOT_PROFILE=general | Alight Motion premium activator. | — |
 | `!musicstats` [hidden] | Member | BOT_PROFILE=general | Statistik music plugin (owner only) | — |
 | `!setdonasi` (adddonatur) [hidden] | Owner | Selalu | Atur status Donator Seumur Hidup untuk pengguna | — |
@@ -328,4 +334,4 @@ Nama-nama ini diklaim katalog lama (terakhir diubah 2026-10-10) tetapi tidak ter
 | `!setmenfess` (menfessquota, setkuotamenfess, setmenfes) [hidden] | Owner | MENFESS_ENABLED=true, BOT_PROFILE=general | Atur kuota harian Menfess untuk pengguna tertentu (Owner only). | — |
 | `!sholat` | Member | BOT_PROFILE=general | Cek jadwal sholat hari ini atau kelola reminder grup | Format: !sholat <nama kota> |
 
-Total: 237 command terdaftar (skenario full, profil general). Regenerasi: `node scripts/generate-command-catalog.mjs`.
+Total: 243 command terdaftar (skenario full, profil general). Regenerasi: `node scripts/generate-command-catalog.mjs`.
